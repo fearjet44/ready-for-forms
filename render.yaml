@@ -1,0 +1,31 @@
+# Render Blueprint for Ready 4 Forms. One web service; deploys are manual.
+# `autoDeployTrigger: off` is the current spelling of the deprecated `autoDeploy: false`.
+# Secrets (sync: false) are entered in the Render Dashboard, never committed.
+services:
+  - type: web
+    name: ready-for-forms
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    autoDeployTrigger: off
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Postgres connection string (e.g. Neon free tier). When unset the app
+      # falls back to SQLite on the instance's ephemeral filesystem.
+      - key: DATABASE_URL
+        sync: false
+      # Keep true until Postmark is configured and verified.
+      - key: DRY_RUN
+        value: "true"
+      - key: POSTMARK_SERVER_TOKEN
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # Optional flight-docs mailbox that gets a copy of every form (e.g. fltdocs@yourdomain).
+      - key: DEFAULT_RECIPIENT
+        sync: false
