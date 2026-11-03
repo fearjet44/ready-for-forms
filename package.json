@@ -10,9 +10,9 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "dev": "DRY_RUN=true node --watch src/server.js",
+    "dev": "DRY_RUN=true node --disable-warning=ExperimentalWarning --watch src/server.js",
     "migrate": "node scripts/migrate.mjs",
-    "test": "node --test --test-reporter=spec \"test/**/*.test.js\"",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec \"test/**/*.test.js\"",
     "extract-fields": "node scripts/extract-fields.mjs",
     "build:form1-fields": "node scripts/build-form1-fields.mjs",
     "build:cdc-placeholder": "node scripts/build-cdc-placeholder.mjs"

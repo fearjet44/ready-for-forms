@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Fill form - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+      <span id="mode" class="badge" hidden>DRY RUN</span>
+    </header>
+    <main id="main">
+      <h1 id="title">Loading...</h1>
+      <form id="form" novalidate></form>
+      <section class="card">
+        <h2>Send</h2>
+        <div class="fields">
+          <div class="field full">
+            <label for="recipients">Email to (comma separated)</label>
+            <input id="recipients" type="email" multiple autocomplete="email" placeholder="ops@example.com" />
+          </div>
+          <div class="field full" id="default-wrap" hidden>
+            <label class="check"><input id="include-default" type="checkbox" checked /> <span>Also send to <strong id="default-addr"></strong></span></label>
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 14px">
+          <button type="button" class="secondary" id="preview">Preview PDF</button>
+          <button type="button" id="send">Sign &amp; send</button>
+        </div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </section>
+    </main>
+    <script type="module" src="/fill.js"></script>
+  </body>
+</html>

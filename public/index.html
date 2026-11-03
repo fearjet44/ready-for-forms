@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+      <span id="mode" class="badge" hidden>DRY RUN</span>
+    </header>
+    <main>
+      <h1>Forms</h1>
+      <div id="forms" class="form-list" aria-live="polite"></div>
+    </main>
+    <script type="module">
+      const [cfg, { forms }] = await Promise.all([
+        fetch('/api/config').then((r) => r.json()),
+        fetch('/api/forms').then((r) => r.json()),
+      ]);
+      document.getElementById('mode').hidden = !cfg.dryRun;
+      const list = document.getElementById('forms');
+      for (const f of forms) {
+        const a = document.createElement('a');
+        a.className = 'card';
+        a.href = `/fill.html?form=${encodeURIComponent(f.id)}`;
+        const h = document.createElement('h2');
+        h.textContent = f.title;
+        const p = document.createElement('div');
+        p.textContent = f.description;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = `${f.fieldCount} fields - v${f.version}`;
+        a.append(h, p, meta);
+        list.append(a);
+      }
+    </script>
+  </body>
+</html>
