@@ -1,6 +1,6 @@
 # Render Blueprint for Ready 4 Forms. One web service; deploys are manual.
 # `autoDeployTrigger: off` is the current spelling of the deprecated `autoDeploy: false`.
-# Secrets (sync: false) are entered in the Render Dashboard, never committed.
+# Secrets and site-specific values (sync: false) are entered in the Render Dashboard, never committed.
 services:
   - type: web
     name: ready-for-forms
@@ -19,13 +19,24 @@ services:
       # falls back to SQLite on the instance's ephemeral filesystem.
       - key: DATABASE_URL
         sync: false
-      # Keep true until Postmark is configured and verified.
+      # On unless explicitly 0/false/no/off. Set to 0 only after a verified Postmark test send.
       - key: DRY_RUN
-        value: "true"
-      - key: POSTMARK_SERVER_TOKEN
+        value: "1"
+      # Optional shared crew PIN; the blocking overlay appears only when set.
+      - key: ACCESS_CODE
         sync: false
+      # Optional: pre-fills "Email to" (e.g. fltdocs@yourdomain). Users can edit or clear it.
+      - key: DEFAULT_TO_EMAIL
+        sync: false
+      - key: MAIL_PROVIDER
+        value: postmark
       - key: MAIL_FROM
         sync: false
-      # Optional flight-docs mailbox that gets a copy of every form (e.g. fltdocs@yourdomain).
-      - key: DEFAULT_RECIPIENT
+      # Optional archive copy address(es).
+      - key: MAIL_BCC
         sync: false
+      - key: POSTMARK_SERVER_TOKEN
+        sync: false
+      # Must be a Transactional stream; anything containing "broadcast" is refused.
+      - key: POSTMARK_MESSAGE_STREAM
+        value: outbound
