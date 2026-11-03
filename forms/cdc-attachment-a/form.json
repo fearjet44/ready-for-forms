@@ -1,0 +1,37 @@
+{
+  "id": "cdc-attachment-a",
+  "title": "CDC Attachment A - Passenger Disclosure and Attestation",
+  "description": "Passenger attestation filled and signed on the iPad, then emailed as a PDF.",
+  "version": 1,
+  "template": "template.pdf",
+  "flatten": true,
+  "email": {
+    "subject": "CDC Attachment A - {passenger_name} - {flight_date}",
+    "body": "Attached is the signed CDC Attachment A for {passenger_name} ({tail_number}, {departure_airport} to {arrival_airport}, {flight_date}).",
+    "filename": "cdc-attachment-a-{tail_number}-{flight_date}-{passenger_name}.pdf"
+  },
+  "rules": {
+    "requireOneOf": [["attest_vaccinated", "attest_excepted"]],
+    "mutuallyExclusive": [["attest_vaccinated", "attest_excepted"]]
+  },
+  "sections": [
+    { "id": "flight", "title": "Flight information" },
+    { "id": "passenger", "title": "Passenger" },
+    { "id": "attestation", "title": "Attestation" },
+    { "id": "signature", "title": "Signature" }
+  ],
+  "fields": [
+    { "name": "operator", "label": "Operator", "type": "input", "widget": "text", "source": "acroform", "section": "flight" },
+    { "name": "tail_number", "label": "Aircraft (N-number)", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "flight_date", "label": "Date of flight", "type": "input", "widget": "date", "source": "acroform", "section": "flight", "required": true },
+    { "name": "departure_airport", "label": "Departure airport", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "arrival_airport", "label": "Arrival airport (United States)", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "passenger_name", "label": "Passenger full name", "type": "input", "widget": "text", "source": "acroform", "section": "passenger", "required": true },
+    { "name": "attest_vaccinated", "label": "I am fully vaccinated as defined in the Order", "type": "input", "widget": "checkbox", "source": "acroform", "section": "attestation" },
+    { "name": "attest_excepted", "label": "I qualify for an exception under the Order", "type": "input", "widget": "checkbox", "source": "acroform", "section": "attestation" },
+    { "name": "on_behalf_of", "label": "Signing on behalf of passenger (relationship)", "type": "input", "widget": "text", "source": "acroform", "section": "signature" },
+    { "name": "signature", "label": "Signature", "type": "input", "widget": "signature", "source": "acroform", "section": "signature", "required": true },
+    { "name": "signer_name", "label": "Printed name of signer", "type": "input", "widget": "text", "source": "acroform", "section": "signature", "required": true },
+    { "name": "signed_date", "label": "Date signed", "type": "input", "widget": "date", "source": "acroform", "section": "signature", "required": true }
+  ]
+}
