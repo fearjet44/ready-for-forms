@@ -1,0 +1,85 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const EMAIL = /^[^\s@,;<>"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+export const MAX_RECIPIENTS = 5;
+export const RECIPIENTS_ERROR = `email to (one or more valid addresses, max ${MAX_RECIPIENTS})`;
+
+export const parseEmails = (s) =>
+  (Array.isArray(s) ? s : String(s || '').split(/[,;\s]+/)).map((x) => String(x).trim()).filter(Boolean);
+
+/** "Email to": blank is allowed (download only); otherwise 1-5 valid addresses. */
+export function validateRecipients(raw, { required = false } = {}) {
+  const to = parseEmails(raw);
+  const errors = [];
+  if (to.length > MAX_RECIPIENTS || to.some((x) => !EMAIL.test(x) || x.length > 254)) errors.push(RECIPIENTS_ERROR);
+  else if (required && to.length === 0) errors.push('email to');
+  return { to, errors };
+}
+
+// Postmark API error codes -> non-PII messages (https://postmarkapp.com/developer/api/overview#error-codes)
+export const POSTMARK_ERRORS = {
+  10: 'Postmark rejected the server token (check POSTMARK_SERVER_TOKEN)',
+  300: 'Invalid email request (check the Email to / From addresses)',
+  403: 'Invalid request field (check MAIL_FROM)',
+  406: 'A recipient is inactive in Postmark (bounced or unsubscribed)',
+  412: 'Postmark account pending approval: recipients must be on the sender domain until approved',
+  413: 'Postmark account is not approved to send email',
+  1235: 'Postmark message stream not found on this server (check POSTMARK_MESSAGE_STREAM)',
+  1236: 'Sending is not supported for this Postmark stream type (use the Transactional stream)',
+};
+
+export class MailError extends Error {}
+
+export async function sendPostmark(cfg, { to, bcc, subject, text, filename, pdf }) {
+  const r = await fetch('https://api.postmarkapp.com/email', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Postmark-Server-Token': cfg.postmarkToken },
+    body: JSON.stringify({
+      From: cfg.mailFrom,
+      To: to.join(', '),
+      ...(bcc && bcc.length ? { Bcc: bcc.join(', ') } : {}),
+      Subject: subject,
+      TextBody: text,
+      MessageStream: cfg.postmarkStream,
+      Attachments: [{ Name: filename, Content: pdf.toString('base64'), ContentType: 'application/pdf' }],
+    }),
+  });
+  let j = {};
+  try {
+    j = await r.json();
+  } catch {}
+  if (r.ok && (j.ErrorCode === 0 || j.ErrorCode === undefined)) return { id: j.MessageID };
+  const code = j.ErrorCode ?? r.status;
+  throw new MailError(`postmark ${code}: ${POSTMARK_ERRORS[code] || 'send failed (HTTP ' + r.status + ')'}`);
+}
+
+export async function sendMail(cfg, message, pdf) {
+  const bcc = cfg.mailBcc ? cfg.mailBcc.split(/[,;\s]+/).filter(Boolean) : undefined;
+  return sendPostmark(cfg, { ...message, bcc, pdf });
+}
+
+/**
+ * Deliver a rendered PDF. `message` is { to, subject, text, filename }.
+ * Returns { subject, filename, emailed?, dryRun?, wouldEmail?, file?, error? }; the caller always
+ * returns the PDF itself to the browser for download.
+ */
+export async function deliver(cfg, message, pdf, send = sendMail) {
+  const res = { subject: message.subject, filename: message.filename };
+  if (cfg.dryRun) {
+    await fs.mkdir(cfg.outDir, { recursive: true });
+    res.file = path.join(cfg.outDir, path.basename(res.filename));
+    await fs.writeFile(res.file, pdf);
+    return { ...res, dryRun: true, wouldEmail: message.to };
+  }
+  if (message.to.length === 0) return { ...res, emailed: [] }; // download-only
+  if (cfg.missing.length) return { ...res, error: 'Mail not configured on server; PDF not sent. Use Download PDF.' };
+  try {
+    await send(cfg, message, pdf);
+    return { ...res, emailed: message.to };
+  } catch (e) {
+    console.error('mail failed:', e.message); // provider code + generic text only; no addresses/names
+    const why = e instanceof MailError ? ' (' + e.message.replace(/^postmark \d+: /, '') + ')' : '';
+    return { ...res, error: `Email failed${why}; PDF not sent. Use Download PDF and send it manually.` };
+  }
+}

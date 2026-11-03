@@ -8,28 +8,35 @@
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
+    <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
+      <form class="card" id="gateForm" autocomplete="off" novalidate>
+        <h2 id="gateTitle">Enter access code</h2>
+        <p class="hint">This form is for authorized crew. Enter the shared access code to continue.</p>
+        <input id="accessCode" type="password" inputmode="numeric" autocomplete="off" autocapitalize="off" aria-label="Access code" />
+        <div class="actions" style="margin-top: 12px"><button type="submit" id="gateBtn">Unlock</button></div>
+        <div id="gateMsg" class="status err" role="alert" aria-live="assertive"></div>
+      </form>
+    </div>
     <header class="top">
       <a class="brand" href="/">Ready 4 Forms</a>
       <span class="spacer"></span>
       <span id="mode" class="badge" hidden>DRY RUN</span>
     </header>
-    <main id="main">
+    <main id="main" inert>
       <h1 id="title">Loading...</h1>
       <form id="form" novalidate></form>
       <section class="card">
         <h2>Send</h2>
         <div class="fields">
           <div class="field full">
-            <label for="recipients">Email to (comma separated)</label>
-            <input id="recipients" type="email" multiple autocomplete="email" placeholder="ops@example.com" />
-          </div>
-          <div class="field full" id="default-wrap" hidden>
-            <label class="check"><input id="include-default" type="checkbox" checked /> <span>Also send to <strong id="default-addr"></strong></span></label>
+            <label for="to">Email to (one or more addresses, comma-separated; leave blank to only download)</label>
+            <input id="to" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com" />
           </div>
         </div>
         <div class="actions" style="margin-top: 14px">
           <button type="button" class="secondary" id="preview">Preview PDF</button>
-          <button type="button" id="send">Sign &amp; send</button>
+          <button type="button" id="send">Create PDF (dry run)</button>
+          <a id="dl" hidden><button type="button" class="secondary">Download PDF</button></a>
         </div>
         <div id="status" class="status" role="status" aria-live="polite"></div>
       </section>

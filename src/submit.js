@@ -1,79 +1,71 @@
 import { createHash } from 'node:crypto';
-import { interpolate, normalizeValues, safeFilename } from './forms/values.js';
-import { fillPdf } from './pdf/fill.js';
-import { resolveRecipients, sendPdfMail } from './mail/postmark.js';
+import { deliver, validateRecipients } from './mail/deliver.js';
 
-/** Validate and render a form without sending it (preview). */
-export async function renderForm(form, rawValues) {
-  const values = normalizeValues(form.def, rawValues);
-  const { bytes, warnings } = await fillPdf(form, values);
-  return { values, bytes, warnings, filename: safeFilename(interpolate(form.def.email?.filename || form.def.id, values)) };
+function check(form, body) {
+  const v = form.handler.validate(form, body.values);
+  const r = validateRecipients(body.to);
+  const errors = [...v.errors, ...r.errors];
+  if (errors.length) {
+    throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
+  }
+  return { data: v.data, to: r.to };
+}
+
+/** Validate and render without sending (preview). */
+export async function renderForm(form, body, submittedAt = new Date()) {
+  const v = form.handler.validate(form, body.values);
+  if (!v.ok) throw Object.assign(new Error('Check: ' + v.errors.join(', ')), { status: 400, errors: v.errors });
+  const pdf = await form.handler.buildPdf(form, v.data, submittedAt);
+  return { pdf, filename: form.handler.message(form, v.data).filename };
 }
 
 /**
- * Fill -> (record) -> email. The submission row is written before sending so a
- * mail failure still leaves a record; its status moves to 'emailed' on success.
+ * Validate -> render -> (record) -> deliver. The PDF is always returned for download, including
+ * when mail fails or isn't configured (HTTP 502 with an error message). The submission row is
+ * written before sending so a mail failure still leaves a record; it never holds email addresses.
  */
-export async function submitForm({ form, body = {}, config, repo = null, fetchImpl, logger = console }) {
-  const recipients = resolveRecipients({
-    recipients: body.recipients,
-    defaultRecipient: config.mail.defaultRecipient,
-    includeDefault: body.includeDefaultRecipient !== false,
-  });
-  const { values, bytes, warnings, filename } = await renderForm(form, body.values);
-  const pdfSha256 = createHash('sha256').update(bytes).digest('hex');
-  const { def } = form;
+export async function submitForm({ form, body, config, repo = null, send, submittedAt = new Date() }) {
+  const { data, to } = check(form, body);
+  const pdf = await form.handler.buildPdf(form, data, submittedAt);
+  const pdfSha256 = createHash('sha256').update(pdf).digest('hex');
+  const message = { ...form.handler.message(form, data), to };
 
   let submission = null;
   if (repo) {
+    const { tail, data: stored } = form.handler.record(form, data);
     submission = await repo.createSubmission({
-      formId: def.id,
-      formVersion: def.version || 1,
+      formId: form.def.id,
+      formVersion: form.def.version || 1,
       templateSha256: form.templateSha256,
-      tail: values.tail || values.tail_number || null,
+      tail,
       status: 'submitted',
-      data: withoutSignatureImages(def, values),
+      data: stored,
       pdfSha256,
     });
   }
 
-  const mail = await sendPdfMail(
-    config.mail,
-    { dryRun: config.dryRun, fetchImpl, logger },
-    {
-      to: recipients,
-      subject: interpolate(def.email?.subject || def.title, values),
-      textBody: interpolate(def.email?.body || `Attached: ${def.title}`, values),
-      filename,
-      pdfBytes: bytes,
-    },
-  );
+  const result = await deliver(config, message, pdf, send);
 
-  if (repo && submission) {
-    if (!mail.dryRun) submission = await repo.setSubmissionStatus(submission.id, 'emailed');
+  if (submission) {
+    const emailed = Boolean(result.emailed?.length);
+    if (emailed) await repo.setSubmissionStatus(submission.id, 'emailed');
+    const action = result.dryRun
+      ? 'submission.dry_run'
+      : result.error
+        ? 'submission.email_failed'
+        : emailed
+          ? 'submission.emailed'
+          : 'submission.download_only';
     await repo.appendAudit({
-      action: mail.dryRun ? 'submission.dry_run' : 'submission.emailed',
+      action,
       entityType: 'submission',
       entityId: submission.id,
-      details: { formId: def.id, to: recipients, messageId: mail.messageId, pdfSha256 },
+      details: { formId: form.def.id, recipients: to.length, pdfSha256 },
     });
   }
 
   return {
-    ok: true,
-    dryRun: mail.dryRun,
-    to: recipients,
-    messageId: mail.messageId,
-    filename,
-    pdfSha256,
-    submissionId: submission?.id ?? null,
-    warnings,
+    status: result.error ? 502 : 200,
+    body: { ...result, pdfSha256, submissionId: submission?.id ?? null, pdfBase64: pdf.toString('base64') },
   };
-}
-
-/** Signature images live in the emailed PDF; the stored record only notes they were captured. */
-function withoutSignatureImages(def, values) {
-  const out = { ...values };
-  for (const f of def.fields) if (f.widget === 'signature' && out[f.name]) out[f.name] = { signed: true };
-  return out;
 }

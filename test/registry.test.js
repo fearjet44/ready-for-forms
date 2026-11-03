@@ -20,8 +20,40 @@ describe('form registry', () => {
       assert.match(f.templateSha256, /^[0-9a-f]{64}$/);
       assert.ok(f.fieldCount > 0);
     }
-    assert.equal(list.find((f) => f.id === 'cdc-attachment-a').fieldCount, 12);
-    assert.equal(list.find((f) => f.id === 'tech-log-form1').fieldCount, 281);
+    const cdc = list.find((f) => f.id === 'cdc-attachment-a');
+    const form1 = list.find((f) => f.id === 'tech-log-form1');
+    assert.equal(cdc.fieldCount, 11);
+    assert.equal(cdc.ui, '/forms/cdc-attachment-a/');
+    assert.equal(form1.fieldCount, 281);
+    assert.equal(form1.ui, '/fill.html?form=tech-log-form1');
+  });
+
+  it('every template matches its pinned SHA-256 and AcroForm mapping', async () => {
+    await registry.verifyTemplates();
+    assert.equal(registry.get('cdc-attachment-a').def.handler, 'cdc-attachment-a');
+    assert.equal(registry.get('tech-log-form1').def.handler, undefined);
+  });
+
+  it('refuses a template that does not match its pin', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'r4f-forms-'));
+    try {
+      mkdirSync(path.join(dir, 'demo'));
+      writeFileSync(path.join(dir, 'demo', 'template.pdf'), '%PDF-not-the-pinned-one');
+      writeFileSync(
+        path.join(dir, 'demo', 'form.json'),
+        JSON.stringify({ id: 'demo', title: 'Demo', template: 'template.pdf', templateSha256: '0'.repeat(64), fields: [] }),
+      );
+      assert.throws(() => loadRegistry(dir), /does not match pinned templateSha256/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unknown handlers', () => {
+    assert.throws(
+      () => validateFormDefinition({ id: 'x', title: 'X', template: 't.pdf', handler: 'nope', fields: [] }),
+      /Unknown form handler "nope"/,
+    );
   });
 
   it('throws a 404-style error for unknown forms', () => {

@@ -6,7 +6,8 @@
 // from the template's ruled lines (pdfplumber edges, PDF points). Page is
 // 792x612 landscape; `top`/`bottom` below are distances from the top edge and
 // are converted to PDF bottom-left coordinates.
-import { writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const PAGE_HEIGHT = 612;
 const LEG_COUNT = 8;
@@ -134,6 +135,7 @@ const def = {
   description: 'Aircraft times and cycles, duty times, personnel and up to 8 flight legs on one landscape page.',
   version: 1,
   template: 'template.pdf',
+  templateSha256: createHash('sha256').update(readFileSync(new URL('../forms/tech-log-form1/template.pdf', import.meta.url))).digest('hex'),
   flatten: false,
   acroForm: {
     fieldCount: 0,

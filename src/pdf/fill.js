@@ -1,5 +1,5 @@
-import { PDFDocument, StandardFonts, rgb, PDFTextField, PDFCheckBox, PDFRef, PDFName } from 'pdf-lib';
-import { decodePngDataUrl } from '../forms/values.js';
+import { PDFDocument, StandardFonts, rgb, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFRef, PDFName } from 'pdf-lib';
+import { acroNamesOf, decodePngDataUrl } from '../forms/values.js';
 
 const INK = rgb(0.05, 0.1, 0.45);
 const PADDING = 1.5;
@@ -23,21 +23,22 @@ export async function fillPdf(form, values, { now = new Date() } = {}) {
 
   for (const field of def.fields) {
     const value = values[field.name];
-    if (value === undefined || value === '' || value === false) continue;
+    if (field.source === 'data' || value === undefined || value === '' || value === false) continue;
 
     if (field.widget === 'signature') {
       let at = { page: field.page || 0, rect: field.rect };
       if (field.source === 'acroform') {
-        at = acroRect(doc, acro, field);
+        const target = acro.getField(acroNamesOf(field)[0]);
+        at = acroRect(doc, target);
         // An unflattened widget annotation would render above the drawn image.
-        acro.removeField(acro.getField(field.acroName || field.name));
+        acro.removeField(target);
       }
       signatures.push({ at, value });
       continue;
     }
 
     if (field.source === 'acroform') {
-      fillAcroField(acro, field, value, sanitize);
+      for (const name of acroNamesOf(field)) fillAcroField(acro.getField(name), field, value, sanitize);
       continue;
     }
 
@@ -81,11 +82,13 @@ function pruneDanglingAnnots(doc) {
   }
 }
 
-function fillAcroField(acro, field, value, sanitize) {
-  const target = acro.getField(field.acroName || field.name);
+function fillAcroField(target, field, value, sanitize) {
   if (target instanceof PDFCheckBox) {
     if (value === true) target.check();
     else target.uncheck();
+  } else if (target instanceof PDFRadioGroup) {
+    const option = field.options.find((o) => o.value === value);
+    target.select(option ? option.acroValue : String(value));
   } else if (target instanceof PDFTextField) {
     target.setText(sanitize(String(value)));
   } else {
@@ -93,8 +96,7 @@ function fillAcroField(acro, field, value, sanitize) {
   }
 }
 
-function acroRect(doc, acro, field) {
-  const target = acro.getField(field.acroName || field.name);
+function acroRect(doc, target) {
   const widget = target.acroField.getWidgets()[0];
   const { x, y, width, height } = widget.getRectangle();
   const pageRef = widget.P();

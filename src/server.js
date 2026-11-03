@@ -1,11 +1,12 @@
-import http from 'node:http';
 import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
 import { createRepository } from './storage/index.js';
-import { createApp } from './app.js';
+import { createServer } from './app.js';
 
 const config = loadConfig();
+if (config.missing.length) console.warn('Missing env:', config.missing.join(', '));
 const registry = loadRegistry(config.formsDir);
+await registry.verifyTemplates();
 
 const repo = await createRepository(config.db);
 const applied = await repo.migrate();
@@ -13,12 +14,12 @@ for (const f of registry.list()) {
   await repo.upsertForm({ id: f.id, title: f.title, version: f.version, templateSha256: f.templateSha256 });
 }
 
-const server = http.createServer(createApp({ config, registry, repo }));
+const server = createServer({ config, registry, repo });
 server.listen(config.port, config.host, () => {
   console.log(
     `[ready-for-forms] listening on ${config.host}:${config.port} | forms: ${registry.ids().join(', ')} | ` +
-      `db: ${repo.dialect}${applied.length ? ` (migrated ${applied.join(', ')})` : ''} | ` +
-      `mail: ${config.dryRun ? 'DRY_RUN' : 'postmark'}${config.mail.defaultRecipient ? ` | default recipient: ${config.mail.defaultRecipient}` : ''}`,
+      `db: ${repo.dialect}${applied.length ? ` (migrated ${applied.join(', ')})` : ''} | dryRun=${config.dryRun}` +
+      `${config.accessCode ? ' | access code on' : ''}`,
   );
 });
 

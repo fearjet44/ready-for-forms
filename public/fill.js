@@ -1,6 +1,16 @@
+import { UNLOCK_KEY, gateDecision, unlockOutcome, submitLabel } from '/logic.js';
+
 const params = new URLSearchParams(location.search);
 const formId = params.get('form');
 const $ = (id) => document.getElementById(id);
+let cfg = { defaultTo: '' };
+let unlockToken = '';
+let lastUrl = null;
+const store = {
+  get: () => { try { return sessionStorage.getItem(UNLOCK_KEY); } catch { return null; } },
+  set: (v) => { try { sessionStorage.setItem(UNLOCK_KEY, v); } catch {} },
+  del: () => { try { sessionStorage.removeItem(UNLOCK_KEY); } catch {} },
+};
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
 
 function appendAll(node, ...children) {
@@ -10,20 +20,83 @@ function appendAll(node, ...children) {
 
 const signaturePads = new Map();
 
+function showGate(msg = '') {
+  $('main').inert = true;
+  $('gate').hidden = false;
+  $('gateMsg').textContent = msg;
+  $('gateMsg').classList.toggle('show', Boolean(msg));
+  $('accessCode').value = '';
+  setTimeout(() => $('accessCode').focus(), 0);
+}
+
+function openApp() {
+  $('gate').hidden = true;
+  $('main').inert = false;
+}
+
+$('gateForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const code = $('accessCode').value;
+  if (!code) return showGate('Enter the access code.');
+  $('gateBtn').disabled = true;
+  let out;
+  try {
+    const r = await fetch('/api/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: code }) });
+    out = unlockOutcome(r.status, await r.json().catch(() => null));
+  } catch {
+    out = unlockOutcome(0);
+  }
+  $('gateBtn').disabled = false;
+  if (out.ok) {
+    unlockToken = out.token;
+    store.set(out.token || '1');
+    openApp();
+  } else showGate(out.msg);
+});
+
+function applyConfig(config) {
+  $('send').textContent = submitLabel(config);
+  $('mode').hidden = !(config && config.dryRun !== false);
+}
+
+// Safari restores pages from the back/forward cache and keeps old tabs alive; re-read the runtime DRY_RUN
+// so the label never shows a stale value after the server's DRY_RUN changes.
+const refreshConfig = async () => {
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    if (r.ok) applyConfig((cfg = await r.json()));
+  } catch {}
+};
+window.addEventListener('pageshow', (e) => { if (e.persisted) refreshConfig(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshConfig(); });
+
 async function main() {
+  let config;
+  let error = false;
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    if (!r.ok) throw new Error();
+    config = await r.json();
+  } catch {
+    error = true;
+  }
+  applyConfig(config);
+  if (config) {
+    cfg = config;
+    $('to').value = config.defaultTo || '';
+  }
+  const stored = store.get();
+  unlockToken = stored && stored !== '1' ? stored : '';
+  if (gateDecision({ config, error, stored }) === 'open') openApp();
+  else showGate(error ? 'Cannot reach the server – check the connection and try again.' : '');
+
   if (!formId) return showStatus('err', 'No form selected.');
-  const [cfg, def] = await Promise.all([
-    fetch('/api/config').then((r) => r.json()),
-    fetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error('Form not found')))),
-  ]);
+  const def = await fetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
+    r.ok ? r.json() : Promise.reject(new Error('Form not found')),
+  );
 
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
-  $('mode').hidden = !cfg.dryRun;
-  if (cfg.defaultRecipient) {
-    $('default-wrap').hidden = false;
-    $('default-addr').textContent = cfg.defaultRecipient;
-  }
   if (def.grid) $('main').classList.add('wide');
 
   const form = $('form');
@@ -52,6 +125,17 @@ function renderField(f) {
   }
   if (f.widget === 'signature') return appendAll(wrap, label, signaturePad(f, id));
   if (f.widget === 'multiline') return appendAll(wrap, label, el('textarea', { id, name: f.name }));
+  if (f.widget === 'select') {
+    const opts = f.options.map((o) => (typeof o === 'object' ? o : { value: o, label: o }));
+    return appendAll(wrap, label, appendAll(el('select', { id, name: f.name }), opts.map((o) => el('option', { value: o.value, textContent: o.label || o.value || '—' }))));
+  }
+  if (f.widget === 'radio') {
+    return appendAll(
+      wrap,
+      label,
+      f.options.map((o) => el('label', { className: 'check' }, el('input', { type: 'radio', name: f.name, value: o.value }), el('span', { textContent: o.label || o.value }))),
+    );
+  }
 
   const input = el('input', { type: f.widget === 'date' ? 'date' : 'text', id, name: f.name, autocomplete: 'off' });
   if (f.widget === 'choice') input.placeholder = f.options.map((o) => o.value).join(' / ');
@@ -133,9 +217,11 @@ function signaturePad(f, id) {
 
 function collectValues() {
   const values = {};
-  for (const input of $('form').querySelectorAll('input, textarea')) {
+  for (const input of $('form').querySelectorAll('input, textarea, select')) {
     if (input.type === 'checkbox') values[input.name] = input.checked;
-    else if (input.value.trim()) values[input.name] = input.value;
+    else if (input.type === 'radio') {
+      if (input.checked) values[input.name] = input.value;
+    } else if (input.value.trim()) values[input.name] = input.value;
   }
   for (const [name, get] of signaturePads) {
     const v = get();
@@ -149,28 +235,45 @@ async function run(action) {
   buttons.forEach((b) => (b.disabled = true));
   showStatus(null);
   try {
-    const body = { values: collectValues() };
-    if (action === 'submit') {
-      body.recipients = $('recipients').value;
-      body.includeDefaultRecipient = $('include-default').checked;
-    }
+    const body = { unlockToken, values: collectValues() };
+    if (action === 'submit') body.to = $('to').value;
     const res = await fetch(`/api/forms/${encodeURIComponent(formId)}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `Request failed (${res.status})`);
+    if (res.status === 401 || res.status === 429) {
+      const j = await res.json().catch(() => ({}));
+      if (res.status === 401 || j.throttled) {
+        store.del();
+        return showGate(unlockOutcome(res.status).msg);
+      }
+      throw new Error(j.error || 'Too many submissions');
     }
     if (action === 'render') {
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Request failed (${res.status})`);
       const url = URL.createObjectURL(await res.blob());
       window.open(url, '_blank');
-      showStatus('ok', 'Preview opened in a new tab.');
-    } else {
-      const out = await res.json();
-      showStatus('ok', out.dryRun ? `DRY RUN: not sent. Would email ${out.to.join(', ')}.` : `Sent to ${out.to.join(', ')}.`);
+      return showStatus('ok', 'Preview opened in a new tab.');
     }
+    const j = await res.json();
+    if (j.pdfBase64) {
+      if (lastUrl) URL.revokeObjectURL(lastUrl);
+      const bin = Uint8Array.from(atob(j.pdfBase64), (ch) => ch.charCodeAt(0));
+      lastUrl = URL.createObjectURL(new Blob([bin], { type: 'application/pdf' }));
+      $('dl').href = lastUrl;
+      $('dl').download = j.filename;
+      $('dl').hidden = false;
+    }
+    if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
+    showStatus(
+      'ok',
+      j.dryRun
+        ? `DRY RUN – nothing sent. Would email: ${(j.wouldEmail || []).join(', ') || '(none)'}\nSubject: ${j.subject}`
+        : j.emailed && j.emailed.length
+          ? `Sent to ${j.emailed.join(', ')}\nSubject: ${j.subject}`
+          : 'PDF ready – not emailed (no address). Download it below.',
+    );
   } catch (err) {
     showStatus('err', err.message);
   } finally {

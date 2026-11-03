@@ -4,48 +4,43 @@ import { PDFDocument } from 'pdf-lib';
 import { loadRegistry } from '../src/forms/registry.js';
 import { normalizeValues } from '../src/forms/values.js';
 import { fillPdf } from '../src/pdf/fill.js';
-import { cdcValues, form1Values } from './fixtures/values.js';
+import { form1Values } from './fixtures/values.js';
+import { demoForm, demoValues } from './fixtures/acroform.js';
 import { hexText, imageCount, pageContent } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
-describe('fill: cdc-attachment-a', () => {
-  const form = registry.get('cdc-attachment-a');
-
-  it('writes AcroForm values (verified on an unflattened render)', async () => {
-    const unflattened = { ...form, def: { ...form.def, flatten: false } };
-    const { bytes } = await fillPdf(unflattened, normalizeValues(form.def, cdcValues()));
+describe('fill: generic AcroForm path', () => {
+  it('writes text (to every mapped name), checkbox and radio values; skips data-only fields', async () => {
+    const form = await demoForm({ flatten: false });
+    const { bytes } = await fillPdf(form, normalizeValues(form.def, demoValues()));
     const acro = (await PDFDocument.load(bytes)).getForm();
-    assert.equal(acro.getTextField('passenger_name').getText(), 'Jane Testpassenger');
-    assert.equal(acro.getTextField('tail_number').getText(), 'N123AB');
-    assert.equal(acro.getCheckBox('attest_vaccinated').isChecked(), true);
-    assert.equal(acro.getCheckBox('attest_excepted').isChecked(), false);
-    // The signature placeholder field is replaced by the drawn image.
-    assert.throws(() => acro.getField('signature'));
+    assert.equal(acro.getTextField('crew_name').getText(), 'Alex Testpilot');
+    assert.equal(acro.getTextField('crew_name_copy').getText(), 'Alex Testpilot');
+    assert.equal(acro.getTextField('flight_date').getText(), '2026-11-03');
+    assert.equal(acro.getCheckBox('fit_for_duty').isChecked(), true);
+    assert.equal(acro.getRadioGroup('seat_group').getSelected(), 'Left');
+    // The signature field is replaced by the drawn image.
+    assert.throws(() => acro.getField('sig_box'));
+    assert.ok(!(await pageContent(bytes)).includes(hexText('PIC')));
   });
 
-  it('flattens by default and embeds the signature image', async () => {
-    const { bytes, warnings } = await fillPdf(form, normalizeValues(form.def, cdcValues()));
+  it('flattens by default, embeds the signature image, leaves no dangling annotations', async () => {
+    const form = await demoForm();
+    const { bytes, warnings } = await fillPdf(form, normalizeValues(form.def, demoValues()));
     const doc = await PDFDocument.load(bytes);
     assert.equal(doc.getForm().getFields().length, 0);
-    assert.equal(doc.getPageCount(), 1);
     assert.equal(await imageCount(bytes), 1);
     assert.deepEqual(warnings, []);
     assert.equal(doc.getTitle(), form.def.title);
-  });
-
-  it('leaves no dangling annotation references after flattening', async () => {
-    const { bytes } = await fillPdf(form, normalizeValues(form.def, cdcValues()));
-    const doc = await PDFDocument.load(bytes);
     const annots = doc.getPage(0).node.Annots();
     for (let i = 0; i < (annots?.size() ?? 0); i++) assert.ok(doc.context.lookup(annots.get(i)));
   });
 
   it('replaces characters Helvetica cannot encode instead of throwing', async () => {
-    const values = normalizeValues(form.def, { ...cdcValues(), operator: 'Test Air \u2708 Ops' });
-    const unflattened = { ...form, def: { ...form.def, flatten: false } };
-    const { bytes } = await fillPdf(unflattened, values);
-    assert.equal((await PDFDocument.load(bytes)).getForm().getTextField('operator').getText(), 'Test Air ? Ops');
+    const form = await demoForm({ flatten: false });
+    const { bytes } = await fillPdf(form, normalizeValues(form.def, { ...demoValues(), crew_name: 'Alex \u2708 Testpilot' }));
+    assert.equal((await PDFDocument.load(bytes)).getForm().getTextField('crew_name').getText(), 'Alex ? Testpilot');
   });
 });
 

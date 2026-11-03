@@ -115,7 +115,12 @@ button.secondary { background: #fff; color: var(--accent); }
 button.link { min-height: auto; padding: 0; border: 0; background: none; color: var(--accent); font-size: 13px; }
 button:disabled { opacity: 0.55; cursor: progress; }
 
-.status { padding: 12px 14px; border-radius: 10px; margin-top: 14px; font-size: 15px; display: none; }
+.status { padding: 12px 14px; border-radius: 10px; margin-top: 14px; font-size: 15px; display: none; white-space: pre-wrap; }
+select { width: 100%; min-height: 44px; padding: 10px 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
+.gate { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(20, 24, 32, 0.62); }
+.gate[hidden] { display: none; }
+.gate .card { width: 100%; max-width: 440px; }
+.gate input { width: 100%; min-height: 52px; font-size: 20px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .status.show { display: block; }
 .status.ok { background: var(--ok-bg); color: var(--ok-ink); }
 .status.err { background: var(--err-bg); color: var(--err-ink); }

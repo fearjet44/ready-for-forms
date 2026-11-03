@@ -42,17 +42,19 @@ export function fakeSignaturePng(width = 120, height = 30) {
   return `data:image/png;base64,${png.toString('base64')}`;
 }
 
+/** CDC Attachment A values (fake), in the shape the cdc-attachment-a handler validates. */
 export const cdcValues = () => ({
-  operator: 'Example Air Charter LLC',
-  tail_number: 'N123AB',
-  flight_date: '2026-11-03',
-  departure_airport: 'MYNN',
-  arrival_airport: 'KPBI',
-  passenger_name: 'Jane Testpassenger',
-  attest_vaccinated: true,
+  tail: 'N123AB',
+  date: '2026-11-03',
+  depAirport: 'MYNN',
+  arrAirport: 'KPBI',
+  role: 'Passenger',
+  printedName: 'Jane Testpassenger',
+  option: 'self',
+  behalfOf: '',
+  signDate: '2026-11-03',
+  affirm: true,
   signature: fakeSignaturePng(),
-  signer_name: 'Jane Testpassenger',
-  signed_date: '2026-11-03',
 });
 
 export const form1Values = () => ({

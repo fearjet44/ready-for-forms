@@ -4,6 +4,7 @@
   "description": "Aircraft times and cycles, duty times, personnel and up to 8 flight legs on one landscape page.",
   "version": 1,
   "template": "template.pdf",
+  "templateSha256": "c19eaa71e52a513e3f3c7e66c0a7451849220999d7de7175b4f00b89e1062e1e",
   "flatten": false,
   "acroForm": {
     "fieldCount": 0,

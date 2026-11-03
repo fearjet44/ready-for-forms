@@ -1,8 +1,10 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { createApp } from '../src/app.js';
+import { createServer } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { loadRegistry } from '../src/forms/registry.js';
 import { createRepository } from '../src/storage/index.js';
@@ -11,18 +13,18 @@ import { silentLogger } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
-async function startServer(env, { fetchImpl } = {}) {
-  const config = loadConfig(env);
+async function startServer(env, { send } = {}) {
+  const config = { ...loadConfig(env), outDir: mkdtempSync(path.join(tmpdir(), 'r4f-out-')) };
   const repo = await createRepository({ dbPath: ':memory:' });
   await repo.migrate();
   for (const f of registry.list()) await repo.upsertForm(f);
-  const server = http.createServer(createApp({ config, registry, repo, fetchImpl, logger: silentLogger }));
+  const server = createServer({ config, registry, repo, send, logger: silentLogger });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     base,
     repo,
-    post: (path, body) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    post: (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     close: async () => {
       await new Promise((resolve) => server.close(resolve));
       await repo.close();
@@ -30,19 +32,15 @@ async function startServer(env, { fetchImpl } = {}) {
   };
 }
 
-describe('HTTP app (DRY_RUN with default recipient)', () => {
+describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
   let s;
   before(async () => {
-    s = await startServer({ DRY_RUN: 'true', DEFAULT_RECIPIENT: 'fltdocs@example.com', MAIL_FROM: 'forms@example.com' });
+    s = await startServer({ DEFAULT_TO_EMAIL: 'fltdocs@example.com', MAIL_FROM: 'forms@example.com' });
   });
   after(() => s.close());
 
   it('GET /healthz', async () => {
     assert.deepEqual(await (await fetch(`${s.base}/healthz`)).json(), { ok: true, dryRun: true, db: 'sqlite' });
-  });
-
-  it('GET /api/config exposes dry-run and default recipient', async () => {
-    assert.deepEqual(await (await fetch(`${s.base}/api/config`)).json(), { dryRun: true, defaultRecipient: 'fltdocs@example.com' });
   });
 
   it('GET /api/forms and /api/forms/:id', async () => {
@@ -54,94 +52,105 @@ describe('HTTP app (DRY_RUN with default recipient)', () => {
   });
 
   it('GET /api/forms/:id/template.pdf serves the blank template', async () => {
-    const res = await fetch(`${s.base}/api/forms/tech-log-form1/template.pdf`);
+    const res = await fetch(`${s.base}/api/forms/cdc-attachment-a/template.pdf`);
     assert.equal(res.headers.get('content-type'), 'application/pdf');
-    const bytes = Buffer.from(await res.arrayBuffer());
-    assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+    const doc = await PDFDocument.load(await res.arrayBuffer());
+    assert.equal(doc.getForm().getFields().length, 6);
   });
 
   it('POST /render returns a filled PDF for both forms', async () => {
-    for (const [id, values] of [['cdc-attachment-a', cdcValues()], ['tech-log-form1', form1Values()]]) {
+    for (const [id, values, pages] of [['cdc-attachment-a', cdcValues(), 3], ['tech-log-form1', form1Values(), 1]]) {
       const res = await s.post(`/api/forms/${id}/render`, { values });
       assert.equal(res.status, 200, id);
       assert.equal(res.headers.get('content-type'), 'application/pdf');
-      const doc = await PDFDocument.load(await res.arrayBuffer());
-      assert.equal(doc.getPageCount(), 1);
+      assert.equal((await PDFDocument.load(await res.arrayBuffer())).getPageCount(), pages, id);
     }
   });
 
   it('POST /render validates input', async () => {
-    const res = await s.post('/api/forms/cdc-attachment-a/render', { values: { passenger_name: 'Only Name' } });
+    const res = await s.post('/api/forms/tech-log-form1/render', { values: { nope: 'x' } });
     assert.equal(res.status, 400);
-    const body = await res.json();
-    assert.ok(body.errors.includes('signature is required'));
+    assert.match((await res.json()).error, /^Check: unknown field "nope"/);
   });
 
-  it('POST /submit in DRY_RUN records the submission without emailing', async () => {
-    const res = await s.post('/api/forms/cdc-attachment-a/submit', { values: cdcValues(), recipients: 'ops@example.com' });
+  it('POST /submit (Form 1) in DRY_RUN records the submission, writes the PDF, returns it for download', async () => {
+    const res = await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: 'ops@example.com' });
     const out = await res.json();
     assert.equal(res.status, 200);
     assert.equal(out.dryRun, true);
-    assert.deepEqual(out.to, ['ops@example.com', 'fltdocs@example.com']);
-    assert.equal(out.filename, 'cdc-attachment-a-N123AB-2026-11-03-Jane-Testpassenger.pdf');
+    assert.deepEqual(out.wouldEmail, ['ops@example.com']);
+    assert.equal(out.subject, 'Tech Log Form 1 - N123AB - 2026-11-03');
+    assert.equal(out.filename, 'tech-log-form1-N123AB-2026-11-03.pdf');
+    assert.equal(Buffer.from(out.pdfBase64, 'base64').subarray(0, 4).toString(), '%PDF');
 
     const sub = await s.repo.getSubmission(out.submissionId);
     assert.equal(sub.status, 'submitted');
     assert.equal(sub.tail, 'N123AB');
-    assert.deepEqual(sub.data.signature, { signed: true });
+    assert.equal(sub.data.leg1_origin, 'KTEB');
     assert.equal(sub.pdfSha256, out.pdfSha256);
     const audit = await s.repo.listAudit({ entityType: 'submission', entityId: out.submissionId });
-    assert.equal(audit[0].action, 'submission.dry_run');
+    assert.deepEqual(audit.map((a) => [a.action, a.details.recipients]), [['submission.dry_run', 1]]);
+    assert.doesNotMatch(JSON.stringify(audit), /@/);
   });
 
-  it('POST /submit can skip the default recipient', async () => {
-    const out = await (
-      await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), recipients: 'ops@example.com', includeDefaultRecipient: false })
-    ).json();
-    assert.deepEqual(out.to, ['ops@example.com']);
+  it('POST /submit (CDC) stores no names or form values', async () => {
+    const out = await (await s.post('/api/forms/cdc-attachment-a/submit', { values: cdcValues(), to: '' })).json();
+    assert.equal(out.filename, 'CDC-Attestation_N123AB_2026-11-03_MYNN_Jane-Testpassenger.pdf');
+    const sub = await s.repo.getSubmission(out.submissionId);
+    assert.deepEqual(sub.data, {});
+    assert.equal(sub.tail, 'N123AB');
+    assert.doesNotMatch(JSON.stringify(sub), /Jane/);
   });
 
-  it('rejects malformed JSON and unknown routes', async () => {
-    const bad = await fetch(`${s.base}/api/forms/cdc-attachment-a/render`, { method: 'POST', body: '{nope' });
+  it('rejects malformed JSON, oversize bodies and unknown routes', async () => {
+    const bad = await fetch(`${s.base}/api/forms/tech-log-form1/render`, { method: 'POST', body: '{nope' });
     assert.equal(bad.status, 400);
+    const big = await fetch(`${s.base}/api/forms/tech-log-form1/render`, { method: 'POST', body: 'x'.repeat(1_100_000) });
+    assert.equal(big.status, 413);
     assert.equal((await fetch(`${s.base}/api/nothing`)).status, 404);
   });
 
-  it('serves the static UI and blocks path traversal', async () => {
+  it('serves the UI with CSP + no-store, the CDC page, and blocks path traversal', async () => {
     const index = await fetch(`${s.base}/`);
     assert.equal(index.status, 200);
+    assert.match(index.headers.get('content-security-policy'), /script-src 'self'/);
+    assert.equal(index.headers.get('cache-control'), 'no-store');
     assert.match(await index.text(), /Ready 4 Forms/);
-    assert.equal((await fetch(`${s.base}/fill.js`)).status, 200);
+    const cdc = await fetch(`${s.base}/forms/cdc-attachment-a/`);
+    assert.equal(cdc.status, 200);
+    assert.match(await cdc.text(), /TRAVELER DISCLOSURE AND ATTESTATION/);
     assert.equal((await fetch(`${s.base}/..%2fpackage.json`)).status, 404);
   });
 });
 
-describe('HTTP app (live Postmark, mocked)', () => {
+describe('HTTP app (live Postmark, mocked transport)', () => {
   let s;
   const sent = [];
   before(async () => {
-    const fetchImpl = async (url, init) => {
-      sent.push({ url, body: JSON.parse(init.body) });
-      return new Response(JSON.stringify({ ErrorCode: 0, MessageID: 'pm-1' }), { status: 200 });
+    const send = async (cfg, message, pdf) => {
+      sent.push({ message, pdf });
+      return { id: 'pm-1' };
     };
-    s = await startServer({ POSTMARK_SERVER_TOKEN: 'test-token-not-real', MAIL_FROM: 'forms@example.com' }, { fetchImpl });
+    s = await startServer({ DRY_RUN: '0', POSTMARK_SERVER_TOKEN: 'test-token-not-real', MAIL_FROM: 'forms@example.com' }, { send });
   });
   after(() => s.close());
 
   it('emails the PDF and marks the submission emailed', async () => {
-    const out = await (await s.post('/api/forms/cdc-attachment-a/submit', { values: cdcValues(), recipients: ['ops@example.com'] })).json();
-    assert.equal(out.dryRun, false);
-    assert.equal(out.messageId, 'pm-1');
+    const out = await (await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: ['ops@example.com'] })).json();
+    assert.equal(out.dryRun, undefined);
+    assert.deepEqual(out.emailed, ['ops@example.com']);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].body.To, 'ops@example.com');
-    assert.equal(sent[0].body.Subject, 'CDC Attachment A - Jane Testpassenger - 2026-11-03');
-    const pdf = Buffer.from(sent[0].body.Attachments[0].Content, 'base64');
-    assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+    assert.deepEqual(sent[0].message.to, ['ops@example.com']);
+    assert.equal(sent[0].pdf.subarray(0, 5).toString(), '%PDF-');
     assert.equal((await s.repo.getSubmission(out.submissionId)).status, 'emailed');
   });
 
-  it('requires a recipient when no default is configured', async () => {
-    const res = await s.post('/api/forms/cdc-attachment-a/submit', { values: cdcValues() });
-    assert.equal(res.status, 400);
+  it('blank Email to = download only (no send, PDF returned)', async () => {
+    const out = await (await s.post('/api/forms/tech-log-form1/submit', { values: form1Values() })).json();
+    assert.deepEqual(out.emailed, []);
+    assert.ok(out.pdfBase64);
+    assert.equal(sent.length, 1);
+    const audit = await s.repo.listAudit({ entityType: 'submission', entityId: out.submissionId });
+    assert.equal(audit[0].action, 'submission.download_only');
   });
 });

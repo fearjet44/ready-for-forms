@@ -1,52 +1,48 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { interpolate, normalizeValues, safeFilename } from '../src/forms/values.js';
-import { loadRegistry } from '../src/forms/registry.js';
-import { cdcValues } from './fixtures/values.js';
-
-const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
-const cdc = registry.get('cdc-attachment-a').def;
+import { demoDef, demoValues } from './fixtures/acroform.js';
 
 describe('normalizeValues', () => {
-  it('accepts a complete CDC submission', () => {
-    const out = normalizeValues(cdc, cdcValues());
-    assert.equal(out.passenger_name, 'Jane Testpassenger');
-    assert.equal(out.attest_vaccinated, true);
-    assert.equal(out.attest_excepted, undefined);
+  it('accepts a complete submission', () => {
+    const out = normalizeValues(demoDef, demoValues());
+    assert.equal(out.crew_name, 'Alex Testpilot');
+    assert.equal(out.fit_for_duty, true);
+    assert.equal(out.seat, 'left');
+    assert.equal(out.role, 'PIC');
   });
 
   it('reports missing required fields', () => {
-    const v = cdcValues();
-    delete v.passenger_name;
-    delete v.signature;
+    const v = demoValues();
+    delete v.crew_name;
+    delete v.flight_date;
     assert.throws(
-      () => normalizeValues(cdc, v),
-      (err) => err.status === 400 && err.errors.includes('passenger_name is required') && err.errors.includes('signature is required'),
+      () => normalizeValues(demoDef, v),
+      (err) => err.status === 400 && err.errors.includes('crew_name is required') && err.errors.includes('flight_date is required'),
     );
   });
 
-  it('requires exactly one attestation box', () => {
-    const none = { ...cdcValues(), attest_vaccinated: false };
-    assert.throws(() => normalizeValues(cdc, none), /one of attest_vaccinated, attest_excepted is required/);
-    const both = { ...cdcValues(), attest_excepted: true };
-    assert.throws(() => normalizeValues(cdc, both), /only one of/);
+  it('restricts radio and select values to their options', () => {
+    assert.throws(() => normalizeValues(demoDef, { ...demoValues(), seat: 'jump' }), /seat must be one of left, right/);
+    assert.throws(() => normalizeValues(demoDef, { ...demoValues(), role: 'Captain' }), /role must be one of PIC, SIC/);
+    assert.equal(normalizeValues(demoDef, { ...demoValues(), role: '' }).role, undefined);
   });
 
   it('rejects unknown fields and non-PNG signatures', () => {
-    assert.throws(() => normalizeValues(cdc, { ...cdcValues(), extra: 'x' }), /unknown field "extra"/);
-    assert.throws(() => normalizeValues(cdc, { ...cdcValues(), signature: 'data:image/jpeg;base64,AAAA' }), /PNG data URL/);
+    assert.throws(() => normalizeValues(demoDef, { ...demoValues(), extra: 'x' }), /unknown field "extra"/);
+    assert.throws(() => normalizeValues(demoDef, { ...demoValues(), signature: 'data:image/jpeg;base64,AAAA' }), /PNG data URL/);
   });
 
   it('coerces checkbox strings and numbers, trims text', () => {
-    const out = normalizeValues(cdc, { ...cdcValues(), attest_vaccinated: 'on', passenger_name: '  Jane Testpassenger ', operator: 42 });
-    assert.equal(out.attest_vaccinated, true);
-    assert.equal(out.passenger_name, 'Jane Testpassenger');
-    assert.equal(out.operator, '42');
+    const out = normalizeValues(demoDef, { ...demoValues(), fit_for_duty: 'on', crew_name: '  Alex Testpilot ', flight_date: 20261103 });
+    assert.equal(out.fit_for_duty, true);
+    assert.equal(out.crew_name, 'Alex Testpilot');
+    assert.equal(out.flight_date, '20261103');
   });
 
   it('rejects non-object values', () => {
-    assert.throws(() => normalizeValues(cdc, null), /values must be an object/);
-    assert.throws(() => normalizeValues(cdc, []), /values must be an object/);
+    assert.throws(() => normalizeValues(demoDef, null), /values must be an object/);
+    assert.throws(() => normalizeValues(demoDef, []), /values must be an object/);
   });
 });
 
@@ -57,7 +53,7 @@ describe('interpolate / safeFilename', () => {
   });
 
   it('produces safe pdf filenames', () => {
-    assert.equal(safeFilename('cdc attachment / Jane Testpassenger'), 'cdc-attachment-Jane-Testpassenger.pdf');
+    assert.equal(safeFilename('tech log / N123AB'), 'tech-log-N123AB.pdf');
     assert.equal(safeFilename('a--b-.pdf'), 'a-b.pdf');
     assert.equal(safeFilename(''), 'form.pdf');
   });

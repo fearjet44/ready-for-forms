@@ -17,27 +17,6 @@
       <h1>Forms</h1>
       <div id="forms" class="form-list" aria-live="polite"></div>
     </main>
-    <script type="module">
-      const [cfg, { forms }] = await Promise.all([
-        fetch('/api/config').then((r) => r.json()),
-        fetch('/api/forms').then((r) => r.json()),
-      ]);
-      document.getElementById('mode').hidden = !cfg.dryRun;
-      const list = document.getElementById('forms');
-      for (const f of forms) {
-        const a = document.createElement('a');
-        a.className = 'card';
-        a.href = `/fill.html?form=${encodeURIComponent(f.id)}`;
-        const h = document.createElement('h2');
-        h.textContent = f.title;
-        const p = document.createElement('div');
-        p.textContent = f.description;
-        const meta = document.createElement('div');
-        meta.className = 'meta';
-        meta.textContent = `${f.fieldCount} fields - v${f.version}`;
-        a.append(h, p, meta);
-        list.append(a);
-      }
-    </script>
+    <script type="module" src="/index.js"></script>
   </body>
 </html>

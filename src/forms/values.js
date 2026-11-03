@@ -1,6 +1,9 @@
 const PNG_DATA_URL_RE = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/;
 const MAX_TEXT_LENGTH = 2000;
 
+/** AcroForm field name(s) a definition field writes to; one value may fill several template fields. */
+export const acroNamesOf = (field) => [].concat(field.acroName || field.name);
+
 export function decodePngDataUrl(value) {
   const m = PNG_DATA_URL_RE.exec(value || '');
   return m ? Buffer.from(m[1], 'base64') : null;
@@ -59,16 +62,11 @@ export function normalizeValues(def, raw) {
       if (field.required) errors.push(`${field.name} is required`);
       continue;
     }
-    out[field.name] = v;
-  }
-
-  for (const group of def.rules?.requireOneOf || []) {
-    if (!group.some((name) => out[name] !== undefined)) errors.push(`one of ${group.join(', ')} is required`);
-  }
-  for (const group of def.rules?.mutuallyExclusive || []) {
-    if (group.filter((name) => out[name] !== undefined).length > 1) {
-      errors.push(`only one of ${group.join(', ')} may be set`);
+    if ((field.widget === 'radio' || field.widget === 'select') && !optionValues(field).includes(v)) {
+      errors.push(`${field.name} must be one of ${optionValues(field).filter(Boolean).join(', ')}`);
+      continue;
     }
+    out[field.name] = v;
   }
 
   if (errors.length) {
@@ -96,6 +94,8 @@ export function safeFilename(name) {
     .replace(/^-|-(?=\.pdf$)|-$/g, '');
   return cleaned.toLowerCase().endsWith('.pdf') ? cleaned : `${cleaned || 'form'}.pdf`;
 }
+
+const optionValues = (field) => field.options.map((o) => (typeof o === 'object' ? o.value : o));
 
 function badRequest(message) {
   const err = new Error(message);
