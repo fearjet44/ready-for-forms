@@ -176,7 +176,35 @@ export class PostgresRepository {
     return mapSubmission(rows[0]);
   }
 
+  async setSubmissionPdf(id, pdfSha256) {
+    const { rows } = await this.run(
+      'UPDATE submissions SET pdf_sha256 = $2, updated_at = now() WHERE id = $1 RETURNING *',
+      [id, pdfSha256],
+    );
+    if (!rows.length) throw new StorageError(`Submission ${id} not found`, { code: 'not_found', status: 404 });
+    return mapSubmission(rows[0]);
+  }
+
   // Serials
+
+  async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
+    const s = normalizeScope(scope);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    return this.tx(async (c) => {
+      const created = await c.query(
+        `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
+         VALUES ($1, $2, $3, $4, $4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
+        [s, settings.prefix, settings.padding, settings.startNumber],
+      );
+      if (!created.rows.length) {
+        const { rows } = await c.query('SELECT * FROM serial_scopes WHERE scope = $1', [s]);
+        return mapScope(rows[0]);
+      }
+      const result = mapScope(created.rows[0]);
+      await insertAudit(c, { actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
+      return result;
+    });
+  }
 
   async configureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
     const s = normalizeScope(scope);

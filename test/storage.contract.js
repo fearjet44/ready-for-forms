@@ -77,6 +77,15 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.deepEqual(await repo.listSubmissions({ tail: 'N999ZZ' }), []);
       });
 
+      it('records the final PDF hash after the row is written', async () => {
+        const s = await repo.createSubmission({ formId: 'tech-log-form1', formVersion: 2, templateSha256: 'b'.repeat(64), data: {} });
+        assert.equal(s.pdfSha256, null);
+        const updated = await repo.setSubmissionPdf(s.id, 'c'.repeat(64));
+        assert.equal(updated.pdfSha256, 'c'.repeat(64));
+        assert.equal((await repo.getSubmission(s.id)).pdfSha256, 'c'.repeat(64));
+        await assert.rejects(repo.setSubmissionPdf(999999, 'd'.repeat(64)), (err) => err.code === 'not_found');
+      });
+
       it('rejects submissions for unregistered forms', async () => {
         await assert.rejects(repo.createSubmission({ formId: 'nope', formVersion: 1, templateSha256: 'x', data: {} }));
       });
@@ -182,6 +191,30 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         const numbers = results.map((r) => r.number).sort((a, b) => a - b);
         assert.deepEqual(numbers, Array.from({ length: 25 }, (_, i) => i + 1));
         assert.equal(new Set(results.map((r) => r.formatted)).size, 25);
+      });
+
+      it('ensureSerialScope creates a missing scope once and never changes an existing one', async () => {
+        const created = await repo.ensureSerialScope({ scope: 'n602ab', prefix: '2AB ', padding: 6, startNumber: 1 });
+        assert.deepEqual(created, { scope: 'N602AB', prefix: '2AB ', padding: 6, startNumber: 1, nextNumber: 1 });
+        assert.equal((await repo.allocateSerial({ scope: 'N602AB' })).formatted, '2AB 000001');
+        const again = await repo.ensureSerialScope({ scope: 'N602AB', prefix: 'X', padding: 2, startNumber: 900 });
+        assert.deepEqual(again, { ...created, nextNumber: 2 });
+        // A START configured ahead of the first issue wins over the form's defaults.
+        await repo.configureSerialScope({ scope: 'N603AB', prefix: '3AB ', padding: 6, startNumber: 120 });
+        assert.equal((await repo.ensureSerialScope({ scope: 'N603AB', startNumber: 1 })).nextNumber, 120);
+        const audit = await repo.listAudit({ entityType: 'serial_scope', entityId: 'N602AB' });
+        assert.deepEqual(audit.map((a) => a.action), ['serial_scope.create']);
+      });
+
+      it('concurrent first issues on a new scope create it once and stay gap-free', async () => {
+        const results = await Promise.all(
+          Array.from({ length: 10 }, async () => {
+            await repo.ensureSerialScope({ scope: 'N604AB', prefix: '4AB ', padding: 6, startNumber: 1 });
+            return repo.allocateSerial({ scope: 'N604AB' });
+          }),
+        );
+        assert.deepEqual(results.map((r) => r.number).sort((a, b) => a - b), Array.from({ length: 10 }, (_, i) => i + 1));
+        assert.equal((await repo.listAudit({ entityType: 'serial_scope', entityId: 'N604AB' })).length, 1);
       });
     });
 

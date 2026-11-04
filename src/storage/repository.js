@@ -25,7 +25,10 @@ import { readdirSync, readFileSync } from 'node:fs';
  *   getSubmission(id): Promise<Submission|null>
  *   listSubmissions({ formId?, tail?, limit? }): Promise<Submission[]>
  *   setSubmissionStatus(id, status): Promise<Submission>
+ *   setSubmissionPdf(id, pdfSha256): Promise<Submission>         records the final (stamped) PDF hash
  *   configureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
+ *   ensureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
+ *                                                               creates the scope only if missing; never changes an existing one
  *   getSerialScope(scope): Promise<SerialScope|null>
  *   allocateSerial({ scope, submissionId?, issuedBy? }): Promise<Serial>
  *   voidSerial({ scope, number, reason, voidedBy? }): Promise<Serial>
@@ -51,7 +54,9 @@ export const REPOSITORY_METHODS = [
   'getSubmission',
   'listSubmissions',
   'setSubmissionStatus',
+  'setSubmissionPdf',
   'configureSerialScope',
+  'ensureSerialScope',
   'getSerialScope',
   'allocateSerial',
   'voidSerial',
