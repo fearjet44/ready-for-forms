@@ -1,4 +1,14 @@
-import { UNLOCK_KEY, gateDecision, unlockOutcome, submitLabel } from '/logic.js';
+import {
+  UNLOCK_KEY,
+  gateDecision,
+  unlockOutcome,
+  submitLabel,
+  toggleChoice,
+  choiceSelected,
+  wholeNumberOk,
+  forcedValues,
+  serialStampText,
+} from '/logic.js';
 
 const params = new URLSearchParams(location.search);
 const formId = params.get('form');
@@ -98,6 +108,14 @@ async function main() {
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
   if (def.grid) $('main').classList.add('wide');
+  if (def.serial) {
+    $('serialStamp').hidden = false;
+    showSerial(null);
+  }
+  if (def.signing) {
+    $('signHint').hidden = false;
+    $('signHint').textContent = 'Creating the PDF signs this page with the Returning signature and issues its serial number. Preview PDF stays a DRAFT.';
+  }
 
   const form = $('form');
   const gridFields = def.fields.filter((f) => f.grid);
@@ -109,9 +127,58 @@ async function main() {
     form.append(appendAll(el('section', { className: 'card' }), el('h2', { textContent: section.title }), appendAll(el('div', { className: 'fields' }), fields.map(renderField))));
   }
   if (gridFields.length) form.append(renderGrid(def, gridFields));
+  for (const f of def.fields) if (f.whenChecked) wireWhenChecked(f);
 
   $('preview').addEventListener('click', () => run('render'));
   $('send').addEventListener('click', () => run('submit'));
+}
+
+let signedSerial = null;
+function showSerial(serial) {
+  signedSerial = serial;
+  $('serialValue').textContent = serialStampText(serial);
+  $('serialStamp').classList.toggle('draft', !serial);
+  $('serialNote').textContent = serial ? 'issued at signing' : 'issued when signed';
+}
+
+const inputNamed = (name) => $('form').querySelector(`[name="${CSS.escape(name)}"]`);
+
+function wireWhenChecked(f) {
+  const box = inputNamed(f.name);
+  const apply = () => {
+    for (const { name, value, locked } of forcedValues(f, box.checked)) {
+      const target = inputNamed(name);
+      if (!target) continue;
+      if (locked || target.disabled) target.value = value;
+      target.disabled = locked;
+      target.classList.remove('invalid');
+    }
+  };
+  box.addEventListener('change', apply);
+}
+
+/** Circled printed options as toggle buttons; the value lives in a hidden input for collectValues. */
+function renderChoice(f, { compact = false } = {}) {
+  const hidden = el('input', { type: 'hidden', name: f.name, value: '' });
+  const values = f.options.map((o) => o.value);
+  const group = el('div', { className: `choice${compact ? ' compact' : ''}`, role: f.multiple ? 'group' : 'radiogroup', ariaLabel: f.label });
+  const buttons = f.options.map((o) =>
+    el('button', { type: 'button', className: 'opt', textContent: o.label || o.value, role: f.multiple ? 'checkbox' : 'radio', ariaChecked: 'false' }),
+  );
+  const sync = () => buttons.forEach((b, i) => b.setAttribute('aria-checked', String(choiceSelected(hidden.value, values[i]))));
+  buttons.forEach((b, i) =>
+    b.addEventListener('click', () => {
+      hidden.value = toggleChoice(hidden.value, values[i], { multiple: Boolean(f.multiple), options: values });
+      sync();
+    }),
+  );
+  return appendAll(group, hidden, buttons);
+}
+
+function integerInput(f, props = {}) {
+  const input = el('input', { type: 'text', inputMode: 'numeric', pattern: '[0-9]*', name: f.name, autocomplete: 'off', ...props });
+  input.addEventListener('input', () => input.classList.toggle('invalid', !wholeNumberOk(input.value, f)));
+  return input;
 }
 
 function renderField(f) {
@@ -137,8 +204,10 @@ function renderField(f) {
     );
   }
 
+  if (f.widget === 'choice') return appendAll(wrap, label, renderChoice(f));
+  if (f.widget === 'integer') return appendAll(wrap, label, integerInput(f, { id }));
+
   const input = el('input', { type: f.widget === 'date' ? 'date' : 'text', id, name: f.name, autocomplete: 'off' });
-  if (f.widget === 'choice') input.placeholder = f.options.map((o) => o.value).join(' / ');
   return appendAll(wrap, label, input);
 }
 
@@ -157,9 +226,13 @@ function renderGrid(def, fields) {
     const tr = appendAll(el('tr'), el('th', { scope: 'row', textContent: row.label }));
     for (let leg = 1; leg <= legs; leg++) {
       const f = byKey.get(`${row.row}:${leg}`);
-      const input = el('input', { type: 'text', name: f.name, autocomplete: 'off', ariaLabel: f.label });
-      if (f.widget === 'choice') input.placeholder = f.options.map((o) => o.value).join('/');
-      tr.append(appendAll(el('td'), input));
+      let cell;
+      if (f.widget === 'choice') cell = renderChoice(f, { compact: true });
+      else if (f.widget === 'integer') cell = integerInput(f, { ariaLabel: f.label });
+      else if (f.widget === 'checkbox') {
+        cell = el('label', { className: 'cell-check' }, el('input', { type: 'checkbox', name: f.name, ariaLabel: f.label }));
+      } else cell = el('input', { type: 'text', name: f.name, autocomplete: 'off', ariaLabel: f.label });
+      tr.append(appendAll(el('td'), cell));
     }
     body.append(tr);
   }
@@ -265,19 +338,24 @@ async function run(action) {
       $('dl').download = j.filename;
       $('dl').hidden = false;
     }
+    if (j.serial) showSerial(j.serial);
     if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
+    const signed = j.serial ? `Signed – serial ${j.serial}. Reload the page to start a new one.\n` : '';
     showStatus(
       'ok',
-      j.dryRun
+      signed +
+      (j.dryRun
         ? `DRY RUN – nothing sent. Would email: ${(j.wouldEmail || []).join(', ') || '(none)'}\nSubject: ${j.subject}`
         : j.emailed && j.emailed.length
           ? `Sent to ${j.emailed.join(', ')}\nSubject: ${j.subject}`
-          : 'PDF ready – not emailed (no address). Download it below.',
+          : 'PDF ready – not emailed (no address). Download it below.'),
     );
   } catch (err) {
     showStatus('err', err.message);
   } finally {
     buttons.forEach((b) => (b.disabled = false));
+    // A signed page has its number; signing again would issue a second one.
+    if (signedSerial) $('send').disabled = true;
   }
 }
 
