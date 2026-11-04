@@ -31,4 +31,14 @@ export async function imageCount(bytes, index = 0) {
   }).length;
 }
 
+/**
+ * Centres of ellipses drawn by pdf-lib's drawEllipse: the path starts at (cx - rx, cy) and the
+ * first Bezier segment ends at (cx, cy - ry).
+ */
+export function ellipseCenters(content) {
+  const re = /(-?[\d.]+) (-?[\d.]+) m\n(?:-?[\d.]+ ){4}(-?[\d.]+) -?[\d.]+ c\n/g;
+  const r = (n) => Math.round(Number(n) * 10) / 10;
+  return [...content.matchAll(re)].map((m) => ({ cx: r(m[3]), cy: r(m[2]) }));
+}
+
 export const silentLogger = { info() {}, warn() {}, error() {}, log() {} };

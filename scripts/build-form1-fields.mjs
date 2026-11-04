@@ -17,18 +17,26 @@ const LEG_WIDTH = 53.1;
 const rect = (x0, x1, top, bottom) => [r(x0), r(PAGE_HEIGHT - bottom), r(x1 - x0), r(bottom - top)];
 const r = (n) => Math.round(n * 10) / 10;
 
+// Printed option glyphs are ArialMT 7.2pt. An ellipse is centred on the glyph's ink: x is the
+// middle of the option's advance box, y is half the cap height above the measured baseline.
+const OPTION_CAP_HEIGHT = 0.716 * 7.2;
+const OPTION_RY = 4.5;
+const glyphCy = (baseline) => r(PAGE_HEIGHT - (baseline - OPTION_CAP_HEIGHT / 2));
+
 // Leg-grid rows: [row id, label, top, bottom, extra]
+// choice: { baseline, options: [[value, dx from leg left, rx]], multiple?, legShift? } where
+// legShift moves the printed options of specific legs (Approach is set 0.9pt left in legs 7-8).
 const LEG_ROWS = [
   ['date', 'Date', 161.1, 174.6, { section: 'duty' }],
   ['duty_stop', 'Duty Stop', 175.5, 190.8, { section: 'duty' }],
   ['duty_start', 'Duty Start', 191.7, 206.1, { section: 'duty' }],
   ['duty_total', 'Duty Total Time', 207.0, 220.3, { section: 'duty' }],
-  ['regulation', 'Regulation (91/135)', 222.3, 235.8, { section: 'personnel', choice: [['91', 18.1], ['135', 36.1]] }],
+  ['regulation', 'Regulation (91/135)', 222.3, 235.8, { section: 'personnel', choice: { baseline: 234.0, options: [['91', 17.3, 6.5], ['135', 35.3, 8.8]] } }],
   ['pic', 'PIC', 237.6, 252.0, { section: 'personnel' }],
   ['sic', 'SIC', 252.9, 267.3, { section: 'personnel' }],
-  ['pf', 'Pilot Flying (P/S)', 268.2, 282.6, { section: 'personnel', choice: [['P', 18.6], ['S', 35.7]], cyOffset: 2.7 }],
-  ['pax_cargo_count', '# Pax/Cargo', 283.5, 297.0, { section: 'personnel', x: [17.5, 35] }],
-  ['pax_cargo_type', 'Pax or Cargo (P/C)', 283.5, 297.0, { section: 'personnel', choice: [['P', 14.2], ['C', 43.1]], cyOffset: 1.8 }],
+  ['pf', 'Pilot Flying (P/S)', 268.2, 282.6, { section: 'personnel', choice: { baseline: 278.1, options: [['P', 18.6, OPTION_RY], ['S', 35.7, OPTION_RY]] } }],
+  ['pax_count', '# Pax (P)', 283.5, 297.0, { section: 'personnel', widget: 'integer', min: 0, max: 999, fontSize: 8, x: [15.6, 35.1] }],
+  ['cargo_only', 'Cargo only (C)', 283.5, 297.0, { section: 'personnel', widget: 'checkbox', x: [38.1, 48.1], circle: { baseline: 293.4, dx: 43.1 }, forcesZero: 'pax_count' }],
   ['origin', 'Origin', 298.8, 313.2, { section: 'flight' }],
   ['destination', 'Destination', 314.1, 328.5, { section: 'flight' }],
   ['block_in', 'Block IN', 329.4, 343.8, { section: 'flight' }],
@@ -45,7 +53,16 @@ const LEG_ROWS = [
   ['landings_night', 'Landings Night', 467.1, 480.6, { section: 'flight', x: [40.6, 53] }],
   ['night_hours', 'Night Hours', 482.4, 496.8, { section: 'flight' }],
   ['ifr_hours', 'IFR Hours', 497.7, 512.1, { section: 'flight' }],
-  ['approach_type', 'Approach Type (P/N/V)', 513.0, 526.5, { section: 'flight', choice: [['P', 16.7], ['N', 26.8], ['V', 37.4]] }],
+  [
+    'approach_type',
+    'Approach Type (P/N/V)',
+    513.0,
+    526.5,
+    {
+      section: 'flight',
+      choice: { baseline: 524.7, multiple: true, legShift: { 7: -0.9, 8: -0.9 }, options: [['P', 15.9, OPTION_RY], ['N', 26.0, OPTION_RY], ['V', 36.6, OPTION_RY]] },
+    },
+  ],
   ['togw', 'TOGW', 528.3, 542.7, { section: 'flight' }],
   ['matogw', 'MATOGW', 543.6, 557.1, { section: 'flight' }],
   ['computed_cg', 'Computed CG', 558.9, 572.4, { section: 'flight' }],
@@ -75,9 +92,9 @@ const HEADER = [
   ['apu_this_page', 'APU - This Page', 'apu', 496.8, 549.0, 130.5, 144.9],
   ['apu_total', 'APU - Total', 'apu', 496.8, 549.0, 145.8, 159.3],
   ['remarks', 'Remarks', 'remarks', 552.0, 745.5, 176.4, 388.8, { widget: 'multiline', lines: 14, fontSize: 8 }],
-  ['accept_signature', 'Accepting - Signature', 'signoff', 596.0, 745.0, 434.0, 463.0, { fontSize: 10 }],
-  ['accept_date', 'Accepting - Date', 'signoff', 608.0, 746.0, 467.1, 480.6],
-  ['return_signature', 'Returning - Signature', 'signoff', 596.0, 745.0, 525.0, 556.0, { fontSize: 10 }],
+  // The printed Accepting block (signature 596-745 x 434-463, date 608-746 x 467-481) is left
+  // blank on purpose: aircraft acceptance becomes its own Release form (see ROADMAP.md).
+  ['return_signature', 'Returning - Signature', 'signoff', 596.0, 745.0, 525.0, 556.0, { widget: 'signature' }],
   ['return_date', 'Returning - Date', 'signoff', 608.0, 746.0, 558.9, 572.4],
   ['entered_by', 'Flight & Duty Info entered into computer by', 'signoff', 707.0, 746.0, 574.2, 589.5],
 ];
@@ -107,7 +124,7 @@ for (let leg = 1; leg <= LEG_COUNT; leg++) {
       name: `leg${leg}_${row}`,
       label: `Leg ${leg} - ${label}`,
       type: 'input',
-      widget: extra.choice ? 'choice' : 'text',
+      widget: extra.choice ? 'choice' : extra.widget || 'text',
       source: 'overlay',
       section: extra.section,
       grid: { leg, row },
@@ -115,14 +132,18 @@ for (let leg = 1; leg <= LEG_COUNT; leg++) {
       rect: rect(left + dx0, left + dx1, top, bottom),
       align: 'center',
     };
+    if (extra.widget === 'integer') Object.assign(field, { min: extra.min, max: extra.max, fontSize: extra.fontSize });
+    if (extra.circle) field.circle = { cx: r(left + extra.circle.dx), cy: glyphCy(extra.circle.baseline), rx: OPTION_RY, ry: OPTION_RY };
+    if (extra.forcesZero) field.whenChecked = { [`leg${leg}_${extra.forcesZero}`]: '0' };
     if (extra.choice) {
-      const cy = PAGE_HEIGHT - (top + bottom) / 2 + (extra.cyOffset || 0);
-      field.options = extra.choice.map(([value, dx]) => ({
+      const shift = extra.choice.legShift?.[leg] || 0;
+      if (extra.choice.multiple) field.multiple = true;
+      field.options = extra.choice.options.map(([value, dx, rx]) => ({
         value,
-        cx: r(left + dx),
-        cy: r(cy),
-        rx: value.length > 1 ? 8.5 : 5,
-        ry: 5,
+        cx: r(left + dx + shift),
+        cy: glyphCy(extra.choice.baseline),
+        rx,
+        ry: OPTION_RY,
       }));
     }
     fields.push(field);
@@ -133,7 +154,7 @@ const def = {
   id: 'tech-log-form1',
   title: 'Tech Log - Form 1 (Challenger)',
   description: 'Aircraft times and cycles, duty times, personnel and up to 8 flight legs on one landscape page.',
-  version: 1,
+  version: 2,
   template: 'template.pdf',
   templateSha256: createHash('sha256').update(readFileSync(new URL('../forms/tech-log-form1/template.pdf', import.meta.url))).digest('hex'),
   flatten: false,
@@ -142,9 +163,19 @@ const def = {
     note: 'Template has an /AcroForm dictionary with an empty /Fields array and no widget annotations; all fields are overlays measured from the printed grid.',
   },
   email: {
-    subject: 'Tech Log Form 1 - {tail} - {leg1_date}',
-    body: 'Attached is Tech Log Form 1 for {tail}.',
-    filename: 'tech-log-form1-{tail}-{leg1_date}.pdf',
+    subject: 'Tech Log Form 1 - {tail} - {serial} - {leg1_date}',
+    body: 'Attached is Tech Log Form 1 {serial} for {tail}.',
+    filename: 'tech-log-form1-{tail}-{serial}-{leg1_date}.pdf',
+  },
+  signing: { field: 'return_signature' },
+  serial: {
+    scheme: 'per-tail',
+    scopeField: 'tail',
+    prefix: '{tail:3} ',
+    padding: 6,
+    startNumber: 1,
+    // Top margin, right-aligned with the outer border of the grid.
+    stamp: { page: 0, rect: [601.4, 562, 160, 24] },
   },
   grid: {
     legs: LEG_COUNT,
@@ -159,13 +190,13 @@ const def = {
     { id: 'personnel', title: 'Personnel' },
     { id: 'flight', title: 'Flight Information' },
     { id: 'remarks', title: 'Remarks' },
-    { id: 'signoff', title: 'Accept / Return' },
+    { id: 'signoff', title: 'Return sign-off' },
   ],
   fields,
 };
 
 const out = new URL('../forms/tech-log-form1/form.json', import.meta.url);
-// One field per line keeps the 281-field file reviewable in diffs.
+// One field per line keeps the field list reviewable in diffs.
 const { fields: _fields, ...head } = def;
 const headJson = JSON.stringify(head, null, 2).replace(/\n}$/, '');
 const fieldsJson = fields.map((f) => `    ${JSON.stringify(f)}`).join(',\n');

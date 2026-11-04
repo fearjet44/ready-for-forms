@@ -4,9 +4,10 @@ import path from 'node:path';
 import { PDFDocument, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFSignature } from 'pdf-lib';
 import { handlerFor } from './handlers.js';
 import { acroNamesOf } from './values.js';
+import { serialConfigErrors } from './serial.js';
 
 export const FIELD_TYPES = new Set(['input', 'calculated']);
-export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signature', 'choice', 'radio', 'select']);
+export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signature', 'choice', 'radio', 'select', 'integer']);
 // acroform: written into a named template field; overlay: drawn at rect; data: captured but not drawn on the template.
 export const SOURCES = new Set(['acroform', 'overlay', 'data']);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -59,7 +60,24 @@ export function validateFormDefinition(def, { dirName } = {}) {
     if (f.widget === 'radio' && f.source === 'acroform' && (f.options || []).some((o) => !o.acroValue)) {
       errors.push(`${where}: acroform radio options need acroValue`);
     }
+    if (f.widget === 'integer' && [f.min, f.max].some((n) => n !== undefined && !Number.isSafeInteger(n))) {
+      errors.push(`${where}: integer min/max must be whole numbers`);
+    }
+    if (f.circle && ['cx', 'cy', 'rx', 'ry'].some((k) => typeof f.circle[k] !== 'number')) {
+      errors.push(`${where}: circle needs numeric cx, cy, rx, ry`);
+    }
+    if (f.whenChecked !== undefined) {
+      if (f.widget !== 'checkbox') errors.push(`${where}: whenChecked is only for checkboxes`);
+      for (const target of Object.keys(f.whenChecked || {})) {
+        if (!(def.fields || []).some((g) => g.name === target)) errors.push(`${where}: whenChecked target "${target}" is not a field`);
+      }
+    }
   }
+  if (def.signing !== undefined) {
+    const sig = (def.fields || []).find((f) => f.name === def.signing?.field);
+    if (!sig || sig.widget !== 'signature') errors.push(`signing.field must name a signature field`);
+  }
+  errors.push(...serialConfigErrors(def));
   if (errors.length) {
     const err = new Error(`Invalid form definition${dirName ? ` in ${dirName}` : ''}:\n  - ${errors.join('\n  - ')}`);
     err.errors = errors;

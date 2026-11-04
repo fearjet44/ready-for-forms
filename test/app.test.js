@@ -47,7 +47,7 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
     const { forms } = await (await fetch(`${s.base}/api/forms`)).json();
     assert.deepEqual(forms.map((f) => f.id), ['cdc-attachment-a', 'tech-log-form1']);
     const def = await (await fetch(`${s.base}/api/forms/tech-log-form1`)).json();
-    assert.equal(def.fields.length, 281);
+    assert.equal(def.fields.length, 279);
     assert.equal((await fetch(`${s.base}/api/forms/nope`)).status, 404);
   });
 
@@ -79,8 +79,9 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
     assert.equal(res.status, 200);
     assert.equal(out.dryRun, true);
     assert.deepEqual(out.wouldEmail, ['ops@example.com']);
-    assert.equal(out.subject, 'Tech Log Form 1 - N123AB - 2026-11-03');
-    assert.equal(out.filename, 'tech-log-form1-N123AB-2026-11-03.pdf');
+    assert.equal(out.subject, 'Tech Log Form 1 - N123AB - 3AB 000001 - 2026-11-03');
+    assert.equal(out.filename, 'tech-log-form1-N123AB-3AB-000001-2026-11-03.pdf');
+    assert.equal(out.serial, '3AB 000001');
     assert.equal(Buffer.from(out.pdfBase64, 'base64').subarray(0, 4).toString(), '%PDF');
 
     const sub = await s.repo.getSubmission(out.submissionId);

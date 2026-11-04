@@ -66,7 +66,36 @@ export function normalizeValues(def, raw) {
       errors.push(`${field.name} must be one of ${optionValues(field).filter(Boolean).join(', ')}`);
       continue;
     }
+    if (field.widget === 'choice' && !field.multiple) {
+      // Single-select circled option: exactly one printed option, like a radio button.
+      const option = optionValues(field).find((o) => String(o).toUpperCase() === v.toUpperCase());
+      if (option === undefined) {
+        errors.push(`${field.name} must be one of ${optionValues(field).join(', ')}`);
+        continue;
+      }
+      v = option;
+    }
+    if (field.widget === 'integer') {
+      const n = parseInteger(v);
+      const { min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER } = field;
+      if (n === null || n < min || n > max) {
+        errors.push(`${field.name} must be a whole number${rangeText(field)}`);
+        continue;
+      }
+      v = String(n);
+    }
     out[field.name] = v;
+  }
+
+  for (const field of def.fields) {
+    if (field.widget !== 'checkbox' || !field.whenChecked || out[field.name] !== true) continue;
+    for (const [target, forced] of Object.entries(field.whenChecked)) {
+      if (out[target] !== undefined && out[target] !== forced) {
+        errors.push(`${target} must be ${forced} when ${field.name} is set`);
+      } else {
+        out[target] = forced;
+      }
+    }
   }
 
   if (errors.length) {
@@ -96,6 +125,18 @@ export function safeFilename(name) {
 }
 
 const optionValues = (field) => field.options.map((o) => (typeof o === 'object' ? o.value : o));
+
+function parseInteger(s) {
+  if (!/^[+-]?\d{1,15}$/.test(s)) return null;
+  return Number(s);
+}
+
+function rangeText({ min, max }) {
+  if (min !== undefined && max !== undefined) return ` from ${min} to ${max}`;
+  if (min !== undefined) return ` of at least ${min}`;
+  if (max !== undefined) return ` of at most ${max}`;
+  return '';
+}
 
 function badRequest(message) {
   const err = new Error(message);
