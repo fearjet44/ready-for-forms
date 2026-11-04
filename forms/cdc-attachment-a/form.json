@@ -1,0 +1,43 @@
+{
+  "id": "cdc-attachment-a",
+  "title": "CDC Attachment A - Traveler Disclosure and Attestation",
+  "description": "Official CDC fillable Attachment A (Ebola/DRC), filled and finger-signed on the iPad, flattened, then emailed with a filing record page.",
+  "version": 1,
+  "handler": "cdc-attachment-a",
+  "ui": "/forms/cdc-attachment-a/",
+  "template": "template.pdf",
+  "templateSha256": "034df6cad8418f19e6ff509bd2e5d7c1e55b56ed795f36ef0ebe3971b715a76e",
+  "templateSource": "CDC fillable Attachment A (CS367886-A), OMB 0920-1474, exp 3/31/2027. U.S. Government work, public domain.",
+  "formNumber": "367886-A",
+  "omb": "0920-1474",
+  "sections": [
+    { "id": "flight", "title": "Flight details (optional operator fields)" },
+    { "id": "attestation", "title": "CDC Attachment A" }
+  ],
+  "fields": [
+    { "name": "tail", "label": "Tail", "type": "input", "widget": "text", "source": "data", "section": "flight" },
+    { "name": "date", "label": "Flight date", "type": "input", "widget": "date", "source": "data", "section": "flight" },
+    { "name": "depAirport", "label": "Departure airport", "type": "input", "widget": "text", "source": "data", "section": "flight" },
+    { "name": "arrAirport", "label": "Arrival airport", "type": "input", "widget": "text", "source": "data", "section": "flight" },
+    { "name": "role", "label": "Role on this flight (per person)", "type": "input", "widget": "select", "source": "data", "section": "flight", "options": ["", "PIC", "SIC", "Cabin", "Passenger", "Other"] },
+    { "name": "printedName", "label": "I [name of traveler or authorized representative] / Printed Name", "type": "input", "widget": "text", "source": "acroform", "acroName": ["Name", "Name3"], "section": "attestation", "required": true },
+    {
+      "name": "option",
+      "label": "Check exactly one option",
+      "type": "input",
+      "widget": "radio",
+      "source": "acroform",
+      "acroName": "Selection",
+      "section": "attestation",
+      "required": true,
+      "options": [
+        { "value": "self", "acroValue": "Traveler", "label": "I attest for myself" },
+        { "value": "behalf", "acroValue": "Authorized Representative", "label": "On behalf of the Attestee" }
+      ]
+    },
+    { "name": "behalfOf", "label": "On behalf of (the Attestee)", "type": "input", "widget": "text", "source": "acroform", "acroName": "Name2", "section": "attestation" },
+    { "name": "affirm", "label": "Truthfulness acknowledgement (web form; recorded on the filing record page)", "type": "input", "widget": "checkbox", "source": "data", "section": "attestation", "required": true },
+    { "name": "signature", "label": "Signature", "type": "input", "widget": "signature", "source": "acroform", "acroName": "Signature", "section": "attestation", "required": true },
+    { "name": "signDate", "label": "Date", "type": "input", "widget": "date", "source": "acroform", "acroName": "Date", "section": "attestation", "required": true }
+  ]
+}

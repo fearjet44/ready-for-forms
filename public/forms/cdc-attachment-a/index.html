@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>CDC Attachment A Attestation</title>
+<style>
+body{font:18px -apple-system,system-ui,sans-serif;margin:0;padding:20px;max-width:780px;margin:auto;background:#f5f6f8}
+h1{font-size:22px;text-align:center;margin:4px 0}h2{font-size:18px;margin-top:22px}.omb{text-align:right;font-size:13px;color:#555}
+.cdc{background:#fff;border:1px solid #ccc;border-radius:10px;padding:14px 18px;line-height:1.45}
+label{display:block;margin:14px 0 6px;font-weight:600}
+input,select{width:100%;box-sizing:border-box;font-size:20px;padding:14px;border:1px solid #bbb;border-radius:10px;background:#fff}
+.row{display:flex;gap:12px}.row>div{flex:1}
+.opt{display:flex;align-items:flex-start;gap:14px;font-weight:400;padding:12px;border:1px solid #ccc;border-radius:10px;background:#fff;margin:10px 0}
+.opt>input{width:34px;height:34px;flex:none;margin:0}
+.opt>span{flex:1;min-width:0;line-height:1.6}
+.inl{display:inline-block;vertical-align:baseline;width:auto;min-width:10ch;max-width:100%;min-height:44px;padding:6px 4px;margin:2px 4px;font-size:20px;border:0;border-bottom:2px solid #333;border-radius:0;background:#f3f7ff;box-sizing:border-box}
+.inl:focus{outline:none;border-bottom-color:#0b4f8a;background:#e6efff}
+canvas{width:100%;height:200px;background:#fff;border:2px dashed #888;border-radius:10px;touch-action:none}
+button{font-size:22px;padding:18px;border-radius:12px;border:0;min-height:60px;margin-top:14px}
+#submit{width:100%;background:#0b4f8a;color:#fff}#clear{background:#ddd}
+#msg{margin-top:16px;white-space:pre-wrap}.err{color:#b00020}.ok{color:#0a7a2f}details{margin-top:12px;font-size:15px}
+#flight>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:19px;font-weight:600;min-height:60px;cursor:pointer}
+#flightClear{margin:0;min-height:60px;min-width:96px;font-size:19px;background:#eef1f5;border:1px solid #bbb;color:#333}
+.actions{position:sticky;bottom:0;display:flex;gap:12px;padding:10px 0 calc(10px + env(safe-area-inset-bottom));background:#f5f6f8;z-index:5}
+.actions button{margin:0}#submit{flex:2}.next{flex:1;background:#fff;color:#0b4f8a;border:2px solid #0b4f8a;font-weight:600}
+#nextAfter{width:100%;margin-top:12px;background:#0b4f8a;color:#fff;font-weight:700}
+body.locked{overflow:hidden}
+#gate{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;background:rgba(20,24,32,.62);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
+  padding:calc(20px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));overscroll-behavior:contain;touch-action:none}
+#gate[hidden]{display:none}
+#gate .card{background:#fff;border-radius:16px;padding:24px;width:100%;max-width:440px;box-shadow:0 10px 40px rgba(0,0,0,.35);touch-action:manipulation}
+#gate h2{margin:0 0 8px;font-size:22px}#gate p{margin:0 0 12px;font-size:17px;color:#444}
+#gate input{font-size:20px;min-height:60px}#gate button{width:100%;background:#0b4f8a;color:#fff;font-weight:700}
+#gateMsg{min-height:24px;margin-top:10px;font-size:18px;color:#b00020;font-weight:600}
+</style></head><body>
+<div id="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" aria-describedby="gateDesc" hidden>
+<form class="card" id="gateForm" autocomplete="off" novalidate>
+<h2 id="gateTitle">Enter access code</h2><p id="gateDesc">This form is for authorized crew. Enter the shared access code to continue.</p>
+<input id="accessCode" type="password" inputmode="numeric" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Access code" aria-describedby="gateMsg">
+<button type="submit" id="gateBtn">Unlock</button><div id="gateMsg" role="alert" aria-live="assertive"></div>
+</form></div>
+<main id="app" inert aria-hidden="true">
+<form id="f" autocomplete="off">
+<label>Email to <small style="font-weight:400">(one or more addresses, comma-separated; leave blank to only download)</small>
+<input id="to" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com"></label>
+<details id="flight" class="cdc" style="margin-top:14px"><summary><span>Flight details (optional operator fields)</span><button type="button" id="flightClear" aria-label="Clear flight details">Clear</button></summary>
+<div class="row"><div><label>Tail<input id="tail" placeholder="N123AB" autocapitalize="characters"></label></div>
+<div><label>Flight date<input id="date" type="date"></label></div></div>
+<div class="row"><div><label>Departure airport<input id="depAirport" placeholder="EGGW" autocapitalize="characters"></label></div>
+<div><label>Arrival airport<input id="arrAirport" placeholder="KTEB" autocapitalize="characters"></label></div></div>
+<label>Role on this flight<select id="role"><option value="">—</option><option>PIC</option><option>SIC</option><option>Cabin</option><option>Passenger</option><option>Other</option></select></label>
+<p style="font-size:15px">Tail + flight date + departure airport give the subject "CDC Attestation – tail – date – airport"; otherwise "CDC Attestation – traveler – signature date".</p>
+</details>
+
+<div class="omb">OMB Control No: 0920-1474 &nbsp; Expiration Date: 3/31/2027</div>
+<h1>ATTACHMENT A<br>TRAVELER DISCLOSURE AND ATTESTATION<br>TO THE UNITED STATES OF AMERICA</h1>
+<div class="cdc">
+<p>All airlines or other aircraft operators covered by the Order must provide the following disclosure and attestation form to all persons intending to board any aircraft destined for the United States from a foreign country and confirm completion of the disclosure and attestation form prior to embarkation.</p>
+<p><b>TRAVELER ATTESTATION REQUIREMENT:</b></p>
+<label>I [name of traveler or authorized representative, the “Attestee”]<input id="printedName" autocapitalize="words" required></label>
+<p>have read the following disclosure pertaining to not having been present in the Democratic Republic of the Congo in the past 21 days. Presence in the Democratic Republic of the Congo means any physical presence, including entering or traveling through the country by air (excluding overflights), land, or sea. Presence also includes connecting through an airport in the Democratic Republic of the Congo, even if the traveler did not disembark the plane or leave the airport.</p>
+<p><b>Check exactly one of the options below:</b></p>
+<label class="opt"><input type="radio" name="option" value="self"><span>I attest that I have not been present in the Democratic Republic of the Congo in the past 21 days prior to boarding a flight to the United States.</span></label>
+<label class="opt"><input type="radio" name="option" value="behalf" id="optBehalf"><span>On behalf of <input id="behalfOf" class="inl" size="14" autocapitalize="words" autocomplete="off" aria-label="Name of the Attestee" placeholder="name"> (the Attestee), for whom I am authorized to act, I attest that such person has not been present in the Democratic Republic of the Congo in the past 21 days preceding boarding a flight to the United States.</span></label>
+<p>Airline or aircraft operator personnel may assist with data entry but do not attest on behalf of the Attestee.</p>
+<label class="opt"><input type="checkbox" id="affirm"> I attest that I have responded truthfully and understand that willfully providing false or misleading information may lead to criminal fines and imprisonment under 18 U.S.C. § 1001, and that I may be subject to criminal penalties under 42 U.S.C. § 271 and 42 C.F.R. §71.2, in conjunction with 18 U.S.C. §§ 3559 and 3571 for failure to comply with these requirements.</label>
+<label>Printed Name of Traveler or Authorized Representative<input id="printedName2" readonly tabindex="-1" style="background:#eee"></label>
+<label>Signature (sign with your finger)</label><canvas id="sig"></canvas>
+<button type="button" id="clear">Clear signature</button>
+<label>Date<input id="signDate" type="date" required></label>
+<details><summary>Airline and aircraft operator disclosure requirement &amp; Privacy Act Statement</summary>
+<p>The full CDC text (pages 1–2 of Attachment A) is included unchanged in the PDF, which is generated by filling the official CDC fillable form and then flattened (not editable). Operators must collect and retain the completed attestation for at least 42 days and provide it to the U.S. Government upon request. Each individual must provide a separate attestation.</p></details>
+</div>
+<div class="actions"><button type="submit" id="submit">Create PDF &amp; send</button><button type="button" class="next" id="nextTop">Next person</button></div>
+<a id="dl" hidden><button type="button" style="width:100%;background:#2f7d32;color:#fff">Download PDF</button></a>
+</form><div id="msg"></div>
+<button type="button" id="nextAfter" hidden>Next person →</button>
+</main>
+<script type="module" src="/forms/cdc-attachment-a/app.js"></script></body></html>

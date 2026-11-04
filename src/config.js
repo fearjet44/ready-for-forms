@@ -1,0 +1,51 @@
+// Postmark Broadcast streams are for bulk/marketing mail; form PDFs are transactional. Default broadcast stream id is 'broadcast'.
+export const isBroadcastStream = (id) => /broadcast/i.test(String(id || ''));
+
+// Single source of truth for DRY_RUN, used by both the send logic (deliver) and the UI label (/api/config).
+// Defaults ON. Only an explicit off value (0/false/no/off, any case, surrounding whitespace ignored) turns it off.
+export const parseDryRun = (v) => !/^(0|false|no|off)$/i.test(String(v ?? '').trim());
+
+export const MAIL_PROVIDERS = ['postmark'];
+
+/**
+ * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ACCESS_CODE,
+ * DATABASE_URL) are only ever read from the environment.
+ */
+export function loadConfig(env = process.env) {
+  const dryRun = parseDryRun(env.DRY_RUN);
+  const cfg = {
+    port: Number(env.PORT || 3000),
+    host: env.HOST || '0.0.0.0',
+    dryRun,
+    accessCode: env.ACCESS_CODE || '', // optional: gate is enforced only when set
+    defaultTo: (env.DEFAULT_TO_EMAIL || '').trim(), // pre-fills "Email to"; users can edit or clear it
+    mailFrom: env.MAIL_FROM || '',
+    mailBcc: (env.MAIL_BCC || '').trim(),
+    mailProvider: (env.MAIL_PROVIDER || 'postmark').toLowerCase(),
+    postmarkToken: env.POSTMARK_SERVER_TOKEN || '',
+    postmarkStream: (env.POSTMARK_MESSAGE_STREAM || 'outbound').trim(),
+    outDir: env.OUT_DIR || 'out',
+    db: {
+      databaseUrl: env.DATABASE_URL || '',
+      dbPath: env.DB_PATH || './data/dev.sqlite',
+    },
+    formsDir: env.FORMS_DIR || new URL('../forms/', import.meta.url).pathname,
+  };
+
+  const missing = [];
+  if (!dryRun) {
+    if (!cfg.mailFrom) missing.push('MAIL_FROM');
+    if (!MAIL_PROVIDERS.includes(cfg.mailProvider)) missing.push(`MAIL_PROVIDER (${MAIL_PROVIDERS.join(' | ')})`);
+    else {
+      if (!cfg.postmarkToken) missing.push('POSTMARK_SERVER_TOKEN');
+      if (isBroadcastStream(cfg.postmarkStream)) {
+        missing.push('POSTMARK_MESSAGE_STREAM (must be a Transactional stream, e.g. outbound — not broadcast)');
+      }
+    }
+  }
+  if (cfg.mailProvider === 'postmark' && isBroadcastStream(cfg.postmarkStream)) {
+    console.warn('POSTMARK_MESSAGE_STREAM looks like a Broadcast stream; refusing to send. Use the Transactional stream (outbound).');
+  }
+  cfg.missing = missing; // mail cannot be sent while non-empty; the server refuses sends
+  return cfg;
+}

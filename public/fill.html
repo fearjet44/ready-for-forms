@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Fill form - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
+      <form class="card" id="gateForm" autocomplete="off" novalidate>
+        <h2 id="gateTitle">Enter access code</h2>
+        <p class="hint">This form is for authorized crew. Enter the shared access code to continue.</p>
+        <input id="accessCode" type="password" inputmode="numeric" autocomplete="off" autocapitalize="off" aria-label="Access code" />
+        <div class="actions" style="margin-top: 12px"><button type="submit" id="gateBtn">Unlock</button></div>
+        <div id="gateMsg" class="status err" role="alert" aria-live="assertive"></div>
+      </form>
+    </div>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+      <span id="mode" class="badge" hidden>DRY RUN</span>
+    </header>
+    <main id="main" inert>
+      <h1 id="title">Loading...</h1>
+      <form id="form" novalidate></form>
+      <section class="card">
+        <h2>Send</h2>
+        <div class="fields">
+          <div class="field full">
+            <label for="to">Email to (one or more addresses, comma-separated; leave blank to only download)</label>
+            <input id="to" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com" />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 14px">
+          <button type="button" class="secondary" id="preview">Preview PDF</button>
+          <button type="button" id="send">Create PDF (dry run)</button>
+          <a id="dl" hidden><button type="button" class="secondary">Download PDF</button></a>
+        </div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </section>
+    </main>
+    <script type="module" src="/fill.js"></script>
+  </body>
+</html>
