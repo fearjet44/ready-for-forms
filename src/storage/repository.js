@@ -148,13 +148,15 @@ export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
 export const notFound = (what, id) => new StorageError(`${what} ${id} not found`, { code: 'not_found', status: 404 });
 
+export const megabytes = (bytes) => Number((bytes / 1_048_576).toFixed(2));
+
 /** Upload limits, checked inside the insert transaction (with the batch row locked). */
 export function checkBatchLimits(count, bytes, addBytes, { maxDocuments, maxTotalBytes }) {
   if (maxDocuments && count >= maxDocuments) {
     throw new StorageError(`A batch holds at most ${maxDocuments} documents`, { code: 'batch_full', status: 409 });
   }
   if (maxTotalBytes && bytes + addBytes > maxTotalBytes) {
-    throw new StorageError(`A batch holds at most ${Math.round(maxTotalBytes / 1_048_576)} MB of PDFs`, { code: 'batch_too_large', status: 413 });
+    throw new StorageError(`A batch holds at most ${megabytes(maxTotalBytes)} MB of PDFs`, { code: 'batch_too_large', status: 413 });
   }
 }
 
