@@ -1,4 +1,4 @@
-import { GLOBAL_SCOPE, normalizeScope, validateScopeSettings } from '../storage/serials.js';
+import { GLOBAL_SCOPE, isDocumentScope, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 
 /** Stamp text before signing. Drafts and previews never allocate a number. */
 export const DRAFT_SERIAL = 'DRAFT';
@@ -46,6 +46,7 @@ export function serialDataErrors(def, data) {
   } catch {
     return [`${s.scopeField} must be 1-10 letters, digits or dashes to issue a serial number`];
   }
+  if (isDocumentScope(tail)) return [`${s.scopeField} "${normalizeScope(tail)}" is reserved for document serials`];
   return [];
 }
 

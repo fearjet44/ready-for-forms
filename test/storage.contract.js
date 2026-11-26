@@ -218,6 +218,170 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
       });
     });
 
+    describe('batch signing', () => {
+      const pdfBytes = (tag) => Buffer.from(`%PDF-1.7\n% fake bytes ${tag}\n`);
+      const DA = { scope: 'DA', prefix: 'DA-', padding: 4, startNumber: 1 };
+      const at = (ms) => new Date(Date.UTC(2026, 10, 26, 15, 0, 0) + ms).toISOString();
+      const claim = (documentId, ms = 0, staleMs = 120_000) =>
+        repo.claimDocumentSerial({ documentId, ...DA, claimedAt: at(ms), staleBefore: at(ms - staleMs) });
+      const complete = (doc, serial, tag = 'signed') =>
+        repo.completeDocumentSigning({
+          documentId: doc.id,
+          serialId: serial.id,
+          signedPdf: pdfBytes(tag),
+          signedSha256: 'e'.repeat(64),
+          signedAt: at(1000),
+          signerName: 'A. Testpilot',
+          signatureSha256: 'f'.repeat(64),
+          placement: { page: 0, anchor: 'end', x: 0.1, y: 0.8, w: 0.3, h: 0.06 },
+        });
+      let batch;
+      let docs;
+
+      it('stores signer profiles with an optional saved signature', async () => {
+        const p = await repo.createSignerProfile({ name: '  A. Testpilot ' });
+        assert.equal(p.name, 'A. Testpilot');
+        assert.equal(p.hasSignature, false);
+        assert.equal(await repo.getSignerSignature(p.id), null);
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+        const saved = await repo.setSignerSignature(p.id, png);
+        assert.equal(saved.hasSignature, true);
+        assert.match(saved.signatureSha256, /^[0-9a-f]{64}$/);
+        assert.deepEqual(await repo.getSignerSignature(p.id), png);
+        assert.equal((await repo.listSignerProfiles())[0].id, p.id);
+        await assert.rejects(repo.createSignerProfile({ name: '   ' }));
+      });
+
+      it('creates a batch and stores uploaded PDFs in the database, in order', async () => {
+        batch = await repo.createBatch({ serialScope: 'da', timezone: 'America/New_York' });
+        assert.equal(batch.serialScope, 'DA');
+        assert.deepEqual(batch.counts, { total: 0, signed: 0, skipped: 0, signing: 0, pending: 0 });
+        docs = [];
+        for (let i = 1; i <= 3; i++) {
+          docs.push(
+            await repo.addBatchDocument({ batchId: batch.id, filename: `Letter ${i}.pdf`, pdf: pdfBytes(i), sha256: String(i).repeat(64), pageCount: 1, maxDocuments: 3, maxTotalBytes: 1000 }),
+          );
+        }
+        assert.deepEqual(docs.map((d) => [d.position, d.status, d.serial]), [[1, 'pending', null], [2, 'pending', null], [3, 'pending', null]]);
+        assert.deepEqual(await repo.getBatchDocumentPdf(docs[1].id, 'original'), pdfBytes(2));
+        assert.equal(await repo.getBatchDocumentPdf(docs[1].id, 'signed'), null);
+        assert.equal((await repo.getBatch(batch.id)).counts.total, 3);
+        const audit = await repo.listAudit({ entityType: 'batch_document', entityId: docs[0].id });
+        assert.deepEqual(audit.map((a) => a.action), ['batch.document.upload']);
+        assert.doesNotMatch(JSON.stringify(audit), /Letter/);
+      });
+
+      it('enforces the document count and total size limits', async () => {
+        await assert.rejects(
+          repo.addBatchDocument({ batchId: batch.id, filename: 'x.pdf', pdf: pdfBytes(4), sha256: '4'.repeat(64), pageCount: 1, maxDocuments: 3, maxTotalBytes: 1000 }),
+          (e) => e.code === 'batch_full',
+        );
+        const other = await repo.createBatch({ serialScope: 'DA' });
+        await assert.rejects(
+          repo.addBatchDocument({ batchId: other.id, filename: 'x.pdf', pdf: Buffer.alloc(200, 1), sha256: '5'.repeat(64), pageCount: 1, maxDocuments: 3, maxTotalBytes: 100 }),
+          (e) => e.code === 'batch_too_large',
+        );
+        await assert.rejects(
+          repo.addBatchDocument({ batchId: 999999, filename: 'x.pdf', pdf: pdfBytes(6), sha256: '6'.repeat(64), pageCount: 1 }),
+          (e) => e.code === 'not_found',
+        );
+      });
+
+      it('placement and skip never issue a serial', async () => {
+        await repo.setBatchPlacement(batch.id, { page: 0, anchor: 'end', x: 0.1, y: 0.8, w: 0.3, h: 0.06 });
+        const moved = await repo.setDocumentPlacement(docs[1].id, { page: 0, anchor: 'start', x: 0.5, y: 0.5, w: 0.2, h: 0.05 });
+        assert.equal(moved.placement.x, 0.5);
+        assert.equal((await repo.skipBatchDocument(docs[2].id)).status, 'skipped');
+        assert.equal((await repo.skipBatchDocument(docs[2].id)).status, 'skipped');
+        assert.equal(await repo.getSerialScope('DA'), null);
+        assert.deepEqual((await repo.listAudit({ entityType: 'batch_document', entityId: docs[2].id })).map((a) => a.action), ['batch.document.upload', 'batch.document.skip']);
+      });
+
+      it('claims issue one DA serial per document; repeats see busy, then signed', async () => {
+        const first = await claim(docs[0].id);
+        assert.equal(first.state, 'claimed');
+        assert.deepEqual([first.serial.scope, first.serial.formatted, first.serial.batchDocumentId], ['DA', 'DA-0001', docs[0].id]);
+        assert.equal(first.document.status, 'signing');
+        assert.equal((await claim(docs[0].id, 10)).state, 'busy');
+        const signed = await complete(docs[0], first.serial);
+        assert.deepEqual([signed.status, signed.serial, signed.signerName], ['signed', 'DA-0001', 'A. Testpilot']);
+        assert.deepEqual(await repo.getBatchDocumentPdf(docs[0].id, 'signed'), pdfBytes('signed'));
+        assert.equal((await claim(docs[0].id, 20)).state, 'signed');
+        assert.deepEqual((await repo.listSerials({ scope: 'DA' })).map((s) => s.formatted), ['DA-0001']);
+        // The DA counter is its own scope: tails are untouched.
+        assert.equal((await repo.getSerialScope('N123AB')).nextNumber, 5001);
+      });
+
+      it('a skipped document can still be signed later', async () => {
+        const c = await claim(docs[2].id);
+        assert.equal(c.serial.formatted, 'DA-0002');
+        assert.equal((await complete(docs[2], c.serial)).status, 'signed');
+      });
+
+      it('abandoning voids the serial (never reused) and the retry gets the next number', async () => {
+        const c = await claim(docs[1].id);
+        assert.equal(c.serial.formatted, 'DA-0003');
+        const back = await repo.abandonDocumentSigning({ documentId: docs[1].id, serialId: c.serial.id, reason: 'PDF stamp failed after issue' });
+        assert.deepEqual([back.status, back.serial, back.lastError], ['pending', null, 'PDF stamp failed after issue']);
+        const [voided] = (await repo.listSerials({ scope: 'DA' })).filter((s) => s.number === 3);
+        assert.deepEqual([voided.status, voided.voidReason, voided.batchDocumentId], ['void', 'PDF stamp failed after issue', docs[1].id]);
+        const retry = await claim(docs[1].id);
+        assert.equal(retry.serial.formatted, 'DA-0004');
+        await complete(docs[1], retry.serial);
+        assert.deepEqual((await repo.getBatch(batch.id)).counts, { total: 3, signed: 3, skipped: 0, signing: 0, pending: 0 });
+      });
+
+      it('recovers a stale claim by voiding its serial; the old request can no longer complete', async () => {
+        const b2 = await repo.createBatch({ serialScope: 'DA' });
+        const d = await repo.addBatchDocument({ batchId: b2.id, filename: 'Stale.pdf', pdf: pdfBytes('s'), sha256: '7'.repeat(64), pageCount: 1 });
+        const old = await claim(d.id, 0);
+        const fresh = await claim(d.id, 200_000);
+        assert.equal(fresh.state, 'claimed');
+        assert.equal(fresh.serial.number, old.serial.number + 1);
+        const stale = (await repo.listSerials({ scope: 'DA' })).find((s) => s.id === old.serial.id);
+        assert.equal(stale.status, 'void');
+        assert.match(stale.voidReason, /interrupted/);
+        await assert.rejects(complete(d, old.serial), (e) => e.code === 'claim_lost');
+        assert.equal((await complete(d, fresh.serial)).serial, fresh.serial.formatted);
+      });
+
+      it('the schema allows at most one issued serial per document', async () => {
+        await assert.rejects(
+          repo._raw(`INSERT INTO serials (scope, number, formatted, batch_document_id) VALUES (${p(1)}, ${p(2)}, ${p(3)}, ${p(4)})`, ['DA', 9000, 'DA-9000', docs[0].id]),
+          (err) => err.code === 'unique_violation',
+        );
+        await assert.rejects(repo._raw(`UPDATE serials SET batch_document_id = NULL WHERE scope = ${p(1)}`, ['DA']), /immutable/);
+      });
+
+      it('signed documents and originals are immutable and permanent', async () => {
+        await assert.rejects(repo._raw(`UPDATE batch_documents SET status = 'pending' WHERE id = ${p(1)}`, [docs[0].id]), /immutable/);
+        await assert.rejects(repo.setDocumentPlacement(docs[0].id, null), (e) => e.code === 'already_signed');
+        await assert.rejects(repo.skipBatchDocument(docs[0].id), (e) => e.code === 'already_signed');
+        const b3 = await repo.createBatch({ serialScope: 'DA' });
+        const d = await repo.addBatchDocument({ batchId: b3.id, filename: 'Orig.pdf', pdf: pdfBytes('o'), sha256: '8'.repeat(64), pageCount: 1 });
+        await assert.rejects(repo._raw(`UPDATE batch_documents SET original_sha256 = 'x' WHERE id = ${p(1)}`, [d.id]), /immutable/);
+        await assert.rejects(repo._raw(`DELETE FROM batch_documents WHERE id = ${p(1)}`, [d.id]), /permanent/);
+      });
+
+      it('concurrent claims on one document issue exactly one serial', async () => {
+        const b4 = await repo.createBatch({ serialScope: 'DA' });
+        const d = await repo.addBatchDocument({ batchId: b4.id, filename: 'Race.pdf', pdf: pdfBytes('r'), sha256: '9'.repeat(64), pageCount: 1 });
+        const results = await Promise.all(Array.from({ length: 8 }, () => claim(d.id)));
+        assert.equal(results.filter((r) => r.state === 'claimed').length, 1);
+        assert.equal(results.filter((r) => r.state === 'busy').length, 7);
+        assert.equal((await repo.listSerials({ scope: 'DA' })).filter((s) => s.batchDocumentId === d.id).length, 1);
+      });
+
+      it('stores the batch signer and signature', async () => {
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9]);
+        const b = await repo.setBatchSigner(batch.id, { signerName: 'A. Testpilot', signaturePng: png });
+        assert.equal(b.signerName, 'A. Testpilot');
+        assert.equal(b.hasSignature, true);
+        assert.deepEqual(await repo.getBatchSignature(batch.id), png);
+        assert.deepEqual((await repo.listAudit({ entityType: 'batch', entityId: batch.id })).map((a) => a.action), ['batch.create', 'batch.placement', 'batch.signature']);
+      });
+    });
+
     describe('audit log', () => {
       it('records serial issue/void/configure in the same transaction', async () => {
         const entries = await repo.listAudit({ entityType: 'serial', entityId: 'N123AB:1202' });

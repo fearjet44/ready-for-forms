@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
+import { StorageError } from './serials.js';
 
 /**
  * Storage interface shared by every backend. All methods are async so the
@@ -36,10 +38,31 @@ import { readdirSync, readFileSync } from 'node:fs';
  *   appendAudit({ actorUserId?, action, entityType, entityId?, details? }): Promise<AuditEntry>
  *   listAudit({ entityType?, entityId?, limit? }): Promise<AuditEntry[]>
  *
+ * Batch signing (PDFs are stored in the database, never on disk):
+ *   createSignerProfile({ name, signaturePng?, userId? }) / getSignerProfile(id) / listSignerProfiles(): Promise<SignerProfile>
+ *   getSignerSignature(id): Promise<Buffer|null>
+ *   setSignerSignature(id, signaturePng): Promise<SignerProfile>
+ *   createBatch({ serialScope, timezone?, createdBy? }): Promise<Batch>
+ *   getBatch(id) / listBatches({ limit? }): Promise<Batch>                  includes per-status counts
+ *   getBatchSignature(id): Promise<Buffer|null>
+ *   setBatchSigner(id, { signerProfileId?, signerName, signaturePng, actorUserId? }): Promise<Batch>
+ *   setBatchPlacement(id, placement, { actorUserId? }): Promise<Batch>
+ *   addBatchDocument({ batchId, filename, pdf, sha256, pageCount, maxDocuments, maxTotalBytes, actorUserId? }): Promise<BatchDocument>
+ *   listBatchDocuments(batchId) / getBatchDocument(id): Promise<BatchDocument>   metadata only, no PDF bytes
+ *   getBatchDocumentPdf(id, 'original'|'signed'): Promise<Buffer|null>
+ *   setDocumentPlacement(id, placement, { actorUserId? }) / skipBatchDocument(id, { actorUserId? }): Promise<BatchDocument>
+ *   claimDocumentSerial({ documentId, scope, prefix?, padding?, startNumber?, claimedAt, staleBefore, issuedBy? })
+ *     : Promise<{ state: 'claimed', serial, document } | { state: 'signed'|'busy', document }>
+ *                                                               one transaction: lock the document, issue its serial
+ *   completeDocumentSigning({ documentId, serialId, signedPdf, signedSha256, signedAt, signerName, signatureSha256, placement, actorUserId? })
+ *   abandonDocumentSigning({ documentId, serialId, reason, actorUserId? }): Promise<BatchDocument>   voids the serial
+ *
  * Serial invariants (enforced by schema, not just code):
  *   - UNIQUE (scope, number): a number is issued at most once per scope.
  *   - serials rows cannot be deleted or renumbered; void keeps the number.
  *   - configureSerialScope never moves next_number backwards.
+ *   - a batch document holds at most one issued serial (partial unique index).
+ *   - batch document originals never change, and a signed document is frozen.
  */
 export const REPOSITORY_METHODS = [
   'migrate',
@@ -63,10 +86,49 @@ export const REPOSITORY_METHODS = [
   'listSerials',
   'appendAudit',
   'listAudit',
+  'createSignerProfile',
+  'getSignerProfile',
+  'listSignerProfiles',
+  'getSignerSignature',
+  'setSignerSignature',
+  'createBatch',
+  'getBatch',
+  'listBatches',
+  'getBatchSignature',
+  'setBatchSigner',
+  'setBatchPlacement',
+  'addBatchDocument',
+  'listBatchDocuments',
+  'getBatchDocument',
+  'getBatchDocumentPdf',
+  'setDocumentPlacement',
+  'skipBatchDocument',
+  'claimDocumentSerial',
+  'completeDocumentSigning',
+  'abandonDocumentSigning',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
 export const SUBMISSION_STATUSES = ['draft', 'submitted', 'emailed', 'void'];
+export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped'];
+
+/** Batch document columns without the PDF blobs, joined with the document's issued serial (if any). */
+export const DOC_SELECT = `SELECT d.id, d.batch_id, d.position, d.filename, d.original_sha256, d.original_size, d.page_count,
+    d.status, d.placement, d.claimed_at, d.signed_at, d.signer_name, d.signature_sha256, d.signed_sha256, d.last_error,
+    d.created_at, d.updated_at, s.id AS serial_id, s.formatted AS serial, s.number AS serial_number, s.scope AS serial_scope
+  FROM batch_documents d LEFT JOIN serials s ON s.batch_document_id = d.id AND s.status = 'issued'`;
+
+/** Batch columns without the signature blob, plus per-status document counts. */
+export const BATCH_SELECT = `SELECT b.id, b.kind, b.serial_scope, b.timezone, b.signer_profile_id, b.signer_name, b.signature_sha256,
+    b.placement, b.created_by, b.created_at, b.updated_at,
+    (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id) AS n_total,
+    (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id AND d.status = 'signed') AS n_signed,
+    (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id AND d.status = 'skipped') AS n_skipped,
+    (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id AND d.status = 'signing') AS n_signing,
+    (SELECT coalesce(sum(d.original_size), 0) FROM batch_documents d WHERE d.batch_id = b.id) AS total_bytes
+  FROM batches b`;
+
+export const SIGNER_SELECT = `SELECT id, user_id, name, signature_sha256, created_at, updated_at FROM signer_profiles`;
 
 /** Read migrations/<dialect>/NNN_name.sql in order. */
 export function loadMigrations(dialect) {
@@ -79,7 +141,85 @@ export function loadMigrations(dialect) {
 
 const toIso = (v) => (v == null ? null : v instanceof Date ? v.toISOString() : String(v));
 const toJson = (v) => (v == null ? {} : typeof v === 'string' ? JSON.parse(v) : v);
+const toJsonOrNull = (v) => (v == null ? null : toJson(v));
 const toNum = (v) => (v == null ? null : Number(v));
+
+export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+export const notFound = (what, id) => new StorageError(`${what} ${id} not found`, { code: 'not_found', status: 404 });
+
+/** Upload limits, checked inside the insert transaction (with the batch row locked). */
+export function checkBatchLimits(count, bytes, addBytes, { maxDocuments, maxTotalBytes }) {
+  if (maxDocuments && count >= maxDocuments) {
+    throw new StorageError(`A batch holds at most ${maxDocuments} documents`, { code: 'batch_full', status: 409 });
+  }
+  if (maxTotalBytes && bytes + addBytes > maxTotalBytes) {
+    throw new StorageError(`A batch holds at most ${Math.round(maxTotalBytes / 1_048_576)} MB of PDFs`, { code: 'batch_too_large', status: 413 });
+  }
+}
+
+/** pg returns Buffer for bytea; node:sqlite returns Uint8Array for BLOB. */
+export const toBuffer = (v) => (v == null ? null : Buffer.isBuffer(v) ? v : Buffer.from(v.buffer, v.byteOffset, v.byteLength));
+
+export const mapSignerProfile = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: toNum(r.user_id),
+    name: r.name,
+    hasSignature: r.signature_sha256 != null,
+    signatureSha256: r.signature_sha256 ?? null,
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+
+export const mapBatch = (r) =>
+  r && {
+    id: Number(r.id),
+    kind: r.kind,
+    serialScope: r.serial_scope,
+    timezone: r.timezone,
+    signerProfileId: toNum(r.signer_profile_id),
+    signerName: r.signer_name ?? null,
+    hasSignature: r.signature_sha256 != null,
+    signatureSha256: r.signature_sha256 ?? null,
+    placement: toJsonOrNull(r.placement),
+    createdBy: toNum(r.created_by),
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+    counts: {
+      total: Number(r.n_total ?? 0),
+      signed: Number(r.n_signed ?? 0),
+      skipped: Number(r.n_skipped ?? 0),
+      signing: Number(r.n_signing ?? 0),
+      pending: Number(r.n_total ?? 0) - Number(r.n_signed ?? 0) - Number(r.n_skipped ?? 0) - Number(r.n_signing ?? 0),
+    },
+    totalBytes: Number(r.total_bytes ?? 0),
+  };
+
+export const mapBatchDocument = (r) =>
+  r && {
+    id: Number(r.id),
+    batchId: Number(r.batch_id),
+    position: Number(r.position),
+    filename: r.filename,
+    originalSha256: r.original_sha256,
+    originalSize: Number(r.original_size),
+    pageCount: Number(r.page_count),
+    status: r.status,
+    placement: toJsonOrNull(r.placement),
+    claimedAt: toIso(r.claimed_at),
+    signedAt: toIso(r.signed_at),
+    signerName: r.signer_name ?? null,
+    signatureSha256: r.signature_sha256 ?? null,
+    signedSha256: r.signed_sha256 ?? null,
+    lastError: r.last_error ?? null,
+    serialId: toNum(r.serial_id),
+    serial: r.serial ?? null,
+    serialNumber: toNum(r.serial_number),
+    serialScope: r.serial_scope ?? null,
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
 
 export const mapUser = (r) =>
   r && {
@@ -127,6 +267,7 @@ export const mapSerial = (r) =>
     formatted: r.formatted,
     status: r.status,
     submissionId: toNum(r.submission_id),
+    batchDocumentId: toNum(r.batch_document_id),
     issuedBy: toNum(r.issued_by),
     issuedAt: toIso(r.issued_at),
     voidedAt: toIso(r.voided_at),
