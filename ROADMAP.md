@@ -17,6 +17,10 @@ dependency, not by date.
   - Serial stamp, reusable by any form: `DRAFT` until signing, then a per-tail number like
     `2AB 000123` issued at sign time by the transactional allocator. Drafts never consume a
     number.
+- **Batch signing.** A stack of exported duty-assignment PDFs, one signature placed for the
+  batch, and one tap per letter. Each letter gets a `DA-0001` serial from its own scope,
+  separate from the Tech Log counters. The signed set downloads as one ZIP with a manifest.
+  See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md). Filing the PDFs to Dropbox is later.
 
 ## M1: logins, PIN and audit (AC 120-78A)
 
@@ -110,3 +114,10 @@ A form instance can have **ordered signature stages** instead of a single sign a
   cross-field validation, crew pick lists and per-tail history.
 - CSV export of pages and legs (filterable by tail and date range), including serial, signer
   and PDF hash for each page.
+
+## Later
+
+- **Dropbox auto-filing.** After a duty-assignment batch is signed, file each signed PDF and
+  the manifest into the department's Dropbox (for example a folder per month). Until then the
+  signed set is the ZIP download from the batch page. The Dropbox token is a secret and stays
+  out of the repo.

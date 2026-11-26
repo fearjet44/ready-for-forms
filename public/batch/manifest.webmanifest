@@ -1,0 +1,9 @@
+{
+  "name": "Ready 4 Forms — Batch signing",
+  "short_name": "Batch Sign",
+  "start_url": "/batch/",
+  "display": "standalone",
+  "background_color": "#142033",
+  "theme_color": "#142033",
+  "icons": [{ "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }]
+}

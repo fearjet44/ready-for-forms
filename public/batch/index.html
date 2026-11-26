@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Batch Sign" />
+    <meta name="theme-color" content="#142033" />
+    <link rel="icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/batch/manifest.webmanifest" />
+    <title>Batch signing - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/batch/batch.css" />
+  </head>
+  <body>
+    <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
+      <form class="card" id="gateForm" autocomplete="off">
+        <h2 id="gateTitle">Batch signing</h2>
+        <p class="hint">Enter the batch passcode. This is a shared gate until personal logins arrive; it is not a signing PIN.</p>
+        <input id="passcode" type="password" autocomplete="off" autocapitalize="off" aria-label="Batch passcode" />
+        <div class="actions" style="margin-top: 12px"><button type="submit" id="unlock">Unlock</button></div>
+        <div id="gateMsg" class="status err" role="alert"></div>
+      </form>
+    </div>
+
+    <div id="off" class="gate" hidden>
+      <div class="card">
+        <h2>Batch signing is off</h2>
+        <p>Set <code>BATCH_PASSCODE</code> on the server (8 or more characters), then reload. See docs/BATCH-SIGNING.md.</p>
+      </div>
+    </div>
+
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+      <a class="top-link" href="/batch/">Batches</a>
+      <button type="button" class="link light" id="lock">Lock</button>
+    </header>
+
+    <main id="home" hidden>
+      <h1>Duty assignment letters</h1>
+      <p class="hint">Upload a stack of PDFs, sign each one with a tap, and download the signed set as one ZIP. Export from Word to PDF first — .docx files are not accepted.</p>
+      <div class="actions"><button type="button" id="newBatch">New batch</button></div>
+      <div id="batches" class="batch-list" aria-live="polite"></div>
+    </main>
+
+    <main id="setup" hidden>
+      <p class="crumb"><a href="/batch/">Batches</a> / <span id="setupTitle">Batch</span></p>
+      <h1 id="setupHeading">New batch</h1>
+
+      <section class="card">
+        <h2>1. Add the PDFs</h2>
+        <label class="drop" id="drop">
+          <input id="file" type="file" accept=".pdf,application/pdf" multiple />
+          <strong>Choose PDFs</strong>
+          <span>or drop them here. Several at once is fine. Word files (.docx) are refused — export to PDF first.</span>
+        </label>
+        <ul id="rejects" class="rejects" hidden></ul>
+        <ul id="files" class="files"></ul>
+      </section>
+
+      <section class="card">
+        <h2>2. Signature</h2>
+        <p class="hint">Drawn once for the whole batch. It is stamped as an image, with the date beside it. Nothing is cryptographically signed.</p>
+        <div class="field">
+          <label for="signerName">Signer</label>
+          <input id="signerName" type="text" autocomplete="name" placeholder="A. Testpilot" />
+        </div>
+        <div class="field" id="profileField" hidden>
+          <label for="profile">Saved signature</label>
+          <div class="profile-row">
+            <select id="profile"></select>
+            <button type="button" class="secondary" id="useSaved">Use saved</button>
+          </div>
+        </div>
+        <canvas id="pad" class="sigpad"></canvas>
+        <div class="sig-actions"><span>Sign with a finger or Apple Pencil</span><button type="button" class="link" id="clearPad">Clear</button></div>
+        <label class="check" style="margin-top: 10px"><input id="saveProfile" type="checkbox" checked /><span>Save this signature for next time</span></label>
+        <div class="actions" style="margin-top: 12px"><button type="button" id="saveSig">Use this signature</button></div>
+        <p id="sigState" class="hint"></p>
+      </section>
+
+      <div class="actions">
+        <button type="button" id="start" disabled>Place and sign</button>
+        <a id="setupZip" class="button-link" hidden>Download ZIP</a>
+      </div>
+      <div id="setupMsg" class="status" role="status"></div>
+    </main>
+
+    <div id="queue" class="queue" hidden>
+      <header class="q-top">
+        <button type="button" class="link light" id="qClose">Batch</button>
+        <button type="button" class="link light" id="qZip" hidden>ZIP</button>
+        <div class="q-mid">
+          <strong id="progress">1 of 1</strong>
+          <span id="qName"></span>
+        </div>
+        <span id="qStatus" class="badge"></span>
+      </header>
+      <div id="stage" class="stage">
+        <p id="stageMsg" class="stage-msg" hidden></p>
+        <div id="sheet" class="sheet">
+          <canvas id="page"></canvas>
+          <div id="serialBadge" class="serial-badge" hidden>SERIAL NO. DRAFT</div>
+          <div id="box" class="sigbox" hidden>
+            <img id="boxImg" alt="" />
+            <span id="boxDate"></span>
+            <button type="button" id="handle" aria-label="Resize signature"></button>
+          </div>
+        </div>
+      </div>
+      <div class="q-pages">
+        <button type="button" class="secondary" id="pagePrev">Previous page</button>
+        <span id="pageLabel">Page 1 of 1</span>
+        <button type="button" class="secondary" id="pageNext">Next page</button>
+        <span class="spacer"></span>
+        <button type="button" class="secondary" id="applyAll" aria-pressed="true">Every letter</button>
+        <button type="button" class="secondary" id="onlyThis" aria-pressed="false">Only this letter</button>
+      </div>
+      <footer class="q-bar">
+        <button type="button" class="secondary" id="docPrev">Back</button>
+        <button type="button" class="secondary" id="skip">Skip</button>
+        <button type="button" class="secondary" id="docNext">Next</button>
+        <button type="button" id="sign">Sign</button>
+      </footer>
+      <div id="qMsg" class="status" role="status"></div>
+    </div>
+
+    <script type="module" src="/batch/batch.js"></script>
+  </body>
+</html>

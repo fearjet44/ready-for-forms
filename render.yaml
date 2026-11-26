@@ -22,9 +22,20 @@ services:
       # On unless explicitly 0/false/no/off. Set to 0 only after a verified Postmark test send.
       - key: DRY_RUN
         value: "1"
-      # Optional shared crew PIN; the blocking overlay appears only when set.
+      # Optional shared crew PIN for the form pages; the blocking overlay appears only when set.
       - key: ACCESS_CODE
         sync: false
+      # Batch signing (/batch/) stays off until this is set (8+ characters). Not the forms PIN.
+      - key: BATCH_PASSCODE
+        sync: false
+      - key: BATCH_SESSION_HOURS
+        value: "12"
+      - key: BATCH_MAX_FILES
+        value: "50"
+      - key: BATCH_MAX_FILE_MB
+        value: "5"
+      - key: BATCH_MAX_TOTAL_MB
+        value: "50"
       # Optional: pre-fills "Email to" (e.g. fltdocs@yourdomain). Users can edit or clear it.
       - key: DEFAULT_TO_EMAIL
         sync: false

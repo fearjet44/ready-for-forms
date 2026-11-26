@@ -17,6 +17,7 @@
     "build:form1-fields": "node scripts/build-form1-fields.mjs",
     "sample": "node scripts/sample.mjs",
     "sample:form1": "node --disable-warning=ExperimentalWarning scripts/sample-form1.mjs",
+    "sample:letters": "node --disable-warning=ExperimentalWarning scripts/sample-letters.mjs",
     "serial-scope": "node --disable-warning=ExperimentalWarning scripts/serial-scope.mjs"
   },
   "dependencies": {

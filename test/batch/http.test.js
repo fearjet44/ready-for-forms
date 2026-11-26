@@ -499,6 +499,14 @@ describe('batch signing is off without BATCH_PASSCODE', () => {
       assert.equal((await (await c.get('/api/batch/session')).json()).enabled, false);
       assert.equal((await c.get('/api/batch/batches')).status, 503);
       assert.equal((await c.unlock('anything')).status, 503);
+      const page = await fetch(`${s.base}/batch/`);
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+      assert.match(await page.text(), /Choose PDFs/);
+      const icon = await fetch(`${s.base}/apple-touch-icon.png`);
+      assert.equal(icon.headers.get('content-type'), 'image/png');
+      const worker = await fetch(`${s.base}/vendor/pdfjs/legacy/build/pdf.worker.min.mjs`);
+      assert.equal(worker.status, 200);
     } finally {
       await s.close();
       await repo.close();
