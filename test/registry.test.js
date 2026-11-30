@@ -24,7 +24,7 @@ describe('form registry', () => {
     const form1 = list.find((f) => f.id === 'tech-log-form1');
     assert.equal(cdc.fieldCount, 11);
     assert.equal(cdc.ui, '/forms/cdc-attachment-a/');
-    assert.equal(form1.fieldCount, 281);
+    assert.equal(form1.fieldCount, 279);
     assert.equal(form1.ui, '/fill.html?form=tech-log-form1');
   });
 

@@ -1,6 +1,6 @@
 export const GLOBAL_SCOPE = 'global';
 const TAIL_RE = /^[A-Z0-9-]{1,10}$/;
-const PREFIX_RE = /^[A-Za-z0-9_./-]{0,16}$/;
+const PREFIX_RE = /^[A-Za-z0-9_./ -]{0,16}$/;
 
 export class StorageError extends Error {
   constructor(message, { code, status = 400 } = {}) {

@@ -15,7 +15,9 @@
     "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec \"test/**/*.test.js\"",
     "extract-fields": "node scripts/extract-fields.mjs",
     "build:form1-fields": "node scripts/build-form1-fields.mjs",
-    "sample": "node scripts/sample.mjs"
+    "sample": "node scripts/sample.mjs",
+    "sample:form1": "node --disable-warning=ExperimentalWarning scripts/sample-form1.mjs",
+    "serial-scope": "node --disable-warning=ExperimentalWarning scripts/serial-scope.mjs"
   },
   "dependencies": {
     "pdf-lib": "^1.17.1",

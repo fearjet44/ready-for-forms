@@ -44,7 +44,8 @@ export async function fillPdf(form, values, { now = new Date() } = {}) {
 
     const page = doc.getPage(field.page || 0);
     const opts = { font, sanitize, warnings };
-    if (field.widget === 'checkbox') drawCheck(page, field, font);
+    if (field.widget === 'checkbox' && field.circle) drawEllipseAt(page, field.circle);
+    else if (field.widget === 'checkbox') drawCheck(page, field, font);
     else if (field.widget === 'multiline') drawMultiline(page, field, value, opts);
     else if (field.widget === 'choice' && drawChoice(page, field, value)) continue;
     else drawFitted(page, field, value, opts);
@@ -174,8 +175,8 @@ function drawMultiline(page, field, value, { font, sanitize, warnings }) {
 
 /**
  * Circle each printed option whose value appears in the submitted value
- * (comma/space separated). Returns false when nothing matched so the caller
- * can fall back to drawing the raw text.
+ * (comma/space separated; single-select fields arrive as exactly one option).
+ * Returns false when nothing matched so the caller can fall back to drawing the raw text.
  */
 function drawChoice(page, field, value) {
   const tokens = new Set(
@@ -186,10 +187,12 @@ function drawChoice(page, field, value) {
   );
   const matches = field.options.filter((o) => tokens.has(String(o.value).toUpperCase()));
   if (!matches.length) return false;
-  for (const o of matches) {
-    page.drawEllipse({ x: o.cx, y: o.cy, xScale: o.rx || 6, yScale: o.ry || 5, borderColor: INK, borderWidth: 0.9 });
-  }
+  for (const o of matches) drawEllipseAt(page, o);
   return true;
+}
+
+function drawEllipseAt(page, { cx, cy, rx = 6, ry = 5 }) {
+  page.drawEllipse({ x: cx, y: cy, xScale: rx, yScale: ry, borderColor: INK, borderWidth: 0.9 });
 }
 
 function drawCheck(page, field, font) {

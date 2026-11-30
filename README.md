@@ -8,8 +8,10 @@ renders the official PDF and emails it (via Postmark) to the right people. Forms
 by files, records go to Postgres, and serial numbers are allocated transactionally so a
 number is never issued twice.
 
-**Status: milestone M0.** This milestone is the foundation: a multi-form registry, PDF fill,
-mail, the storage layer and the Render Blueprint. See the [roadmap](#roadmap).
+**Status: milestone M0, plus the Form 1 test-drive fixes.** M0 is the foundation: a multi-form
+registry, PDF fill, mail, the storage layer and the Render Blueprint. Form 1 now has
+single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at
+signing. See the [roadmap](ROADMAP.md).
 
 ## Quick start
 
@@ -31,6 +33,8 @@ Other scripts:
 | `npm run extract-fields -- <pdf>` | List a PDF's AcroForm field names, types and rects. |
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
 | `npm run sample` | Dry-run CDC Attachment A samples (self and on-behalf) with fake data into `OUT_DIR`. Sends nothing. |
+| `npm run sample:form1` | Dry-run Tech Log Form 1 samples with fake data into `OUT_DIR`: a DRAFT preview and a signed copy with an issued serial. Uses an in-memory database, so no real counter moves. |
+| `npm run serial-scope -- <TAIL> [--start N] [--prefix P] [--padding N]` | Show or set a tail's serial settings (START, prefix, padding) in `DATABASE_URL`/`DB_PATH`, until the configure page exists. |
 
 ## Configuration
 
@@ -78,14 +82,18 @@ migrations/{postgres,sqlite}/NNN_*.sql         schema, applied on boot / npm run
    (`/forms/cdc-attachment-a/`); other forms use the generic `fill.html`.
    `GET /api/forms/:id` returns the definition that drives the generic UI.
 3. `POST /api/unlock` checks `ACCESS_CODE` (see below).
-4. `POST /api/forms/:id/render` with `{ values }` returns the filled PDF (preview).
-5. `POST /api/forms/:id/submit` with `{ values, to, unlockToken }`:
-   - validates (a 400 response lists the problems as `Check: …`) and renders the PDF;
-   - writes a `submissions` row with the template hash and PDF SHA-256;
+4. `POST /api/forms/:id/render` with `{ values }` returns the filled PDF (preview). Serialized
+   forms carry a red **DRAFT** stamp. No serial number is allocated.
+5. `POST /api/forms/:id/submit` with `{ values, to, unlockToken }` is the **sign action**:
+   - validates (a 400 response lists the problems as `Check: …`). Forms with a `signing` stage
+     also need that signature, and per-tail serialized forms need a valid tail;
+   - renders the PDF and writes a `submissions` row with the template hash;
+   - for serialized forms, issues the next serial through the transactional allocator, linked to
+     the submission, stamps it on the PDF, and records the final PDF SHA-256;
    - delivers the PDF. In dry run it writes it to `OUT_DIR`. A blank To means download only.
      In live mode it emails via Postmark, and refuses if mail config is missing;
-   - returns `{ subject, filename, dryRun | emailed | error, pdfBase64, submissionId }`. The PDF
-     is always returned for **Download PDF**, even when mail fails (HTTP 502).
+   - returns `{ subject, filename, dryRun | emailed | error, pdfBase64, pdfSha256, serial, submissionId }`.
+     The PDF is always returned for **Download PDF**, even when mail fails (HTTP 502).
 6. `GET /healthz` is the Render health check.
 
 Always on:
@@ -116,7 +124,10 @@ Each form is a directory `forms/<id>/` containing:
   - metadata, including an optional `templateSha256` pin (a mismatched template refuses to load);
   - an optional `handler` (custom validation and rendering code in `src/forms/handlers.js`) and
     an optional custom `ui` page;
-  - email subject/body/filename templates for the generic handler (`{field_name}`, `{today}`);
+  - email subject/body/filename templates for the generic handler (`{field_name}`, `{today}`,
+    and `{serial}`, which is `DRAFT` for previews);
+  - optional `signing` (`{ "field": "<signature field>" }`: submitting requires that signature)
+    and `serial` (see [Serial stamp on forms](#serial-stamp-on-forms));
   - `sections` and `fields`.
 
 Each field has:
@@ -125,11 +136,13 @@ Each field has:
 | --- | --- |
 | `name` | Stable machine name, which is also the submitted value key. |
 | `type` | `input` (entered by the user) or `calculated` (reserved for M3). |
-| `widget` | `text`, `multiline`, `date`, `checkbox`, `signature`, `radio`, `select`, or `choice` (circles a printed option). |
+| `widget` | `text`, `multiline`, `date`, `checkbox`, `signature`, `radio`, `select`, `integer` (whole number, optional `min`/`max`, numeric keypad), or `choice` (circles a printed option; single-select unless `"multiple": true`). |
 | `source` | `acroform` (write into the template field(s) named by `acroName`; an array writes one value to several fields), `overlay` (draw at `rect`), or `data` (captured but not drawn on the template). |
 | `options` | For `radio`/`select`/`choice`. AcroForm radio options map `value` to the template's `/Opt` label via `acroValue`. |
 | `rect`, `page` | Overlay position in PDF points, origin bottom-left: `[x, y, width, height]`. |
 | `grid` | `{ leg, row }` for multi-leg forms; the UI renders these as a table. |
+| `circle` | Checkbox overlays: `{ cx, cy, rx, ry }` ellipse drawn around a printed glyph instead of an X. |
+| `whenChecked` | Checkboxes: `{ "<field>": "<value>" }` forced (and locked in the UI) while checked. A conflicting submitted value is rejected. |
 
 At boot the registry validates every definition and checks every `acroName` against the
 template, including the field type and radio options. A broken `form.json` or a wrong
@@ -173,14 +186,31 @@ template stops the server instead of producing a bad PDF later.
   - **Not ported**: cdc-attestation's SMTP and Resend mail providers. Postmark is the only
     provider here.
 - **`tech-log-form1`**: Tech Log Form 1 (Challenger). It is one landscape 792×612 page with an
-  aircraft/VOR/APU header, 8 leg columns, remarks, and accept/return sign-offs. The supplied
+  aircraft/VOR/APU header, 8 leg columns, remarks, and accept/return sign-off blocks. The supplied
   PDF is an Excel export. It has an `/AcroForm` dictionary, but its `/Fields` array is
   **empty** and the page has no widget annotations, so there are **0 AcroForm field names**
-  to extract. Instead, `form.json` defines **281 overlay fields**: 25 header and sign-off
+  to extract. Instead, `form.json` defines **279 overlay fields**: 23 header and sign-off
   fields, plus 8 legs × 32 rows. Their rects were measured from the template's ruled lines.
-  All are `type: "input"` for now. Option rows (Regulation 91/135, PF P/S, Pax/Cargo P/C,
-  Approach P/N/V) circle the printed option. Takeoffs and landings are split into day and
-  night counts, and CG limits into FWD and AFT.
+  All are `type: "input"` for now. Takeoffs and landings are split into day and night counts,
+  and CG limits into FWD and AFT.
+  - **Circled options.** Regulation (91 / 135) and Pilot Flying (P / S) are single-select,
+    like radio buttons. On the iPad they are toggle buttons, and tapping the selected one
+    again clears it. Approach Type (P / N / V) stays multi-select. The PDF draws an ellipse
+    around the chosen option at its printed position. Ellipse centers come from the
+    template's glyph boxes: x is the middle of the option text, y is half the cap height above
+    the baseline. The Approach options are printed 0.9pt further left in legs 7 and 8.
+  - **# Pax/Cargo (`#P __ / C`).** `legN_pax_count` is the pax count: a whole number from 0
+    to 999, entered with the numeric keypad and written in the blank after `#P`.
+    `legN_cargo_only` is a checkbox that circles the printed `C`. When it is set, pax is
+    forced to 0 and the input is disabled. A non-zero pax count sent with Cargo only is
+    rejected rather than silently overwritten.
+  - **Signature.** The sign action is the **Returning** signature (`return_signature`, drawn
+    with a finger or Apple Pencil). The printed Accepting block is left blank and is not
+    wired: aircraft acceptance becomes a separate Release form (see [ROADMAP.md](ROADMAP.md)).
+  - **Serial stamp.** Per-tail serials, stamped at the top right above the grid (see
+    [Serial numbers](#serial-numbers)). Previews show `DRAFT`.
+  - Version 2 of the definition: `pax_cargo_count`/`pax_cargo_type` became
+    `pax_count`/`cargo_only`, and `accept_signature`/`accept_date` were removed.
 
 ### Storage
 
@@ -210,12 +240,46 @@ counters, audit log). Both backends implement it and run the same contract test 
   lowering it only changes the recorded setting. Each serial stores its `formatted` value,
   so changing the prefix doesn't rewrite history.
 
+##### Serial stamp on forms
+
+Any form can opt in with a `serial` block in its `form.json`. The stamp is drawn onto the
+rendered PDF after the form's handler has built it (`src/pdf/stamp.js`), so custom handlers
+get it too.
+
+```json
+"signing": { "field": "return_signature" },
+"serial": {
+  "scheme": "per-tail", "scopeField": "tail",
+  "prefix": "{tail:3} ", "padding": 6, "startNumber": 1,
+  "stamp": { "page": 0, "rect": [601.4, 562, 160, 24] }
+}
+```
+
+- **Draft vs signed.** Previews and unsigned pages show `SERIAL NO. DRAFT` in red. A number is
+  allocated only when the page is signed (submitted), after validation and rendering have
+  succeeded, so drafts, previews and rejected submissions never consume a number. The fill page
+  shows the same stamp: `DRAFT` until signing, then the issued serial. After that the sign
+  button is disabled so a second tap can't issue another number.
+- **Scheme.** `per-tail` uses one counter per aircraft (scope = the `tail` value); `global` uses
+  one counter for everything. Choosing the scheme per organization is on the
+  [roadmap](ROADMAP.md).
+- **Format.** `prefix` + zero-padded number. `{tail}` expands to the tail and `{tail:3}` to its
+  last 3 characters, so `N602AB` gets `2AB 000001`. The prefix, padding and START only seed a
+  scope on its first issue (`ensureSerialScope`, insert-if-missing). After that the stored
+  scope wins, so set a tail's START ahead of time with
+  `npm run serial-scope -- N602AB --start 123`.
+- **Failure handling.** If stamping fails after a number was issued, the number is voided with
+  a reason (never reused) and the submission is marked `void`.
+- **Dry run.** `DRY_RUN` only controls email. Signing in dry run still issues a real number, so
+  test with a fake tail (for example `N123AB`) or a throwaway database.
+
 #### Audit log
 
 `audit_log` is append-only: triggers reject `UPDATE` and `DELETE`. Serial issue, void and
-scope configuration are written in the same transaction as the change. Submissions log one of
-`submission.emailed`, `submission.dry_run`, `submission.download_only` or
-`submission.email_failed`, with a recipient count but no addresses.
+scope creation/configuration are written in the same transaction as the change. Submissions
+log one of `submission.emailed`, `submission.dry_run`, `submission.download_only` or
+`submission.email_failed`, with a recipient count, the PDF hash and the serial, but no
+addresses.
 
 ## Deploying on Render
 
@@ -246,27 +310,14 @@ Storage on the free instance:
 
 ## Roadmap
 
-- **M0 (this PR)**: multi-form registry with per-form handlers; CDC Attachment A ported from
-  cdc-attestation (real CDC template, behavior and tests); Tech Log Form 1 template + overlay
-  field map + basic fill/render; repository interface with Postgres + SQLite; transactional
-  serials schema; append-only audit log; Render Blueprint.
-- **M1: logins, PIN and audit (AC 120-78A).** Admin-managed user accounts and session login.
-  A per-user signing PIN (hashed, with lockout) is re-entered to sign. Each signature binds
-  the authenticated signer, intent to sign, timestamp and record. Signed PDFs are flattened
-  and hashed. The audit trail is hash-chained for tamper evidence, and records can be
-  retrieved by tail and date. These cover the AC 120-78A electronic signature and
-  recordkeeping elements: identification, intent, association, integrity and retention.
-- **M2: serials.** Allocate a serial on submit (per-tail page numbers for Form 1, or global),
-  stamp it on the PDF, add an admin UI to configure prefix, padding and START per tail, and
-  add a void flow that requires a reason.
-- **M3: form-setup formulas.** `calculated` fields with formats `hh:mm`, `decimal` and
-  `TENTHS`, which converts minutes to tenths per the Form 1 table (0-2=.0, 3-8=.1, 9-14=.2,
-  15-20=.3, 21-26=.4, 27-32=.5, 33-38=.6, 39-44=.7, 45-50=.8, 51-56=.9, 57-59=1.0). Also
-  `SUM` across legs: total block (IN minus OUT), duty total, total flight (Hobbs IN minus
-  OUT), and This Page plus To Date equals Total.
-- **M4: full Tech Log and CSV export.** The complete Form 1 workflow: carry To Date forward
-  from the previous page per tail, validation, crew pick lists, per-tail history, and CSV
-  export of pages and legs.
+See [ROADMAP.md](ROADMAP.md). In short:
+
+- **Done:** M0 foundation, plus the Form 1 test-drive fixes: single-select circled options,
+  pax/cargo, Returning signature, and the DRAFT/serial stamp.
+- **Next:** M1 logins, PIN and audit (AC 120-78A); the rest of M2 (org-level serial scheme
+  and per-tail START on a configure page, void UI); multi-step / multi-signature forms with a
+  linked Release form that shares the page's serial; M3 form setup and formulas; M4 full
+  Tech Log and CSV export.
 
 ## Data rules
 

@@ -190,7 +190,32 @@ export class SqliteRepository {
     return mapSubmission(row);
   }
 
+  async setSubmissionPdf(id, pdfSha256) {
+    const row = this.wrap(() => this.get(`UPDATE submissions SET pdf_sha256 = ?, updated_at = ${NOW} WHERE id = ? RETURNING *`, pdfSha256, id));
+    if (!row) throw new StorageError(`Submission ${id} not found`, { code: 'not_found', status: 404 });
+    return mapSubmission(row);
+  }
+
   // Serials
+
+  async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
+    const s = normalizeScope(scope);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    return this.tx(() => {
+      const created = this.get(
+        `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
+         VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
+        s,
+        settings.prefix,
+        settings.padding,
+        settings.startNumber,
+      );
+      if (!created) return mapScope(this.get('SELECT * FROM serial_scopes WHERE scope = ?', s));
+      const result = mapScope(created);
+      this.insertAudit({ actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
+      return result;
+    });
+  }
 
   async configureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
     const s = normalizeScope(scope);

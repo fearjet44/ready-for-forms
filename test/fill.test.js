@@ -6,7 +6,7 @@ import { normalizeValues } from '../src/forms/values.js';
 import { fillPdf } from '../src/pdf/fill.js';
 import { form1Values } from './fixtures/values.js';
 import { demoForm, demoValues } from './fixtures/acroform.js';
-import { hexText, imageCount, pageContent } from './helpers.js';
+import { ellipseCenters, hexText, imageCount, pageContent } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
@@ -64,8 +64,34 @@ describe('fill: tech-log-form1', () => {
     const values = normalizeValues(form.def, { leg1_regulation: '135' });
     const content = await pageContent((await fillPdf(form, values)).bytes);
     assert.ok(!content.includes(hexText('135')));
-    // drawEllipse emits Bezier curve operators.
-    assert.ok((content.match(/ c\n/g) || []).length >= 4);
+    assert.deepEqual(ellipseCenters(content), [{ cx: 154.1, cy: 380.6 }]);
+  });
+
+  it('draws exactly one ellipse per single-select field, at the selected option', async () => {
+    const values = {};
+    for (let leg = 1; leg <= 8; leg++) {
+      values[`leg${leg}_regulation`] = leg % 2 ? '91' : '135';
+      values[`leg${leg}_pf`] = leg % 2 ? 'P' : 'S';
+    }
+    const content = await pageContent((await fillPdf(form, normalizeValues(form.def, values))).bytes);
+    const centers = ellipseCenters(content);
+    assert.equal(centers.length, 16);
+    for (let leg = 1; leg <= 8; leg++) {
+      for (const row of ['regulation', 'pf']) {
+        const field = form.fieldsByName.get(`leg${leg}_${row}`);
+        const [chosen, other] = [...field.options].sort((a) => (a.value === values[field.name] ? -1 : 1));
+        assert.ok(centers.some((c) => c.cx === chosen.cx && c.cy === chosen.cy), `${field.name} not circled at ${chosen.value}`);
+        assert.ok(!centers.some((c) => c.cx === other.cx && c.cy === other.cy), `${field.name} also circled ${other.value}`);
+      }
+    }
+  });
+
+  it('cargo only circles the printed C and writes 0 pax', async () => {
+    const content = await pageContent((await fillPdf(form, normalizeValues(form.def, { leg2_cargo_only: true }))).bytes);
+    const c = form.fieldsByName.get('leg2_cargo_only').circle;
+    assert.deepEqual(ellipseCenters(content), [{ cx: c.cx, cy: c.cy }]);
+    assert.ok(content.includes(hexText('0')));
+    assert.ok(!content.includes(hexText('X')));
   });
 
   it('falls back to text when a choice value matches no printed option', async () => {

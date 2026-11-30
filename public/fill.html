@@ -23,7 +23,13 @@
       <span id="mode" class="badge" hidden>DRY RUN</span>
     </header>
     <main id="main" inert>
-      <h1 id="title">Loading...</h1>
+      <div class="title-row">
+        <h1 id="title">Loading...</h1>
+        <div id="serialStamp" class="serial-stamp draft" aria-live="polite" hidden>
+          <span class="serial-label">Serial no.<small id="serialNote">issued when signed</small></span>
+          <strong id="serialValue">DRAFT</strong>
+        </div>
+      </div>
       <form id="form" novalidate></form>
       <section class="card">
         <h2>Send</h2>
@@ -33,6 +39,7 @@
             <input id="to" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com" />
           </div>
         </div>
+        <p id="signHint" class="hint" hidden></p>
         <div class="actions" style="margin-top: 14px">
           <button type="button" class="secondary" id="preview">Preview PDF</button>
           <button type="button" id="send">Create PDF (dry run)</button>

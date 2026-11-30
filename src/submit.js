@@ -1,34 +1,50 @@
 import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from './mail/deliver.js';
+import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './forms/serial.js';
+import { stampSerial } from './pdf/stamp.js';
+
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
 function check(form, body) {
   const v = form.handler.validate(form, body.values);
   const r = validateRecipients(body.to);
   const errors = [...v.errors, ...r.errors];
+  if (v.ok) errors.push(...signErrors(form.def, v.data));
   if (errors.length) {
     throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
   }
   return { data: v.data, to: r.to };
 }
 
-/** Validate and render without sending (preview). */
+/** Submitting is the sign action: forms with a signing stage need its signature, and serials need their scope. */
+function signErrors(def, data) {
+  const errors = [];
+  if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
+  return [...errors, ...serialDataErrors(def, data)];
+}
+
+/** Validate and render without sending (preview). Serialized forms show the DRAFT stamp; no number is allocated. */
 export async function renderForm(form, body, submittedAt = new Date()) {
   const v = form.handler.validate(form, body.values);
   if (!v.ok) throw Object.assign(new Error('Check: ' + v.errors.join(', ')), { status: 400, errors: v.errors });
-  const pdf = await form.handler.buildPdf(form, v.data, submittedAt);
-  return { pdf, filename: form.handler.message(form, v.data).filename };
+  let pdf = await form.handler.buildPdf(form, v.data, submittedAt);
+  if (form.def.serial) pdf = await stampSerial(pdf, form.def.serial.stamp);
+  const serial = form.def.serial ? DRAFT_SERIAL : '';
+  return { pdf, filename: form.handler.message(form, { ...v.data, serial }).filename };
 }
 
 /**
- * Validate -> render -> (record) -> deliver. The PDF is always returned for download, including
- * when mail fails or isn't configured (HTTP 502 with an error message). The submission row is
- * written before sending so a mail failure still leaves a record; it never holds email addresses.
+ * Validate -> render -> record -> (issue serial + stamp) -> deliver. The PDF is always returned for
+ * download, including when mail fails or isn't configured (HTTP 502 with an error message). The
+ * submission row is written before sending so a mail failure still leaves a record; it never holds
+ * email addresses. The serial is issued only here, after validation and rendering succeed, so
+ * previews and rejected submissions never consume a number.
  */
 export async function submitForm({ form, body, config, repo = null, send, submittedAt = new Date() }) {
   const { data, to } = check(form, body);
-  const pdf = await form.handler.buildPdf(form, data, submittedAt);
-  const pdfSha256 = createHash('sha256').update(pdf).digest('hex');
-  const message = { ...form.handler.message(form, data), to };
+  const serialDef = form.def.serial;
+  if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
+  let pdf = await form.handler.buildPdf(form, data, submittedAt);
 
   let submission = null;
   if (repo) {
@@ -40,9 +56,25 @@ export async function submitForm({ form, body, config, repo = null, send, submit
       tail,
       status: 'submitted',
       data: stored,
-      pdfSha256,
+      pdfSha256: serialDef ? null : sha256(pdf),
     });
   }
+
+  let serial = null;
+  if (serialDef) {
+    serial = await issueSerial(repo, form.def, data, { submissionId: submission.id });
+    try {
+      pdf = await stampSerial(pdf, serialDef.stamp, serial.formatted);
+    } catch (err) {
+      // The number stays on record (never reused); voiding explains why it has no PDF.
+      await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF stamp failed after issue' }).catch(() => {});
+      await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
+      throw err;
+    }
+    await repo.setSubmissionPdf(submission.id, sha256(pdf));
+  }
+  const pdfSha256 = sha256(pdf);
+  const message = { ...form.handler.message(form, { ...data, serial: serial?.formatted || '' }), to };
 
   const result = await deliver(config, message, pdf, send);
 
@@ -60,12 +92,18 @@ export async function submitForm({ form, body, config, repo = null, send, submit
       action,
       entityType: 'submission',
       entityId: submission.id,
-      details: { formId: form.def.id, recipients: to.length, pdfSha256 },
+      details: { formId: form.def.id, recipients: to.length, pdfSha256, ...(serial ? { serial: serial.formatted } : {}) },
     });
   }
 
   return {
     status: result.error ? 502 : 200,
-    body: { ...result, pdfSha256, submissionId: submission?.id ?? null, pdfBase64: pdf.toString('base64') },
+    body: {
+      ...result,
+      pdfSha256,
+      serial: serial?.formatted ?? null,
+      submissionId: submission?.id ?? null,
+      pdfBase64: pdf.toString('base64'),
+    },
   };
 }
