@@ -21,6 +21,7 @@
     "serial-scope": "node --disable-warning=ExperimentalWarning scripts/serial-scope.mjs"
   },
   "dependencies": {
+    "nodemailer": "^10.6.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.13.1"

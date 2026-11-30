@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import nodemailer from 'nodemailer';
 
 const EMAIL = /^[^\s@,;<>"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 export const MAX_RECIPIENTS = 5;
@@ -54,8 +55,55 @@ export async function sendPostmark(cfg, { to, bcc, subject, text, filename, pdf 
   throw new MailError(`postmark ${code}: ${POSTMARK_ERRORS[code] || 'send failed (HTTP ' + r.status + ')'}`);
 }
 
+function mapSmtpError(err) {
+  const code = String(err?.code || '').toUpperCase();
+  const status = Number.isInteger(err?.responseCode) ? err.responseCode : null;
+  if (code === 'EAUTH' || status === 535 || status === 534 || status === 530) {
+    return new MailError('smtp auth: SMTP authentication failed (check SMTP_USER / SMTP_PASS)');
+  }
+  if (code === 'ECONNECTION' || code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ETIMEDOUT' || code === 'EHOSTUNREACH') {
+    return new MailError(`smtp ${code.toLowerCase()}: could not connect to SMTP server (check SMTP_HOST / SMTP_PORT)`);
+  }
+  if (code === 'ESOCKET' || /cert|tls|ssl|self[- ]signed/i.test(`${code} ${err?.message || ''}`)) {
+    return new MailError('smtp tls: SMTP TLS handshake failed (check SMTP_SECURE / SMTP_TLS_REJECT_UNAUTHORIZED)');
+  }
+  if (status) {
+    return new MailError(`smtp ${status}: SMTP server rejected the message (code ${status})`);
+  }
+  return new MailError('smtp error: SMTP send failed');
+}
+
+export async function sendSmtp(cfg, { to, bcc, subject, text, filename, pdf }) {
+  const transport = nodemailer.createTransport({
+    host: cfg.smtp.host,
+    port: cfg.smtp.port,
+    secure: cfg.smtp.secure,
+    ...(cfg.smtp.user ? { auth: { user: cfg.smtp.user, pass: cfg.smtp.pass } } : {}),
+    tls: { rejectUnauthorized: cfg.smtp.rejectUnauthorized },
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 30_000,
+  });
+  try {
+    const info = await transport.sendMail({
+      from: cfg.mailFrom,
+      to: to.join(', '),
+      ...(bcc && bcc.length ? { bcc: bcc.join(', ') } : {}),
+      subject,
+      text,
+      attachments: [{ filename, content: pdf, contentType: 'application/pdf' }],
+    });
+    return { id: info.messageId };
+  } catch (err) {
+    throw mapSmtpError(err);
+  } finally {
+    transport.close();
+  }
+}
+
 export async function sendMail(cfg, message, pdf) {
   const bcc = cfg.mailBcc ? cfg.mailBcc.split(/[,;\s]+/).filter(Boolean) : undefined;
+  if (cfg.mailProvider === 'smtp') return sendSmtp(cfg, { ...message, bcc, pdf });
   return sendPostmark(cfg, { ...message, bcc, pdf });
 }
 
@@ -79,7 +127,7 @@ export async function deliver(cfg, message, pdf, send = sendMail) {
     return { ...res, emailed: message.to };
   } catch (e) {
     console.error('mail failed:', e.message); // provider code + generic text only; no addresses/names
-    const why = e instanceof MailError ? ' (' + e.message.replace(/^postmark \d+: /, '') + ')' : '';
+    const why = e instanceof MailError ? ' (' + e.message.replace(/^(?:postmark \d+|smtp [^\s:]+): /, '') + ')' : '';
     return { ...res, error: `Email failed${why}; PDF not sent. Use Download PDF and send it manually.` };
   }
 }
