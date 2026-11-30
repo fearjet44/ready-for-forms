@@ -1,0 +1,28 @@
+manifestVersion: 1
+id: ready-for-forms
+name: "Ready 4 Forms"
+tagline: "iPad form filling, e-signature, and serialized PDFs for flight departments"
+icon: https://raw.githubusercontent.com/fearjet44/ready-for-forms/main/ready-for-forms/icon.svg
+category: files
+version: "0.1.0"
+port: 3410
+shared: true
+web:
+  service: web
+  port: 3000
+description: >-
+  Ready 4 Forms lets flight crews fill out operational forms on an iPad, sign
+  with a finger or Apple Pencil, and generate serialized PDFs with an
+  append-only audit trail backed by PostgreSQL. Includes batch signing for
+  duty-assignment letters.
+
+  Starts in safe dry-run mode (DRY_RUN=1) so PDFs download without sending
+  email. Batch signing (/batch/) is unlocked with the generated password shown
+  on this app's page (overridable in .env). To enable live email delivery via
+  your server's SMTP mail server or Postmark, or to set a crew ACCESS_CODE,
+  add them to .env in the app's folder and restart the app.
+developer: "fearjet44"
+website: https://github.com/fearjet44/ready-for-forms
+repo: https://github.com/fearjet44/ready-for-forms
+submitter: "fearjet44"
+deterministicPassword: true

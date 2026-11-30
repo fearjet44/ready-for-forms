@@ -5,10 +5,17 @@ export const isBroadcastStream = (id) => /broadcast/i.test(String(id || ''));
 // Defaults ON. Only an explicit off value (0/false/no/off, any case, surrounding whitespace ignored) turns it off.
 export const parseDryRun = (v) => !/^(0|false|no|off)$/i.test(String(v ?? '').trim());
 
-export const MAIL_PROVIDERS = ['postmark'];
+export const MAIL_PROVIDERS = ['postmark', 'smtp'];
 
 export const BATCH_PASSCODE_MIN_LENGTH = 8;
 const positive = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fallback);
+const parseBool = (v, fallback) => {
+  const s = String(v ?? '').trim();
+  if (!s) return fallback;
+  if (/^(1|true|yes|on)$/i.test(s)) return true;
+  if (/^(0|false|no|off)$/i.test(s)) return false;
+  return fallback;
+};
 
 /**
  * Batch signing settings. The pages and API are off (fail closed) unless BATCH_PASSCODE is set
@@ -34,17 +41,26 @@ export function loadBatchConfig(env = process.env) {
  */
 export function loadConfig(env = process.env) {
   const dryRun = parseDryRun(env.DRY_RUN);
+  const smtpPort = Math.floor(positive(env.SMTP_PORT, 587));
   const cfg = {
     port: Number(env.PORT || 3000),
     host: env.HOST || '0.0.0.0',
     dryRun,
     accessCode: env.ACCESS_CODE || '', // optional: gate is enforced only when set
     defaultTo: (env.DEFAULT_TO_EMAIL || '').trim(), // pre-fills "Email to"; users can edit or clear it
-    mailFrom: env.MAIL_FROM || '',
+    mailFrom: (env.MAIL_FROM || '').trim(),
     mailBcc: (env.MAIL_BCC || '').trim(),
-    mailProvider: (env.MAIL_PROVIDER || 'postmark').toLowerCase(),
+    mailProvider: (env.MAIL_PROVIDER || 'postmark').trim().toLowerCase(),
     postmarkToken: env.POSTMARK_SERVER_TOKEN || '',
     postmarkStream: (env.POSTMARK_MESSAGE_STREAM || 'outbound').trim(),
+    smtp: {
+      host: (env.SMTP_HOST || '').trim(),
+      port: smtpPort,
+      secure: parseBool(env.SMTP_SECURE, smtpPort === 465),
+      user: (env.SMTP_USER || '').trim(),
+      pass: env.SMTP_PASS || '',
+      rejectUnauthorized: parseBool(env.SMTP_TLS_REJECT_UNAUTHORIZED, true),
+    },
     outDir: env.OUT_DIR || 'out',
     db: {
       databaseUrl: env.DATABASE_URL || '',
@@ -58,11 +74,15 @@ export function loadConfig(env = process.env) {
   if (!dryRun) {
     if (!cfg.mailFrom) missing.push('MAIL_FROM');
     if (!MAIL_PROVIDERS.includes(cfg.mailProvider)) missing.push(`MAIL_PROVIDER (${MAIL_PROVIDERS.join(' | ')})`);
-    else {
+    else if (cfg.mailProvider === 'postmark') {
       if (!cfg.postmarkToken) missing.push('POSTMARK_SERVER_TOKEN');
       if (isBroadcastStream(cfg.postmarkStream)) {
         missing.push('POSTMARK_MESSAGE_STREAM (must be a Transactional stream, e.g. outbound — not broadcast)');
       }
+    } else if (cfg.mailProvider === 'smtp') {
+      if (!cfg.smtp.host) missing.push('SMTP_HOST');
+      if (cfg.smtp.user && !cfg.smtp.pass) missing.push('SMTP_PASS');
+      if (!cfg.smtp.user && cfg.smtp.pass) missing.push('SMTP_USER');
     }
   }
   if (cfg.mailProvider === 'postmark' && isBroadcastStream(cfg.postmarkStream)) {

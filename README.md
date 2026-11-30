@@ -51,11 +51,16 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `OUT_DIR` | `out` | Where dry-run PDFs go. This is on the ephemeral disk on Render. |
 | `ACCESS_CODE` | — | Secret, optional shared crew PIN. When set, the form pages show a blocking overlay until the code is accepted (see below). |
 | `DEFAULT_TO_EMAIL` | — | Optional. Pre-fills **Email to** (e.g. `fltdocs@yourdomain`). Users can edit or clear it, and a blank Email to means download only. |
-| `MAIL_PROVIDER` | `postmark` | Only Postmark is supported. Any other value is reported as missing config in live mode. |
-| `MAIL_FROM` | — | Required live. A confirmed Postmark Sender Signature or verified-domain address. |
+| `MAIL_PROVIDER` | `postmark` | `postmark` or `smtp`. Any other value is reported as missing config in live mode. |
+| `MAIL_FROM` | — | Required live. Confirmed Postmark Sender Signature or SMTP sender address. |
 | `MAIL_BCC` | — | Optional archive copy address(es), comma-separated. |
-| `POSTMARK_SERVER_TOKEN` | — | Secret, required live. Sent as `X-Postmark-Server-Token`. |
+| `POSTMARK_SERVER_TOKEN` | — | Secret, required live when `MAIL_PROVIDER=postmark`. Sent as `X-Postmark-Server-Token`. |
 | `POSTMARK_MESSAGE_STREAM` | `outbound` | Must be a **Transactional** stream. Any ID containing "broadcast" is refused. |
+| `SMTP_HOST` | — | Required live when `MAIL_PROVIDER=smtp`. Hostname or IP of the SMTP server/relay. |
+| `SMTP_PORT` | `587` | SMTP port (`465` auto-enables implicit TLS; `587`/`25` use STARTTLS or plain). |
+| `SMTP_SECURE` | auto | Optional boolean (`true` on port `465`, `false` otherwise). |
+| `SMTP_USER` / `SMTP_PASS` | — | Optional SMTP credentials (omit both for unauthenticated internal relays). |
+| `SMTP_TLS_REJECT_UNAUTHORIZED` | `true` | Set to `false` only for internal SMTP servers using self-signed certificates. |
 | `DATABASE_URL` | — | Secret. `postgres://` / `postgresql://` URL. This is the production store. |
 | `DB_PATH` | `./data/dev.sqlite` | SQLite file, used **only when `DATABASE_URL` is unset**. `:memory:` works. |
 | `PG_POOL_MAX` | `5` | Postgres pool size. Keep it small on free-tier databases. |
@@ -334,6 +339,13 @@ Storage on the free instance:
   anyway.)
 - Free web services spin down after 15 minutes idle, so the first request after that takes a
   few seconds.
+
+## Deploying on My Own Data Center (Tailnet)
+
+This repo is also packaged as a self-hosted [My Own Data Center](https://github.com/MyOwnDataCenter/Server)
+app (`omarchy-app-store.yml` + `ready-for-forms/`, with a bundled PostgreSQL 16 container and
+GHCR image build workflow) so you can deploy it privately on your own Tailscale tailnet. See
+[docs/MODC.md](docs/MODC.md).
 
 ## Roadmap
 

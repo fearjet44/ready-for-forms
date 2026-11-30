@@ -1,0 +1,53 @@
+services:
+  web:
+    image: ghcr.io/fearjet44/ready-for-forms:0.1.0
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      TZ: ${TZ:-UTC}
+      DATABASE_URL: "${DATABASE_URL:-postgres://r4f:${APP_SEED_32:?set APP_SEED_32}@ready-for-forms-db:5432/ready_for_forms}"
+      PG_POOL_MAX: "${PG_POOL_MAX:-5}"
+      OUT_DIR: /data/out
+      DRY_RUN: "${DRY_RUN:-1}"
+      ACCESS_CODE: "${ACCESS_CODE:-}"
+      DEFAULT_TO_EMAIL: "${DEFAULT_TO_EMAIL:-}"
+      MAIL_PROVIDER: "${MAIL_PROVIDER:-postmark}"
+      MAIL_FROM: "${MAIL_FROM:-}"
+      MAIL_BCC: "${MAIL_BCC:-}"
+      POSTMARK_SERVER_TOKEN: "${POSTMARK_SERVER_TOKEN:-}"
+      POSTMARK_MESSAGE_STREAM: "${POSTMARK_MESSAGE_STREAM:-outbound}"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_SECURE: "${SMTP_SECURE:-}"
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_TLS_REJECT_UNAUTHORIZED: "${SMTP_TLS_REJECT_UNAUTHORIZED:-true}"
+      BATCH_PASSCODE: "${BATCH_PASSCODE-${APP_PASSWORD:-}}"
+      BATCH_SESSION_HOURS: "${BATCH_SESSION_HOURS:-12}"
+      BATCH_MAX_FILES: "${BATCH_MAX_FILES:-50}"
+      BATCH_MAX_FILE_MB: "${BATCH_MAX_FILE_MB:-5}"
+      BATCH_MAX_TOTAL_MB: "${BATCH_MAX_TOTAL_MB:-50}"
+    volumes:
+      - ${APP_DATA_DIR:-.}/data/out:/data/out
+    depends_on:
+      ready-for-forms-db:
+        condition: service_healthy
+    ports:
+      - "3410:3000"
+
+  ready-for-forms-db:
+    image: docker.io/library/postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ready_for_forms
+      POSTGRES_USER: r4f
+      POSTGRES_PASSWORD: "${APP_SEED_32:?set APP_SEED_32}"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${APP_DATA_DIR:-.}/data/db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U r4f -d ready_for_forms"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
