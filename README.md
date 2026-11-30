@@ -366,3 +366,8 @@ See [ROADMAP.md](ROADMAP.md). In short:
   aircraft records.
 - The only binaries in the repo are the two blank templates in `forms/*/template.pdf`.
 - No secrets in the repo. Configuration lives in environment variables only.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). The CDC Attachment A template in
+`forms/cdc-attachment-a/template.pdf` is a U.S. Government work in the public domain.
