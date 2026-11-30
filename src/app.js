@@ -2,8 +2,13 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { batchRoutes } from './batch/routes.js';
+import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
+import { eq, json, pdf } from './http.js';
+import { appIconPng } from './icon.js';
 import { renderForm, submitForm } from './submit.js';
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -11,19 +16,22 @@ const WINDOW_MS = 600_000;
 const MAX_SUBMITS = 10; // per IP per window
 const MAX_BAD_CODES = 5; // per IP per window
 const PUBLIC_DIR = path.resolve(new URL('../public/', import.meta.url).pathname);
+// pdf.js renders batch previews in the browser; its files are served from node_modules, not committed.
+const PDFJS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist'))), '..');
+const PDFJS_FILES = /^(legacy\/build\/pdf(\.worker)?\.min\.mjs|standard_fonts\/[\w.-]+\.(pfb|ttf)|cmaps\/[\w.-]+\.bcmap|wasm\/[\w.-]+\.(wasm|js))$/;
 const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'";
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
-};
-
-const eq = (a, b) => {
-  const x = Buffer.from(String(a));
-  const y = Buffer.from(String(b));
-  return x.length === y.length && crypto.timingSafeEqual(x, y);
+  '.webmanifest': 'application/manifest+json',
+  '.pfb': 'application/octet-stream',
+  '.ttf': 'font/ttf',
+  '.bcmap': 'application/octet-stream',
+  '.wasm': 'application/wasm',
 };
 
 // Unlock token: HMAC of a fixed label keyed by ACCESS_CODE. Lets the browser keep the unlock in sessionStorage
@@ -34,7 +42,7 @@ export const unlockToken = (code) => crypto.createHmac('sha256', String(code)).u
  * Build the request handler. Dependencies are injected so tests can run the whole HTTP
  * surface with an in-memory repository; `send` overrides the mail transport.
  */
-export function createApp({ config, registry, repo = null, send, logger = console }) {
+export function createApp({ config, registry, repo = null, send, logger = console, batchService }) {
   const hits = new Map(); // key -> [timestamps]
   const limited = (key, max) => {
     const now = Date.now();
@@ -43,7 +51,9 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     hits.set(key, a);
     return a.length > max;
   };
-  const recentBad = (ip) => (hits.get('bad:' + ip) || []).filter((t) => Date.now() - t < WINDOW_MS).length;
+  const recentCount = (key) => (hits.get(key) || []).filter((t) => Date.now() - t < WINDOW_MS).length;
+  const recentBad = (ip) => recentCount('bad:' + ip);
+  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch }) : null);
   const throttled = () => [429, { error: 'Too many attempts – try again in 10 minutes', throttled: true }];
 
   // Shared gate for unlock, render and submit. Returns null when allowed, else [status, body].
@@ -113,17 +123,21 @@ export function createApp({ config, registry, repo = null, send, logger = consol
         return json(out.status, out.body);
       },
     ],
+    ['GET', /^\/apple-touch-icon\.png$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, body: appIconPng() })],
+    ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
+    ...(batch ? batchRoutes({ config, service: batch, limited, recentCount }) : []),
   ];
 
   return async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
     try {
-      for (const [method, re, fn] of routes) {
+      for (const [method, re, fn, opts = {}] of routes) {
         const m = re.exec(url.pathname);
         if (!m || req.method !== method) continue;
-        const body = method === 'POST' ? await readJson(req) : null;
-        return respond(res, await fn({ body, ip }, m.slice(1)));
+        const body = (method === 'POST' || method === 'PUT') && !opts.raw ? await readJson(req) : null;
+        const out = await fn({ body, ip, req, url }, m.slice(1));
+        if (out) return await respond(res, out);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         const file = await serveStatic(url.pathname);
@@ -134,7 +148,9 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       const status = err.status && err.status < 600 ? err.status : 500;
       // Message only: never log form values, names or addresses.
       if (status >= 500) logger.error?.(`[${req.method} ${url.pathname}] ${err.message}`);
-      const out = json(status, { error: status >= 500 ? 'Failed to generate PDF' : err.message, errors: err.errors });
+      if (res.headersSent) return res.destroy();
+      const message = status >= 500 && !err.expose ? 'Failed to generate PDF' : err.message;
+      const out = json(status, { error: message, errors: err.errors, code: err.code, voidedSerial: err.voidedSerial });
       // The unread remainder of an oversize body would poison a kept-alive connection.
       if (status === 413) out.headers.Connection = 'close';
       return respond(res, out);
@@ -143,8 +159,8 @@ export function createApp({ config, registry, repo = null, send, logger = consol
 }
 
 /** http.Server with config/registry defaults, for server.js and tests. */
-export function createServer({ config = loadConfig(), registry = loadRegistry(config.formsDir), repo = null, send, logger } = {}) {
-  return http.createServer(createApp({ config, registry, repo, send, logger }));
+export function createServer({ config = loadConfig(), registry = loadRegistry(config.formsDir), repo = null, send, logger, batchService } = {}) {
+  return http.createServer(createApp({ config, registry, repo, send, logger, batchService }));
 }
 
 async function serveStatic(pathname) {
@@ -152,11 +168,15 @@ async function serveStatic(pathname) {
   if (rel === '' || rel.endsWith('/')) rel += 'index.html';
   const full = path.resolve(PUBLIC_DIR, rel);
   if (!full.startsWith(PUBLIC_DIR + path.sep)) return null;
+  return serveFile(full);
+}
+
+async function serveFile(full, cacheControl = 'no-store') {
   const type = STATIC_TYPES[path.extname(full)];
   if (!type) return null;
   try {
     if (!(await stat(full)).isFile()) return null;
-    const headers = { 'Content-Type': type, 'Cache-Control': 'no-store' };
+    const headers = { 'Content-Type': type, 'Cache-Control': cacheControl };
     if (type.startsWith('text/html')) headers['Content-Security-Policy'] = CSP;
     return { status: 200, headers, body: await readFile(full) };
   } catch {
@@ -180,23 +200,16 @@ async function readJson(req) {
   }
 }
 
-const json = (status, data) => ({
-  status,
-  headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
-  body: JSON.stringify(data),
-});
-
-const pdf = (bytes, filename) => ({
-  status: 200,
-  headers: {
-    'Content-Type': 'application/pdf',
-    'Content-Disposition': `inline; filename="${filename}"`,
-    'Cache-Control': 'no-store',
-  },
-  body: Buffer.from(bytes),
-});
-
-function respond(res, { status, headers, body }) {
+/** Buffer/string bodies are sent whole; async-iterable bodies (the batch ZIP) are streamed with backpressure. */
+async function respond(res, { status, headers, body }) {
   res.writeHead(status, { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...headers });
-  res.end(body);
+  if (!body || typeof body[Symbol.asyncIterator] !== 'function') return res.end(body);
+  try {
+    for await (const chunk of body) {
+      if (res.destroyed) break;
+      if (!res.write(chunk)) await new Promise((resolve) => (res.once('drain', resolve), res.once('close', resolve)));
+    }
+  } finally {
+    res.end();
+  }
 }

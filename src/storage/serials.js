@@ -2,6 +2,15 @@ export const GLOBAL_SCOPE = 'global';
 const TAIL_RE = /^[A-Z0-9-]{1,10}$/;
 const PREFIX_RE = /^[A-Za-z0-9_./ -]{0,16}$/;
 
+/**
+ * Document serial scopes with their seed settings. They share the allocator with the aircraft
+ * scopes but never a counter: a tail can't be one of these names (see serialDataErrors).
+ */
+export const DOCUMENT_SCOPES = Object.freeze({
+  DA: Object.freeze({ prefix: 'DA-', padding: 4, startNumber: 1 }),
+});
+export const isDocumentScope = (scope) => Object.hasOwn(DOCUMENT_SCOPES, String(scope ?? '').trim().toUpperCase());
+
 export class StorageError extends Error {
   constructor(message, { code, status = 400 } = {}) {
     super(message);

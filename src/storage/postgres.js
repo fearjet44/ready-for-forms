@@ -1,13 +1,23 @@
 import pg from 'pg';
 import {
+  BATCH_SELECT,
+  checkBatchLimits,
+  DOC_SELECT,
   loadMigrations,
   mapAudit,
+  mapBatch,
+  mapBatchDocument,
   mapForm,
   mapScope,
   mapSerial,
+  mapSignerProfile,
   mapSubmission,
   mapUser,
+  notFound,
+  sha256,
+  SIGNER_SELECT,
   SUBMISSION_STATUSES,
+  toBuffer,
   USER_ROLES,
 } from './repository.js';
 import {
@@ -190,20 +200,7 @@ export class PostgresRepository {
   async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
     const s = normalizeScope(scope);
     const settings = validateScopeSettings({ prefix, padding, startNumber });
-    return this.tx(async (c) => {
-      const created = await c.query(
-        `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
-         VALUES ($1, $2, $3, $4, $4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
-        [s, settings.prefix, settings.padding, settings.startNumber],
-      );
-      if (!created.rows.length) {
-        const { rows } = await c.query('SELECT * FROM serial_scopes WHERE scope = $1', [s]);
-        return mapScope(rows[0]);
-      }
-      const result = mapScope(created.rows[0]);
-      await insertAudit(c, { actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
-      return result;
-    });
+    return this.tx((c) => ensureScopeIn(c, s, settings, actorUserId));
   }
 
   async configureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
@@ -235,31 +232,7 @@ export class PostgresRepository {
 
   async allocateSerial({ scope, submissionId = null, issuedBy = null }) {
     const s = normalizeScope(scope);
-    return this.tx(async (c) => {
-      // Row lock on the counter serializes allocators; rollback leaves no gap.
-      const counter = await c.query(
-        `UPDATE serial_scopes SET next_number = next_number + 1, updated_at = now()
-         WHERE scope = $1
-         RETURNING next_number - 1 AS number, prefix, padding`,
-        [s],
-      );
-      if (!counter.rows.length) throw scopeNotFound(s);
-      const { number, prefix, padding } = counter.rows[0];
-      const { rows } = await c.query(
-        `INSERT INTO serials (scope, number, formatted, submission_id, issued_by)
-         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-        [s, number, formatSerial(prefix, Number(padding), Number(number)), submissionId, issuedBy],
-      );
-      const serial = mapSerial(rows[0]);
-      await insertAudit(c, {
-        actorUserId: issuedBy,
-        action: 'serial.issue',
-        entityType: 'serial',
-        entityId: `${s}:${serial.number}`,
-        details: { formatted: serial.formatted, submissionId },
-      });
-      return serial;
-    });
+    return this.tx((c) => allocateIn(c, { scope: s, submissionId, issuedBy }));
   }
 
   async voidSerial({ scope, number, reason, voidedBy = null }) {
@@ -311,6 +284,243 @@ export class PostgresRepository {
     return rows.map(mapAudit);
   }
 
+  // Batch signing: signer profiles
+
+  async createSignerProfile({ name, signaturePng = null, userId = null }) {
+    const png = signaturePng ? Buffer.from(signaturePng) : null;
+    const { rows } = await this.run(
+      `INSERT INTO signer_profiles (name, user_id, signature_png, signature_sha256) VALUES ($1, $2, $3, $4)
+       RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+      [String(name ?? '').trim(), userId, png, png && sha256(png)],
+    );
+    return mapSignerProfile(rows[0]);
+  }
+
+  async getSignerProfile(id) {
+    const { rows } = await this.run(`${SIGNER_SELECT} WHERE id = $1`, [id]);
+    return mapSignerProfile(rows[0]) || null;
+  }
+
+  async listSignerProfiles() {
+    const { rows } = await this.run(`${SIGNER_SELECT} ORDER BY updated_at DESC, id DESC`);
+    return rows.map(mapSignerProfile);
+  }
+
+  async getSignerSignature(id) {
+    const { rows } = await this.run('SELECT signature_png FROM signer_profiles WHERE id = $1', [id]);
+    return toBuffer(rows[0]?.signature_png);
+  }
+
+  async setSignerSignature(id, signaturePng) {
+    const png = Buffer.from(signaturePng);
+    const { rows } = await this.run(
+      `UPDATE signer_profiles SET signature_png = $2, signature_sha256 = $3, updated_at = now() WHERE id = $1
+       RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+      [id, png, sha256(png)],
+    );
+    if (!rows.length) throw notFound('Signer profile', id);
+    return mapSignerProfile(rows[0]);
+  }
+
+  // Batch signing: batches
+
+  async createBatch({ serialScope, timezone = 'UTC', createdBy = null }) {
+    const scope = normalizeScope(serialScope);
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        'INSERT INTO batches (serial_scope, timezone, created_by) VALUES ($1, $2, $3) RETURNING id',
+        [scope, timezone, createdBy],
+      );
+      const id = Number(rows[0].id);
+      await insertAudit(c, { actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope } });
+      return batchIn(c, id);
+    });
+  }
+
+  async getBatch(id) {
+    const { rows } = await this.run(`${BATCH_SELECT} WHERE b.id = $1`, [id]);
+    return mapBatch(rows[0]) || null;
+  }
+
+  async listBatches({ limit = 50 } = {}) {
+    const { rows } = await this.run(`${BATCH_SELECT} ORDER BY b.id DESC LIMIT $1`, [limit]);
+    return rows.map(mapBatch);
+  }
+
+  async getBatchSignature(id) {
+    const { rows } = await this.run('SELECT signature_png FROM batches WHERE id = $1', [id]);
+    return toBuffer(rows[0]?.signature_png);
+  }
+
+  async setBatchSigner(id, { signerProfileId = null, signerName, signaturePng, actorUserId = null }) {
+    const png = Buffer.from(signaturePng);
+    return this.tx(async (c) => {
+      const { rowCount } = await c.query(
+        `UPDATE batches SET signer_profile_id = $2, signer_name = $3, signature_png = $4, signature_sha256 = $5, updated_at = now()
+         WHERE id = $1`,
+        [id, signerProfileId, String(signerName).trim(), png, sha256(png)],
+      );
+      if (!rowCount) throw notFound('Batch', id);
+      await insertAudit(c, {
+        actorUserId,
+        action: 'batch.signature',
+        entityType: 'batch',
+        entityId: id,
+        details: { signerProfileId, signatureSha256: sha256(png) },
+      });
+      return batchIn(c, id);
+    });
+  }
+
+  async setBatchPlacement(id, placement, { actorUserId = null } = {}) {
+    return this.tx(async (c) => {
+      const { rowCount } = await c.query('UPDATE batches SET placement = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(placement)]);
+      if (!rowCount) throw notFound('Batch', id);
+      await insertAudit(c, { actorUserId, action: 'batch.placement', entityType: 'batch', entityId: id, details: { placement } });
+      return batchIn(c, id);
+    });
+  }
+
+  // Batch signing: documents
+
+  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null }) {
+    const bytes = Buffer.from(pdf);
+    return this.tx(async (c) => {
+      // Locking the batch row serializes concurrent uploads, so the limits hold.
+      const batch = await c.query('SELECT id FROM batches WHERE id = $1 FOR UPDATE', [batchId]);
+      if (!batch.rows.length) throw notFound('Batch', batchId);
+      const { rows: [agg] } = await c.query(
+        `SELECT count(*)::int AS n, coalesce(sum(original_size), 0)::bigint AS bytes, coalesce(max(position), 0)::int AS last
+         FROM batch_documents WHERE batch_id = $1`,
+        [batchId],
+      );
+      checkBatchLimits(Number(agg.n), Number(agg.bytes), bytes.length, { maxDocuments, maxTotalBytes });
+      const { rows } = await c.query(
+        `INSERT INTO batch_documents (batch_id, position, filename, original_sha256, original_size, original_pdf, page_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        [batchId, agg.last + 1, filename, hash, bytes.length, bytes, pageCount],
+      );
+      const id = Number(rows[0].id);
+      await insertAudit(c, {
+        actorUserId,
+        action: 'batch.document.upload',
+        entityType: 'batch_document',
+        entityId: id,
+        details: { batchId, position: agg.last + 1, sha256: hash, size: bytes.length, pageCount },
+      });
+      return docIn(c, id);
+    });
+  }
+
+  async listBatchDocuments(batchId) {
+    const { rows } = await this.run(`${DOC_SELECT} WHERE d.batch_id = $1 ORDER BY d.position`, [batchId]);
+    return rows.map(mapBatchDocument);
+  }
+
+  async getBatchDocument(id) {
+    const { rows } = await this.run(`${DOC_SELECT} WHERE d.id = $1`, [id]);
+    return mapBatchDocument(rows[0]) || null;
+  }
+
+  async getBatchDocumentPdf(id, kind = 'original') {
+    const column = kind === 'signed' ? 'signed_pdf' : 'original_pdf';
+    const { rows } = await this.run(`SELECT ${column} AS pdf FROM batch_documents WHERE id = $1`, [id]);
+    return toBuffer(rows[0]?.pdf);
+  }
+
+  async setDocumentPlacement(id, placement, { actorUserId = null } = {}) {
+    return this.tx(async (c) => {
+      const { rowCount } = await c.query(
+        `UPDATE batch_documents SET placement = $2, updated_at = now() WHERE id = $1 AND status IN ('pending', 'skipped')`,
+        [id, placement == null ? null : JSON.stringify(placement)],
+      );
+      if (!rowCount) throw await unchangeable(c, id);
+      await insertAudit(c, { actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement } });
+      return docIn(c, id);
+    });
+  }
+
+  async skipBatchDocument(id, { actorUserId = null } = {}) {
+    return this.tx(async (c) => {
+      const { rowCount } = await c.query(
+        `UPDATE batch_documents SET status = 'skipped', updated_at = now() WHERE id = $1 AND status = 'pending'`,
+        [id],
+      );
+      if (!rowCount) {
+        const doc = await docIn(c, id);
+        if (doc.status === 'skipped') return doc;
+        throw await unchangeable(c, id);
+      }
+      await insertAudit(c, { actorUserId, action: 'batch.document.skip', entityType: 'batch_document', entityId: id, details: {} });
+      return docIn(c, id);
+    });
+  }
+
+  async claimDocumentSerial({ documentId, scope, prefix = '', padding = 5, startNumber = 1, claimedAt, staleBefore, issuedBy = null }) {
+    const s = normalizeScope(scope);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    return this.tx(async (c) => {
+      // The row lock makes a double tap wait here, then see 'signing' or 'signed'.
+      const { rows } = await c.query('SELECT status, claimed_at FROM batch_documents WHERE id = $1 FOR UPDATE', [documentId]);
+      if (!rows.length) throw notFound('Batch document', documentId);
+      const { status, claimed_at: claimed } = rows[0];
+      if (status === 'signed') return { state: 'signed', document: await docIn(c, documentId) };
+      if (status === 'signing') {
+        if (new Date(claimed) > new Date(staleBefore)) return { state: 'busy', document: await docIn(c, documentId) };
+        await voidDocumentSerialsIn(c, documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
+      }
+      await ensureScopeIn(c, s, settings, issuedBy);
+      const serial = await allocateIn(c, { scope: s, issuedBy, batchDocumentId: documentId });
+      await c.query(
+        `UPDATE batch_documents SET status = 'signing', claimed_at = $2, last_error = NULL, updated_at = now() WHERE id = $1`,
+        [documentId, claimedAt],
+      );
+      return { state: 'claimed', serial, document: await docIn(c, documentId) };
+    });
+  }
+
+  async completeDocumentSigning({ documentId, serialId, signedPdf, signedSha256, signedAt, signerName, signatureSha256, placement, actorUserId = null }) {
+    return this.tx(async (c) => {
+      // Bound to the serial this request was issued: if a stale claim was recovered meanwhile, this fails.
+      const { rowCount } = await c.query(
+        `UPDATE batch_documents SET status = 'signed', signed_pdf = $3, signed_sha256 = $4, signed_at = $5, signer_name = $6,
+           signature_sha256 = $7, placement = $8, claimed_at = NULL, last_error = NULL, updated_at = now()
+         WHERE id = $1 AND status = 'signing'
+           AND EXISTS (SELECT 1 FROM serials WHERE id = $2 AND batch_document_id = $1 AND status = 'issued')`,
+        [documentId, serialId, Buffer.from(signedPdf), signedSha256, signedAt, signerName, signatureSha256, JSON.stringify(placement)],
+      );
+      if (!rowCount) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
+      const doc = await docIn(c, documentId);
+      await insertAudit(c, {
+        actorUserId,
+        action: 'batch.document.sign',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: { batchId: doc.batchId, serial: doc.serial, originalSha256: doc.originalSha256, signedSha256, signatureSha256, placement },
+      });
+      return doc;
+    });
+  }
+
+  async abandonDocumentSigning({ documentId, serialId, reason, actorUserId = null }) {
+    return this.tx(async (c) => {
+      const voided = await voidDocumentSerialsIn(c, documentId, reason, actorUserId, serialId);
+      await c.query(
+        `UPDATE batch_documents SET status = 'pending', claimed_at = NULL, last_error = $2, updated_at = now()
+         WHERE id = $1 AND status = 'signing'`,
+        [documentId, reason],
+      );
+      await insertAudit(c, {
+        actorUserId,
+        action: 'batch.document.sign_failed',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: { reason, voided: voided.map((s) => s.formatted) },
+      });
+      return docIn(c, documentId);
+    });
+  }
+
   async run(sql, params) {
     try {
       return await this.pool.query(sql, params);
@@ -318,6 +528,86 @@ export class PostgresRepository {
       throw translateError(err);
     }
   }
+}
+
+async function ensureScopeIn(c, s, settings, actorUserId) {
+  const created = await c.query(
+    `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
+     VALUES ($1, $2, $3, $4, $4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
+    [s, settings.prefix, settings.padding, settings.startNumber],
+  );
+  if (!created.rows.length) {
+    const { rows } = await c.query('SELECT * FROM serial_scopes WHERE scope = $1', [s]);
+    return mapScope(rows[0]);
+  }
+  const result = mapScope(created.rows[0]);
+  await insertAudit(c, { actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
+  return result;
+}
+
+async function allocateIn(c, { scope: s, submissionId = null, issuedBy = null, batchDocumentId = null }) {
+  // Row lock on the counter serializes allocators; rollback leaves no gap.
+  const counter = await c.query(
+    `UPDATE serial_scopes SET next_number = next_number + 1, updated_at = now()
+     WHERE scope = $1
+     RETURNING next_number - 1 AS number, prefix, padding`,
+    [s],
+  );
+  if (!counter.rows.length) throw scopeNotFound(s);
+  const { number, prefix, padding } = counter.rows[0];
+  const { rows } = await c.query(
+    `INSERT INTO serials (scope, number, formatted, submission_id, issued_by, batch_document_id)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [s, number, formatSerial(prefix, Number(padding), Number(number)), submissionId, issuedBy, batchDocumentId],
+  );
+  const serial = mapSerial(rows[0]);
+  await insertAudit(c, {
+    actorUserId: issuedBy,
+    action: 'serial.issue',
+    entityType: 'serial',
+    entityId: `${s}:${serial.number}`,
+    details: { formatted: serial.formatted, submissionId, ...(batchDocumentId ? { batchDocumentId } : {}) },
+  });
+  return serial;
+}
+
+/** Void the document's issued serial (or only `serialId`, when given), with an audit row each. */
+async function voidDocumentSerialsIn(c, documentId, reason, voidedBy, serialId = null) {
+  const { rows } = await c.query(
+    `UPDATE serials SET status = 'void', voided_at = now(), voided_by = $2, void_reason = $3
+     WHERE batch_document_id = $1 AND status = 'issued' AND ($4::bigint IS NULL OR id = $4) RETURNING *`,
+    [documentId, voidedBy, reason, serialId],
+  );
+  const voided = rows.map(mapSerial);
+  for (const serial of voided) {
+    await insertAudit(c, {
+      actorUserId: voidedBy,
+      action: 'serial.void',
+      entityType: 'serial',
+      entityId: `${serial.scope}:${serial.number}`,
+      details: { formatted: serial.formatted, reason, batchDocumentId: documentId },
+    });
+  }
+  return voided;
+}
+
+async function batchIn(db, id) {
+  const { rows } = await db.query(`${BATCH_SELECT} WHERE b.id = $1`, [id]);
+  if (!rows.length) throw notFound('Batch', id);
+  return mapBatch(rows[0]);
+}
+
+async function docIn(db, id) {
+  const { rows } = await db.query(`${DOC_SELECT} WHERE d.id = $1`, [id]);
+  if (!rows.length) throw notFound('Batch document', id);
+  return mapBatchDocument(rows[0]);
+}
+
+async function unchangeable(c, id) {
+  const doc = await docIn(c, id);
+  return doc.status === 'signed'
+    ? new StorageError(`Document ${id} is already signed`, { code: 'already_signed', status: 409 })
+    : new StorageError(`Document ${id} is being signed`, { code: 'busy', status: 409 });
 }
 
 async function insertAudit(db, { actorUserId = null, action, entityType, entityId = null, details = {} }) {

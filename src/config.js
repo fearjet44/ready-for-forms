@@ -7,6 +7,27 @@ export const parseDryRun = (v) => !/^(0|false|no|off)$/i.test(String(v ?? '').tr
 
 export const MAIL_PROVIDERS = ['postmark'];
 
+export const BATCH_PASSCODE_MIN_LENGTH = 8;
+const positive = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fallback);
+
+/**
+ * Batch signing settings. The pages and API are off (fail closed) unless BATCH_PASSCODE is set
+ * and at least BATCH_PASSCODE_MIN_LENGTH characters long.
+ */
+export function loadBatchConfig(env = process.env) {
+  const passcode = String(env.BATCH_PASSCODE || '');
+  const tooShort = passcode.length > 0 && passcode.length < BATCH_PASSCODE_MIN_LENGTH;
+  return {
+    enabled: passcode.length >= BATCH_PASSCODE_MIN_LENGTH,
+    passcode: tooShort ? '' : passcode,
+    passcodeTooShort: tooShort,
+    sessionHours: positive(env.BATCH_SESSION_HOURS, 12),
+    maxFiles: Math.floor(positive(env.BATCH_MAX_FILES, 50)),
+    maxFileBytes: Math.round(positive(env.BATCH_MAX_FILE_MB, 5) * 1_048_576),
+    maxTotalBytes: Math.round(positive(env.BATCH_MAX_TOTAL_MB, 50) * 1_048_576),
+  };
+}
+
 /**
  * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ACCESS_CODE,
  * DATABASE_URL) are only ever read from the environment.
@@ -30,6 +51,7 @@ export function loadConfig(env = process.env) {
       dbPath: env.DB_PATH || './data/dev.sqlite',
     },
     formsDir: env.FORMS_DIR || new URL('../forms/', import.meta.url).pathname,
+    batch: loadBatchConfig(env),
   };
 
   const missing = [];

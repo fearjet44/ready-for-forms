@@ -8,10 +8,12 @@ renders the official PDF and emails it (via Postmark) to the right people. Forms
 by files, records go to Postgres, and serial numbers are allocated transactionally so a
 number is never issued twice.
 
-**Status: milestone M0, plus the Form 1 test-drive fixes.** M0 is the foundation: a multi-form
-registry, PDF fill, mail, the storage layer and the Render Blueprint. Form 1 now has
+**Status: milestone M0, the Form 1 test-drive fixes, and batch signing.** M0 is the foundation: a
+multi-form registry, PDF fill, mail, the storage layer and the Render Blueprint. Form 1 now has
 single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at
-signing. See the [roadmap](ROADMAP.md).
+signing. Batch signing lets the Chief Pilot sign a stack of exported duty-assignment PDFs on an
+iPad and download the signed set as one ZIP. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md)
+and the [roadmap](ROADMAP.md).
 
 ## Quick start
 
@@ -35,6 +37,7 @@ Other scripts:
 | `npm run sample` | Dry-run CDC Attachment A samples (self and on-behalf) with fake data into `OUT_DIR`. Sends nothing. |
 | `npm run sample:form1` | Dry-run Tech Log Form 1 samples with fake data into `OUT_DIR`: a DRAFT preview and a signed copy with an issued serial. Uses an in-memory database, so no real counter moves. |
 | `npm run serial-scope -- <TAIL> [--start N] [--prefix P] [--padding N]` | Show or set a tail's serial settings (START, prefix, padding) in `DATABASE_URL`/`DB_PATH`, until the configure page exists. |
+| `npm run sample:letters` | Write four fake duty-assignment PDFs (A. Testpilot and similar) into `OUT_DIR/letters`, for trying batch signing. |
 
 ## Configuration
 
@@ -56,6 +59,9 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `DATABASE_URL` | — | Secret. `postgres://` / `postgresql://` URL. This is the production store. |
 | `DB_PATH` | `./data/dev.sqlite` | SQLite file, used **only when `DATABASE_URL` is unset**. `:memory:` works. |
 | `PG_POOL_MAX` | `5` | Postgres pool size. Keep it small on free-tier databases. |
+| `BATCH_PASSCODE` | — | Secret. Gates `/batch/` when set to 8 or more characters. Unset, or shorter, and batch signing stays off. Not the forms PIN. |
+| `BATCH_SESSION_HOURS` | `12` | How long a batch unlock lasts. |
+| `BATCH_MAX_FILES` / `BATCH_MAX_FILE_MB` / `BATCH_MAX_TOTAL_MB` | `50` / `5` / `50` | Per-batch upload limits. |
 
 ## Architecture
 
@@ -281,14 +287,35 @@ log one of `submission.emailed`, `submission.dry_run`, `submission.download_only
 `submission.email_failed`, with a recipient count, the PDF hash and the serial, but no
 addresses.
 
+### Batch signing
+
+`/batch/` signs a stack of PDFs that were filled out somewhere else, such as duty-assignment
+letters exported from Word. The flow, the iPad steps, and the Render and Neon checklist are in
+[docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md). In short:
+
+- Upload is PDF only. A `.docx` is refused with a message to export it to PDF first. Each
+  original is kept in Postgres, with its SHA-256 and filename, so a restart loses nothing.
+- The signer draws once per batch (or reuses the signature saved on his signer profile). He
+  places the box on the first letter; that place is used for every letter, and any one letter
+  can be adjusted before it is signed. The signed date is stamped beside the signature.
+- **Sign** issues the next `DA-0001` serial from the `DA` scope, which is separate from the
+  Tech Log's per-tail scopes and reserved so a tail cannot be named `DA`. The number is issued
+  only at that tap, stamped at the top right of page 1, and put in the filename
+  (`DA-0001_<original name>.pdf`). A double tap returns the first result. If stamping fails,
+  the number is voided with a reason and never reused.
+- **Download ZIP** returns every signed PDF plus `manifest.csv` (serial, both filenames, both
+  SHA-256s, signer, signed-at UTC). Skipped and unsigned letters are rows in the manifest and
+  not files in the ZIP.
+- Uploads, placements, signs, voids, and downloads are appended to `audit_log`.
+
 ## Deploying on Render
 
 `render.yaml` is a Blueprint for one free web service. Deploys are manual:
 `autoDeployTrigger: off` is the current name for the deprecated `autoDeploy: false`.
 
 Secrets and site-specific values are declared `sync: false`, so they are entered in the
-Render Dashboard and never committed: `DATABASE_URL`, `ACCESS_CODE`, `DEFAULT_TO_EMAIL`,
-`MAIL_FROM`, `MAIL_BCC` and `POSTMARK_SERVER_TOKEN`.
+Render Dashboard and never committed: `DATABASE_URL`, `ACCESS_CODE`, `BATCH_PASSCODE`,
+`DEFAULT_TO_EMAIL`, `MAIL_FROM`, `MAIL_BCC` and `POSTMARK_SERVER_TOKEN`.
 
 `DRY_RUN` starts as `"1"`. To go live:
 1. While in dry run, check on an iPad that the PDF downloads.
@@ -314,10 +341,11 @@ See [ROADMAP.md](ROADMAP.md). In short:
 
 - **Done:** M0 foundation, plus the Form 1 test-drive fixes: single-select circled options,
   pax/cargo, Returning signature, and the DRAFT/serial stamp.
-- **Next:** M1 logins, PIN and audit (AC 120-78A); the rest of M2 (org-level serial scheme
-  and per-tail START on a configure page, void UI); multi-step / multi-signature forms with a
-  linked Release form that shares the page's serial; M3 form setup and formulas; M4 full
-  Tech Log and CSV export.
+- **Next:** M1 logins, PIN and audit (AC 120-78A), which replace both the forms access code and
+  the batch passcode; the rest of M2 (org-level serial scheme and per-tail START on a configure
+  page, void UI); multi-step / multi-signature forms with a linked Release form that shares the
+  page's serial; M3 form setup and formulas; M4 full Tech Log and CSV export. Dropbox
+  auto-filing of signed batches is a later item.
 
 ## Data rules
 

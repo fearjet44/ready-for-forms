@@ -1,0 +1,695 @@
+import * as pdfjs from '/vendor/pdfjs/legacy/build/pdf.min.mjs';
+import {
+  DEFAULT_PLACEMENT,
+  moveBox,
+  nextIndex,
+  obviousNonPdf,
+  pageOf,
+  placeBoxAt,
+  placementOnPage,
+  prevIndex,
+  progressText,
+  resizeBox,
+  sameBox,
+} from '/batch/logic.js';
+
+pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/legacy/build/pdf.worker.min.mjs';
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  limits: { maxFileBytes: 5 * 1048576 },
+  batch: null,
+  documents: [],
+  index: 0,
+  doc: null,
+  box: { ...DEFAULT_PLACEMENT },
+  applyAll: true,
+  pageIndex: 0,
+  pageCount: 1,
+  sigUrl: '',
+  busy: false,
+};
+
+let pdfDoc = null;
+let pdfLoadingTask = null;
+let pdfKey = '';
+let renderGen = 0;
+
+function msg(el, text, kind = 'err') {
+  el.className = `status${text ? ` show ${kind}` : ''}`;
+  el.textContent = text;
+}
+
+async function api(method, path, { json, body, headers } = {}) {
+  const h = { ...(method === 'GET' ? {} : { 'X-R4F-Batch': '1' }), ...headers };
+  let payload = body;
+  if (json !== undefined) {
+    h['Content-Type'] = 'application/json';
+    payload = JSON.stringify(json);
+  }
+  const res = await fetch(path, { method, headers: h, body: payload, cache: 'no-store' });
+  if (res.status === 401) {
+    showGate('Enter the batch passcode.');
+    throw Object.assign(new Error('Locked'), { locked: true });
+  }
+  return res;
+}
+
+async function apiJson(method, path, options) {
+  const res = await api(method, path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
+  return data;
+}
+
+function showGate(text = '') {
+  $('gate').hidden = false;
+  msg($('gateMsg'), text);
+  setTimeout(() => $('passcode').focus(), 0);
+}
+
+function boot() {
+  $('gate').hidden = true;
+  $('off').hidden = true;
+  route();
+}
+
+$('gateForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('unlock').disabled = true;
+  try {
+    const res = await api('POST', '/api/batch/unlock', { json: { passcode: $('passcode').value } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return msg($('gateMsg'), data.error || 'Incorrect passcode');
+    $('passcode').value = '';
+    boot();
+  } catch (err) {
+    if (!err.locked) msg($('gateMsg'), 'Could not check the passcode – try again.');
+  } finally {
+    $('unlock').disabled = false;
+  }
+});
+
+$('lock').addEventListener('click', async () => {
+  await api('POST', '/api/batch/lock').catch(() => {});
+  location.hash = '#/';
+  showGate();
+});
+
+function route() {
+  const m = /^#\/b\/(\d+)(?:\/q\/(\d+))?$/.exec(location.hash);
+  if (!m) return showHome().catch(fail);
+  if (m[2] != null) return showQueue(Number(m[1]), Number(m[2])).catch(fail);
+  return showSetup(Number(m[1])).catch(fail);
+}
+window.addEventListener('hashchange', route);
+
+function fail(err) {
+  if (err.locked) return;
+  const where = $('queue').hidden ? $('setupMsg') : $('qMsg');
+  msg(where, err.message);
+}
+
+function show(name) {
+  $('home').hidden = name !== 'home';
+  $('setup').hidden = name !== 'setup';
+  $('queue').hidden = name !== 'queue';
+  document.body.classList.toggle('queue-open', name === 'queue');
+}
+
+// ---------- Home ----------
+
+async function showHome() {
+  show('home');
+  const { batches } = await apiJson('GET', '/api/batch/batches');
+  const list = $('batches');
+  list.replaceChildren();
+  if (!batches.length) {
+    list.append(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'No batches yet.' }));
+    return;
+  }
+  for (const b of batches) {
+    const a = document.createElement('a');
+    a.className = 'card';
+    a.href = `#/b/${b.id}`;
+    a.append(
+      Object.assign(document.createElement('h2'), { textContent: `Batch ${b.id}` }),
+      Object.assign(document.createElement('div'), { className: 'meta', textContent: batchSummary(b) }),
+    );
+    list.append(a);
+  }
+}
+
+const batchSummary = (b) => `${b.counts.total} documents · ${b.counts.signed} signed · ${b.counts.skipped} skipped${b.signerName ? ` · ${b.signerName}` : ''}`;
+
+$('newBatch').addEventListener('click', async () => {
+  $('newBatch').disabled = true;
+  try {
+    const { batch } = await apiJson('POST', '/api/batch/batches', { json: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+    location.hash = `#/b/${batch.id}`;
+  } catch (err) {
+    fail(err);
+  } finally {
+    $('newBatch').disabled = false;
+  }
+});
+
+// ---------- Setup ----------
+
+async function showSetup(id) {
+  show('setup');
+  msg($('setupMsg'), '');
+  $('rejects').replaceChildren();
+  $('rejects').hidden = true;
+  const { batch, documents } = await apiJson('GET', `/api/batch/batches/${id}`);
+  state.batch = batch;
+  state.documents = documents;
+  $('setupTitle').textContent = `Batch ${id}`;
+  $('setupHeading').textContent = `Batch ${id}`;
+  renderFiles();
+  await loadProfiles();
+  if (batch.signerName) $('signerName').value = batch.signerName;
+  $('sigState').textContent = batch.hasSignature ? `Using ${batch.signerName}'s signature for this batch.` : 'No signature yet.';
+  $('sigState').className = `hint${batch.hasSignature ? ' ok' : ''}`;
+  syncStart();
+  pad.resize();
+  const zip = $('setupZip');
+  zip.hidden = batch.counts.signed < 1;
+  zip.href = `/api/batch/batches/${id}/download.zip`;
+}
+
+function renderFiles() {
+  const ul = $('files');
+  ul.replaceChildren();
+  for (const d of state.documents) {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = d.filename;
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = d.status === 'signed' ? d.serial : d.status === 'skipped' ? 'skipped' : `${d.pageCount} page${d.pageCount === 1 ? '' : 's'}`;
+    li.append(name, meta);
+    ul.append(li);
+  }
+  if (!state.documents.length) {
+    ul.append(Object.assign(document.createElement('li'), { textContent: 'No PDFs yet.' }));
+  }
+}
+
+function addReject(text) {
+  const ul = $('rejects');
+  ul.hidden = false;
+  ul.append(Object.assign(document.createElement('li'), { textContent: text }));
+}
+
+const seen = new Map();
+let uploadChain = Promise.resolve();
+
+function take(fileList) {
+  const fresh = [];
+  for (const file of fileList) {
+    const key = `${file.name}:${file.size}:${file.lastModified}`;
+    if (seen.get(key) && Date.now() - seen.get(key) < 2000) continue;
+    seen.set(key, Date.now());
+    fresh.push(file);
+  }
+  if (!fresh.length) return;
+  uploadChain = uploadChain.then(() => uploadAll(fresh)).catch(fail);
+}
+
+async function uploadAll(files) {
+  const id = state.batch.id;
+  for (const file of files) {
+    const local = obviousNonPdf(file);
+    if (file.size > state.limits.maxFileBytes) {
+      addReject(local || `"${file.name}" is larger than ${mb(state.limits.maxFileBytes)} MB.`);
+      continue;
+    }
+    // Known non-PDFs are still sent, so the refusal is audited; the message shown is the same one.
+    if (local) addReject(local);
+    const res = await api('POST', `/api/batch/batches/${id}/documents?name=${encodeURIComponent(file.name)}`, {
+      body: file,
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    });
+    if (!res.ok && !local) addReject((await res.json().catch(() => ({}))).error || `${file.name} was not added.`);
+  }
+  if (location.hash === `#/b/${id}`) {
+    const { batch, documents } = await apiJson('GET', `/api/batch/batches/${id}`);
+    state.batch = batch;
+    state.documents = documents;
+    renderFiles();
+    syncStart();
+  }
+}
+
+const mb = (bytes) => Number((bytes / 1048576).toFixed(2));
+
+$('file').addEventListener('change', () => {
+  if ($('file').files.length) take($('file').files);
+  $('file').value = '';
+});
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  drop.classList.add('over');
+});
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  if (e.dataTransfer?.files?.length) take(e.dataTransfer.files);
+});
+
+async function loadProfiles() {
+  const { signers } = await apiJson('GET', '/api/batch/signers');
+  const saved = signers.filter((s) => s.hasSignature);
+  $('profileField').hidden = saved.length === 0;
+  const select = $('profile');
+  select.replaceChildren();
+  for (const s of saved) select.append(new Option(s.name, String(s.id)));
+}
+
+$('useSaved').addEventListener('click', async () => {
+  try {
+    const id = Number($('profile').value);
+    const { batch } = await apiJson('PUT', `/api/batch/batches/${state.batch.id}/signature`, { json: { signerProfileId: id, useSaved: true } });
+    state.batch = batch;
+    $('signerName').value = batch.signerName;
+    $('sigState').textContent = `Using ${batch.signerName}'s saved signature.`;
+    $('sigState').className = 'hint ok';
+    syncStart();
+  } catch (err) {
+    msg($('setupMsg'), err.message);
+  }
+});
+
+$('saveSig').addEventListener('click', async () => {
+  const signature = pad.png();
+  if (!signature) return msg($('setupMsg'), 'Draw the signature first.');
+  const signerName = $('signerName').value.trim();
+  if (!signerName) return msg($('setupMsg'), 'Enter the signer name.');
+  $('saveSig').disabled = true;
+  try {
+    const { batch } = await apiJson('PUT', `/api/batch/batches/${state.batch.id}/signature`, {
+      json: { signerName, signature, saveToProfile: $('saveProfile').checked },
+    });
+    state.batch = batch;
+    $('sigState').textContent = `Using ${batch.signerName}'s signature for this batch.`;
+    $('sigState').className = 'hint ok';
+    msg($('setupMsg'), '');
+    await loadProfiles();
+    syncStart();
+  } catch (err) {
+    msg($('setupMsg'), err.message);
+  } finally {
+    $('saveSig').disabled = false;
+  }
+});
+
+function syncStart() {
+  const ready = state.documents.length > 0 && state.batch?.hasSignature;
+  $('start').disabled = !ready;
+  $('start').textContent = state.batch?.placement ? 'Continue signing' : 'Place and sign';
+}
+
+$('start').addEventListener('click', () => {
+  const i = state.documents.findIndex((d) => d.status === 'pending' || d.status === 'skipped');
+  location.hash = `#/b/${state.batch.id}/q/${i < 0 ? 0 : i}`;
+});
+
+$('setupZip').addEventListener('click', (e) => {
+  e.preventDefault();
+  downloadZip(state.batch.id);
+});
+
+// ---------- Signature pad ----------
+
+function mountPad(canvas) {
+  const ctx = canvas.getContext('2d');
+  let drawing = false;
+  let dirty = false;
+  const paint = () => {
+    const ratio = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const snapshot = dirty ? canvas.toDataURL('image/png') : '';
+    canvas.width = Math.max(1, Math.round(rect.width * ratio));
+    canvas.height = Math.max(1, Math.round(rect.height * ratio));
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0b1a5c';
+    if (snapshot) {
+      const img = new Image();
+      img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height);
+      img.src = snapshot;
+    }
+  };
+  const pos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    drawing = true;
+    canvas.setPointerCapture(e.pointerId);
+    ctx.beginPath();
+    ctx.moveTo(...pos(e));
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drawing) return;
+    ctx.lineTo(...pos(e));
+    ctx.stroke();
+    dirty = true;
+  });
+  canvas.addEventListener('pointerup', () => (drawing = false));
+  canvas.addEventListener('pointercancel', () => (drawing = false));
+  requestAnimationFrame(paint);
+  window.addEventListener('orientationchange', () => setTimeout(paint, 300));
+  return {
+    png: () => (dirty ? canvas.toDataURL('image/png') : ''),
+    clear: () => {
+      dirty = false;
+      paint();
+    },
+    resize: () => requestAnimationFrame(paint),
+  };
+}
+const pad = mountPad($('pad'));
+$('clearPad').addEventListener('click', () => pad.clear());
+
+// ---------- Queue ----------
+
+async function showQueue(batchId, index) {
+  show('queue');
+  msg($('qMsg'), '');
+  const { batch, documents } = await apiJson('GET', `/api/batch/batches/${batchId}`);
+  state.batch = batch;
+  state.documents = documents;
+  if (!documents.length) {
+    location.hash = `#/b/${batchId}`;
+    return;
+  }
+  if (batch.hasSignature) {
+    const res = await api('GET', `/api/batch/batches/${batchId}/signature.png`);
+    if (state.sigUrl) URL.revokeObjectURL(state.sigUrl);
+    state.sigUrl = URL.createObjectURL(await res.blob());
+  }
+  $('boxDate').textContent = new Date().toLocaleDateString('en-CA');
+  $('boxImg').src = state.sigUrl;
+  $('boxImg').hidden = !state.sigUrl;
+  await openDoc(Math.min(index, documents.length - 1));
+}
+
+async function openDoc(index) {
+  state.index = index;
+  state.doc = state.documents[index];
+  state.box = { ...(state.doc.placement || state.batch.placement || DEFAULT_PLACEMENT) };
+  state.applyAll = !state.doc.placement;
+  state.pageCount = state.doc.pageCount;
+  state.pageIndex = pageOf(state.box, state.pageCount);
+  $('progress').textContent = progressText(index, state.documents.length);
+  $('qName').textContent = state.doc.filename;
+  const badge = $('qStatus');
+  badge.textContent = state.doc.status === 'signed' ? state.doc.serial : state.doc.status === 'skipped' ? 'Skipped' : 'To sign';
+  badge.className = state.doc.status === 'signed' ? 'badge' : 'badge';
+  setPressed();
+  positionBox();
+  updateQueueButtons();
+  $('stageMsg').hidden = true;
+  $('qZip').hidden = state.batch.counts.signed < 1 && state.doc.status !== 'signed';
+  await renderCurrent();
+}
+
+function setPressed() {
+  $('applyAll').setAttribute('aria-pressed', String(state.applyAll));
+  $('onlyThis').setAttribute('aria-pressed', String(!state.applyAll));
+}
+
+function updateQueueButtons() {
+  const doc = state.doc;
+  const signed = doc.status === 'signed';
+  $('sign').disabled = signed || state.busy;
+  $('sign').textContent = signed ? 'Signed' : 'Sign';
+  $('skip').disabled = doc.status !== 'pending' || state.busy;
+  $('skip').textContent = doc.status === 'skipped' ? 'Skipped' : 'Skip';
+  $('docPrev').disabled = prevIndex(state.index) < 0;
+  $('docNext').disabled = nextIndex(state.documents, state.index) < 0;
+  $('pagePrev').disabled = state.pageIndex <= 0;
+  $('pageNext').disabled = state.pageIndex >= state.pageCount - 1;
+  $('pageLabel').textContent = `Page ${state.pageIndex + 1} of ${state.pageCount}`;
+  $('applyAll').disabled = signed;
+  $('onlyThis').disabled = signed;
+  $('serialBadge').hidden = signed || state.pageIndex !== 0;
+  $('serialBadge').textContent = 'SERIAL NO. DRAFT';
+}
+
+async function renderCurrent() {
+  const gen = ++renderGen;
+  $('stageMsg').hidden = true;
+  try {
+    const doc = state.doc;
+    const kind = doc.status === 'signed' ? 'signed' : 'original';
+    const key = `${doc.id}:${kind}:${doc.signedSha256 || ''}`;
+    if (pdfKey !== key) {
+      const res = await api('GET', `/api/batch/batches/${doc.batchId}/documents/${doc.id}/${kind}.pdf`);
+      const data = new Uint8Array(await res.arrayBuffer());
+      // pdf.js 6 closes a document through its loading task; PDFDocumentProxy has no destroy().
+      if (pdfLoadingTask) await pdfLoadingTask.destroy().catch(() => {});
+      pdfLoadingTask = pdfjs.getDocument({
+          data,
+          cMapUrl: '/vendor/pdfjs/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
+          wasmUrl: '/vendor/pdfjs/wasm/',
+          isEvalSupported: false,
+        });
+      pdfDoc = await pdfLoadingTask.promise;
+      pdfKey = key;
+    }
+    if (gen !== renderGen) return;
+    const page = await pdfDoc.getPage(state.pageIndex + 1);
+    const base = page.getViewport({ scale: 1 });
+    const stage = $('stage');
+    if (stage.clientHeight < 50) await new Promise((resolve) => requestAnimationFrame(resolve));
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const cssScale = Math.min((stage.clientWidth - 16) / base.width, (stage.clientHeight - 16) / base.height);
+    const viewport = page.getViewport({ scale: Math.max(cssScale, 0.2) * ratio });
+    const canvas = $('page');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = `${viewport.width / ratio}px`;
+    canvas.style.height = `${viewport.height / ratio}px`;
+    $('sheet').style.width = canvas.style.width;
+    $('sheet').style.height = canvas.style.height;
+    await page.render({ canvas, viewport }).promise;
+    if (gen !== renderGen) return;
+    positionBox();
+    updateQueueButtons();
+  } catch (err) {
+    if (err.locked || gen !== renderGen) return;
+    $('stageMsg').hidden = false;
+    $('stageMsg').textContent = err.message;
+  }
+}
+
+function positionBox() {
+  const editable = state.doc.status !== 'signed' && pageOf(state.box, state.pageCount) === state.pageIndex;
+  const el = $('box');
+  el.hidden = !editable;
+  if (!editable) return;
+  el.style.left = `${state.box.x * 100}%`;
+  el.style.top = `${state.box.y * 100}%`;
+  el.style.width = `${state.box.w * 100}%`;
+  el.style.height = `${state.box.h * 100}%`;
+}
+
+async function persistBox() {
+  const id = state.batch.id;
+  const box = state.box;
+  if (state.applyAll) {
+    if (!sameBox(box, state.batch.placement)) {
+      state.batch = (await apiJson('PUT', `/api/batch/batches/${id}/placement`, { json: { placement: box } })).batch;
+    }
+    if (state.doc.placement) {
+      state.doc = (await apiJson('PUT', `/api/batch/batches/${id}/documents/${state.doc.id}/placement`, { json: { placement: null } })).document;
+      state.documents[state.index] = state.doc;
+    }
+  } else if (!sameBox(box, state.doc.placement)) {
+    state.doc = (await apiJson('PUT', `/api/batch/batches/${id}/documents/${state.doc.id}/placement`, { json: { placement: box } })).document;
+    state.documents[state.index] = state.doc;
+  }
+}
+
+let drag = null;
+$('box').addEventListener('pointerdown', (e) => {
+  if (e.target.id === 'handle' || state.doc.status === 'signed') return;
+  drag = { kind: 'move', px: e.clientX, py: e.clientY, rect: $('sheet').getBoundingClientRect(), start: state.box };
+  $('box').setPointerCapture(e.pointerId);
+});
+$('handle').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  drag = { kind: 'resize', rect: $('sheet').getBoundingClientRect(), start: state.box };
+  $('handle').setPointerCapture(e.pointerId);
+});
+function onDrag(e) {
+  if (!drag) return;
+  const { rect, start } = drag;
+  if (drag.kind === 'move') {
+    state.box = moveBox(start, (e.clientX - drag.px) / rect.width, (e.clientY - drag.py) / rect.height);
+  } else {
+    state.box = resizeBox(start, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+  }
+  positionBox();
+}
+$('box').addEventListener('pointermove', onDrag);
+$('handle').addEventListener('pointermove', onDrag);
+async function endDrag() {
+  if (!drag) return;
+  drag = null;
+  try {
+    await persistBox();
+  } catch (err) {
+    msg($('qMsg'), err.message);
+  }
+}
+$('box').addEventListener('pointerup', endDrag);
+$('handle').addEventListener('pointerup', endDrag);
+
+let tap = null;
+$('sheet').addEventListener('pointerdown', (e) => {
+  if (e.target.closest('.sigbox') || state.doc?.status === 'signed') return;
+  tap = { x: e.clientX, y: e.clientY };
+});
+$('sheet').addEventListener('pointerup', async (e) => {
+  if (!tap) return;
+  const start = tap;
+  tap = null;
+  if ((e.clientX - start.x) ** 2 + (e.clientY - start.y) ** 2 > 36) return;
+  const rect = $('sheet').getBoundingClientRect();
+  state.box = placementOnPage(placeBoxAt(state.box, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height), state.pageIndex, state.pageCount);
+  positionBox();
+  try {
+    await persistBox();
+  } catch (err) {
+    msg($('qMsg'), err.message);
+  }
+});
+
+async function gotoPage(index) {
+  if (index < 0 || index >= state.pageCount || index === state.pageIndex) return;
+  state.pageIndex = index;
+  if (state.doc.status !== 'signed') {
+    state.box = placementOnPage(state.box, index, state.pageCount);
+    positionBox();
+    try {
+      await persistBox();
+    } catch (err) {
+      msg($('qMsg'), err.message);
+    }
+  }
+  await renderCurrent();
+}
+$('pagePrev').addEventListener('click', () => gotoPage(state.pageIndex - 1));
+$('pageNext').addEventListener('click', () => gotoPage(state.pageIndex + 1));
+
+function setScope(all) {
+  if (state.doc.status === 'signed' || state.applyAll === all) return;
+  state.applyAll = all;
+  setPressed();
+  persistBox().catch((err) => msg($('qMsg'), err.message));
+}
+$('applyAll').addEventListener('click', () => setScope(true));
+$('onlyThis').addEventListener('click', () => setScope(false));
+
+function go(index) {
+  if (index < 0) return;
+  location.hash = `#/b/${state.batch.id}/q/${index}`;
+}
+$('docPrev').addEventListener('click', () => go(prevIndex(state.index)));
+$('docNext').addEventListener('click', () => go(nextIndex(state.documents, state.index)));
+$('qClose').addEventListener('click', () => (location.hash = `#/b/${state.batch.id}`));
+
+async function sign() {
+  if (state.busy || state.doc.status === 'signed') return;
+  if (!state.batch.hasSignature) return msg($('qMsg'), 'Add the signature on the batch page first.');
+  state.busy = true;
+  updateQueueButtons();
+  msg($('qMsg'), '');
+  try {
+    await persistBox();
+    const out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/sign`, { json: { placement: state.box } });
+    state.documents[state.index] = out.document;
+    state.batch.counts.signed += out.alreadySigned ? 0 : 1;
+    pdfKey = '';
+    const n = nextIndex(state.documents, state.index);
+    if (n >= 0) go(n);
+    else {
+      await openDoc(state.index);
+      msg($('qMsg'), `Signed ${out.document.serial}. That's the last letter — download the ZIP.`, 'ok');
+      $('qZip').hidden = false;
+    }
+  } catch (err) {
+    if (!err.locked) msg($('qMsg'), err.message);
+  } finally {
+    state.busy = false;
+    updateQueueButtons();
+  }
+}
+$('sign').addEventListener('click', sign);
+
+$('skip').addEventListener('click', async () => {
+  if (state.busy || state.doc.status !== 'pending') return;
+  state.busy = true;
+  updateQueueButtons();
+  try {
+    const { document } = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/skip`);
+    state.documents[state.index] = document;
+    state.batch.counts.skipped += 1;
+    const n = nextIndex(state.documents, state.index);
+    if (n >= 0) go(n);
+    else await openDoc(state.index);
+  } catch (err) {
+    if (!err.locked) msg($('qMsg'), err.message);
+  } finally {
+    state.busy = false;
+    updateQueueButtons();
+  }
+});
+
+async function downloadZip(id) {
+  try {
+    const res = await api('GET', `/api/batch/batches/${id}/download.zip`);
+    if (!res.ok) return msg($('setupMsg'), (await res.json().catch(() => ({}))).error || 'Download failed');
+    const blob = await res.blob();
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name ? name[1] : `batch-${id}.zip`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  } catch (err) {
+    if (!err.locked) msg($('qMsg'), err.message);
+  }
+}
+$('qZip').addEventListener('click', () => downloadZip(state.batch.id));
+
+window.addEventListener('resize', () => {
+  if (!$('queue').hidden) renderCurrent();
+});
+
+(async () => {
+  let session;
+  try {
+    session = await fetch('/api/batch/session', { cache: 'no-store' }).then((r) => r.json());
+  } catch {
+    return msg($('gateMsg'), 'Cannot reach the server.'), showGate('Cannot reach the server – check the connection and try again.');
+  }
+  state.limits = session.limits;
+  if (!session.enabled) {
+    $('off').hidden = false;
+    return;
+  }
+  if (session.unlocked) boot();
+  else showGate();
+})();

@@ -11,12 +11,20 @@ const DRAFT_RED = rgb(0.75, 0.1, 0.1);
  */
 export async function stampSerial(pdfBytes, stamp, serial = '') {
   const doc = await PDFDocument.load(pdfBytes, { updateMetadata: false });
-  const page = doc.getPage(stamp.page || 0);
-  const regular = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fonts = await embedStampFonts(doc);
+  drawSerialStamp(doc.getPage(stamp.page || 0), stamp.rect, serial, fonts);
+  return Buffer.from(await doc.save());
+}
+
+export async function embedStampFonts(doc) {
+  return { regular: await doc.embedFont(StandardFonts.Helvetica), bold: await doc.embedFont(StandardFonts.HelveticaBold) };
+}
+
+/** The stamp itself, at `rect` in the page's current coordinate system. */
+export function drawSerialStamp(page, rect, serial, { regular, bold }) {
   const draft = !serial;
   const color = draft ? DRAFT_RED : BLACK;
-  const [x, y, w, h] = stamp.rect;
+  const [x, y, w, h] = rect;
 
   page.drawRectangle({ x, y, width: w, height: h, borderColor: color, borderWidth: 0.8 });
 
@@ -37,5 +45,4 @@ export async function stampSerial(pdfBytes, stamp, serial = '') {
     font: bold,
     color,
   });
-  return Buffer.from(await doc.save());
 }

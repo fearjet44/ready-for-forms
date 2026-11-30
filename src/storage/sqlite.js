@@ -1,14 +1,24 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import {
+  BATCH_SELECT,
+  checkBatchLimits,
+  DOC_SELECT,
   loadMigrations,
   mapAudit,
+  mapBatch,
+  mapBatchDocument,
   mapForm,
   mapScope,
   mapSerial,
+  mapSignerProfile,
   mapSubmission,
   mapUser,
+  notFound,
+  sha256,
+  SIGNER_SELECT,
   SUBMISSION_STATUSES,
+  toBuffer,
   USER_ROLES,
 } from './repository.js';
 import {
@@ -201,20 +211,22 @@ export class SqliteRepository {
   async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
     const s = normalizeScope(scope);
     const settings = validateScopeSettings({ prefix, padding, startNumber });
-    return this.tx(() => {
-      const created = this.get(
-        `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
-         VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
-        s,
-        settings.prefix,
-        settings.padding,
-        settings.startNumber,
-      );
-      if (!created) return mapScope(this.get('SELECT * FROM serial_scopes WHERE scope = ?', s));
-      const result = mapScope(created);
-      this.insertAudit({ actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
-      return result;
-    });
+    return this.tx(() => this.ensureScopeIn(s, settings, actorUserId));
+  }
+
+  ensureScopeIn(s, settings, actorUserId) {
+    const created = this.get(
+      `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
+       VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
+      s,
+      settings.prefix,
+      settings.padding,
+      settings.startNumber,
+    );
+    if (!created) return mapScope(this.get('SELECT * FROM serial_scopes WHERE scope = ?', s));
+    const result = mapScope(created);
+    this.insertAudit({ actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
+    return result;
   }
 
   async configureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
@@ -249,32 +261,35 @@ export class SqliteRepository {
 
   async allocateSerial({ scope, submissionId = null, issuedBy = null }) {
     const s = normalizeScope(scope);
-    return this.tx(() => {
-      const counter = this.get(
-        `UPDATE serial_scopes SET next_number = next_number + 1, updated_at = ${NOW}
-         WHERE scope = ? RETURNING next_number - 1 AS number, prefix, padding`,
+    return this.tx(() => this.allocateIn({ scope: s, submissionId, issuedBy }));
+  }
+
+  allocateIn({ scope: s, submissionId = null, issuedBy = null, batchDocumentId = null }) {
+    const counter = this.get(
+      `UPDATE serial_scopes SET next_number = next_number + 1, updated_at = ${NOW}
+       WHERE scope = ? RETURNING next_number - 1 AS number, prefix, padding`,
+      s,
+    );
+    if (!counter) throw scopeNotFound(s);
+    const serial = mapSerial(
+      this.get(
+        'INSERT INTO serials (scope, number, formatted, submission_id, issued_by, batch_document_id) VALUES (?, ?, ?, ?, ?, ?) RETURNING *',
         s,
-      );
-      if (!counter) throw scopeNotFound(s);
-      const serial = mapSerial(
-        this.get(
-          'INSERT INTO serials (scope, number, formatted, submission_id, issued_by) VALUES (?, ?, ?, ?, ?) RETURNING *',
-          s,
-          counter.number,
-          formatSerial(counter.prefix, Number(counter.padding), Number(counter.number)),
-          submissionId,
-          issuedBy,
-        ),
-      );
-      this.insertAudit({
-        actorUserId: issuedBy,
-        action: 'serial.issue',
-        entityType: 'serial',
-        entityId: `${s}:${serial.number}`,
-        details: { formatted: serial.formatted, submissionId },
-      });
-      return serial;
+        counter.number,
+        formatSerial(counter.prefix, Number(counter.padding), Number(counter.number)),
+        submissionId,
+        issuedBy,
+        batchDocumentId,
+      ),
+    );
+    this.insertAudit({
+      actorUserId: issuedBy,
+      action: 'serial.issue',
+      entityType: 'serial',
+      entityId: `${s}:${serial.number}`,
+      details: { formatted: serial.formatted, submissionId, ...(batchDocumentId ? { batchDocumentId } : {}) },
     });
+    return serial;
   }
 
   async voidSerial({ scope, number, reason, voidedBy = null }) {
@@ -308,6 +323,275 @@ export class SqliteRepository {
 
   async listSerials({ scope }) {
     return this.all('SELECT * FROM serials WHERE scope = ? ORDER BY number', normalizeScope(scope)).map(mapSerial);
+  }
+
+  // Batch signing: signer profiles
+
+  async createSignerProfile({ name, signaturePng = null, userId = null }) {
+    const png = signaturePng ? Buffer.from(signaturePng) : null;
+    return this.wrap(() =>
+      mapSignerProfile(
+        this.get(
+          `INSERT INTO signer_profiles (name, user_id, signature_png, signature_sha256) VALUES (?, ?, ?, ?)
+           RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+          String(name ?? '').trim(),
+          userId,
+          png,
+          png && sha256(png),
+        ),
+      ),
+    );
+  }
+
+  async getSignerProfile(id) {
+    return mapSignerProfile(this.get(`${SIGNER_SELECT} WHERE id = ?`, id)) || null;
+  }
+
+  async listSignerProfiles() {
+    return this.all(`${SIGNER_SELECT} ORDER BY updated_at DESC, id DESC`).map(mapSignerProfile);
+  }
+
+  async getSignerSignature(id) {
+    return toBuffer(this.get('SELECT signature_png FROM signer_profiles WHERE id = ?', id)?.signature_png);
+  }
+
+  async setSignerSignature(id, signaturePng) {
+    const png = Buffer.from(signaturePng);
+    const row = this.wrap(() =>
+      this.get(
+        `UPDATE signer_profiles SET signature_png = ?, signature_sha256 = ?, updated_at = ${NOW} WHERE id = ?
+         RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+        png,
+        sha256(png),
+        id,
+      ),
+    );
+    if (!row) throw notFound('Signer profile', id);
+    return mapSignerProfile(row);
+  }
+
+  // Batch signing: batches
+
+  async createBatch({ serialScope, timezone = 'UTC', createdBy = null }) {
+    const scope = normalizeScope(serialScope);
+    return this.tx(() => {
+      const { id } = this.get('INSERT INTO batches (serial_scope, timezone, created_by) VALUES (?, ?, ?) RETURNING id', scope, timezone, createdBy);
+      this.insertAudit({ actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope } });
+      return this.batchIn(id);
+    });
+  }
+
+  async getBatch(id) {
+    return mapBatch(this.get(`${BATCH_SELECT} WHERE b.id = ?`, id)) || null;
+  }
+
+  async listBatches({ limit = 50 } = {}) {
+    return this.all(`${BATCH_SELECT} ORDER BY b.id DESC LIMIT ?`, limit).map(mapBatch);
+  }
+
+  async getBatchSignature(id) {
+    return toBuffer(this.get('SELECT signature_png FROM batches WHERE id = ?', id)?.signature_png);
+  }
+
+  async setBatchSigner(id, { signerProfileId = null, signerName, signaturePng, actorUserId = null }) {
+    const png = Buffer.from(signaturePng);
+    return this.tx(() => {
+      const { changes } = this.db
+        .prepare(
+          `UPDATE batches SET signer_profile_id = ?, signer_name = ?, signature_png = ?, signature_sha256 = ?, updated_at = ${NOW}
+           WHERE id = ?`,
+        )
+        .run(signerProfileId, String(signerName).trim(), png, sha256(png), id);
+      if (!changes) throw notFound('Batch', id);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.signature',
+        entityType: 'batch',
+        entityId: id,
+        details: { signerProfileId, signatureSha256: sha256(png) },
+      });
+      return this.batchIn(id);
+    });
+  }
+
+  async setBatchPlacement(id, placement, { actorUserId = null } = {}) {
+    return this.tx(() => {
+      const { changes } = this.db.prepare(`UPDATE batches SET placement = ?, updated_at = ${NOW} WHERE id = ?`).run(JSON.stringify(placement), id);
+      if (!changes) throw notFound('Batch', id);
+      this.insertAudit({ actorUserId, action: 'batch.placement', entityType: 'batch', entityId: id, details: { placement } });
+      return this.batchIn(id);
+    });
+  }
+
+  // Batch signing: documents
+
+  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null }) {
+    const bytes = Buffer.from(pdf);
+    return this.tx(() => {
+      if (!this.get('SELECT id FROM batches WHERE id = ?', batchId)) throw notFound('Batch', batchId);
+      const agg = this.get(
+        `SELECT count(*) AS n, coalesce(sum(original_size), 0) AS bytes, coalesce(max(position), 0) AS last
+         FROM batch_documents WHERE batch_id = ?`,
+        batchId,
+      );
+      checkBatchLimits(Number(agg.n), Number(agg.bytes), bytes.length, { maxDocuments, maxTotalBytes });
+      const position = Number(agg.last) + 1;
+      const { id } = this.get(
+        `INSERT INTO batch_documents (batch_id, position, filename, original_sha256, original_size, original_pdf, page_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        batchId,
+        position,
+        filename,
+        hash,
+        bytes.length,
+        bytes,
+        pageCount,
+      );
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.upload',
+        entityType: 'batch_document',
+        entityId: id,
+        details: { batchId, position, sha256: hash, size: bytes.length, pageCount },
+      });
+      return this.docIn(id);
+    });
+  }
+
+  async listBatchDocuments(batchId) {
+    return this.all(`${DOC_SELECT} WHERE d.batch_id = ? ORDER BY d.position`, batchId).map(mapBatchDocument);
+  }
+
+  async getBatchDocument(id) {
+    return mapBatchDocument(this.get(`${DOC_SELECT} WHERE d.id = ?`, id)) || null;
+  }
+
+  async getBatchDocumentPdf(id, kind = 'original') {
+    const column = kind === 'signed' ? 'signed_pdf' : 'original_pdf';
+    return toBuffer(this.get(`SELECT ${column} AS pdf FROM batch_documents WHERE id = ?`, id)?.pdf);
+  }
+
+  async setDocumentPlacement(id, placement, { actorUserId = null } = {}) {
+    return this.tx(() => {
+      const { changes } = this.db
+        .prepare(`UPDATE batch_documents SET placement = ?, updated_at = ${NOW} WHERE id = ? AND status IN ('pending', 'skipped')`)
+        .run(placement == null ? null : JSON.stringify(placement), id);
+      if (!changes) throw this.unchangeable(id);
+      this.insertAudit({ actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement } });
+      return this.docIn(id);
+    });
+  }
+
+  async skipBatchDocument(id, { actorUserId = null } = {}) {
+    return this.tx(() => {
+      const { changes } = this.db.prepare(`UPDATE batch_documents SET status = 'skipped', updated_at = ${NOW} WHERE id = ? AND status = 'pending'`).run(id);
+      if (!changes) {
+        const doc = this.docIn(id);
+        if (doc.status === 'skipped') return doc;
+        throw this.unchangeable(id);
+      }
+      this.insertAudit({ actorUserId, action: 'batch.document.skip', entityType: 'batch_document', entityId: id, details: {} });
+      return this.docIn(id);
+    });
+  }
+
+  async claimDocumentSerial({ documentId, scope, prefix = '', padding = 5, startNumber = 1, claimedAt, staleBefore, issuedBy = null }) {
+    const s = normalizeScope(scope);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    return this.tx(() => {
+      const row = this.get('SELECT status, claimed_at FROM batch_documents WHERE id = ?', documentId);
+      if (!row) throw notFound('Batch document', documentId);
+      if (row.status === 'signed') return { state: 'signed', document: this.docIn(documentId) };
+      if (row.status === 'signing') {
+        if (new Date(row.claimed_at) > new Date(staleBefore)) return { state: 'busy', document: this.docIn(documentId) };
+        this.voidDocumentSerialsIn(documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
+      }
+      this.ensureScopeIn(s, settings, issuedBy);
+      const serial = this.allocateIn({ scope: s, issuedBy, batchDocumentId: documentId });
+      this.db
+        .prepare(`UPDATE batch_documents SET status = 'signing', claimed_at = ?, last_error = NULL, updated_at = ${NOW} WHERE id = ?`)
+        .run(claimedAt, documentId);
+      return { state: 'claimed', serial, document: this.docIn(documentId) };
+    });
+  }
+
+  async completeDocumentSigning({ documentId, serialId, signedPdf, signedSha256, signedAt, signerName, signatureSha256, placement, actorUserId = null }) {
+    return this.tx(() => {
+      const { changes } = this.db
+        .prepare(
+          `UPDATE batch_documents SET status = 'signed', signed_pdf = ?3, signed_sha256 = ?4, signed_at = ?5, signer_name = ?6,
+             signature_sha256 = ?7, placement = ?8, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
+           WHERE id = ?1 AND status = 'signing'
+             AND EXISTS (SELECT 1 FROM serials WHERE id = ?2 AND batch_document_id = ?1 AND status = 'issued')`,
+        )
+        .run(documentId, serialId, Buffer.from(signedPdf), signedSha256, signedAt, signerName, signatureSha256, JSON.stringify(placement));
+      if (!changes) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
+      const doc = this.docIn(documentId);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.sign',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: { batchId: doc.batchId, serial: doc.serial, originalSha256: doc.originalSha256, signedSha256, signatureSha256, placement },
+      });
+      return doc;
+    });
+  }
+
+  async abandonDocumentSigning({ documentId, serialId, reason, actorUserId = null }) {
+    return this.tx(() => {
+      const voided = this.voidDocumentSerialsIn(documentId, reason, actorUserId, serialId);
+      this.db
+        .prepare(`UPDATE batch_documents SET status = 'pending', claimed_at = NULL, last_error = ?, updated_at = ${NOW} WHERE id = ? AND status = 'signing'`)
+        .run(reason, documentId);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.sign_failed',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: { reason, voided: voided.map((s) => s.formatted) },
+      });
+      return this.docIn(documentId);
+    });
+  }
+
+  voidDocumentSerialsIn(documentId, reason, voidedBy, serialId = null) {
+    const voided = this.all(
+      `UPDATE serials SET status = 'void', voided_at = ${NOW}, voided_by = ?1, void_reason = ?2
+       WHERE batch_document_id = ?3 AND status = 'issued' AND (?4 IS NULL OR id = ?4) RETURNING *`,
+      voidedBy,
+      reason,
+      documentId,
+      serialId,
+    ).map(mapSerial);
+    for (const serial of voided) {
+      this.insertAudit({
+        actorUserId: voidedBy,
+        action: 'serial.void',
+        entityType: 'serial',
+        entityId: `${serial.scope}:${serial.number}`,
+        details: { formatted: serial.formatted, reason, batchDocumentId: documentId },
+      });
+    }
+    return voided;
+  }
+
+  batchIn(id) {
+    const row = this.get(`${BATCH_SELECT} WHERE b.id = ?`, id);
+    if (!row) throw notFound('Batch', id);
+    return mapBatch(row);
+  }
+
+  docIn(id) {
+    const row = this.get(`${DOC_SELECT} WHERE d.id = ?`, id);
+    if (!row) throw notFound('Batch document', id);
+    return mapBatchDocument(row);
+  }
+
+  unchangeable(id) {
+    return this.docIn(id).status === 'signed'
+      ? new StorageError(`Document ${id} is already signed`, { code: 'already_signed', status: 409 })
+      : new StorageError(`Document ${id} is being signed`, { code: 'busy', status: 409 });
   }
 
   // Audit

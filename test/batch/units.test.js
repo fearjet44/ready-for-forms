@@ -1,0 +1,131 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { csvCell, manifestCsv } from '../../src/batch/manifest.js';
+import { cleanFilename, dateTextPosition, serialStampRect, signedDate, signedFilename, validTimeZone } from '../../src/batch/pdf.js';
+import { anchorFor, normalizePlacement, placementBox, resolvePageIndex, toUserSpace, visualFrame } from '../../src/batch/placement.js';
+import { batchSessionToken, validBatchSession } from '../../src/batch/routes.js';
+import { appIconPng } from '../../src/icon.js';
+import { createZipWriter } from '../../src/zip.js';
+import { parseCsv, readZip } from './fixtures.js';
+
+describe('placement', () => {
+  it('validates, rounds and clamps a placement', () => {
+    assert.deepEqual(normalizePlacement({ page: 0, anchor: 'end', x: 0.123456, y: 0.7, w: 0.3, h: 0.0712345 }), { page: 0, anchor: 'end', x: 0.1235, y: 0.7, w: 0.3, h: 0.0712 });
+    assert.deepEqual(normalizePlacement({ page: 1, anchor: 'start', x: 0.7005, y: -0.0005, w: 0.3, h: 0.1 }), { page: 1, anchor: 'start', x: 0.7, y: 0, w: 0.3, h: 0.1 });
+    for (const bad of [null, [], { page: 0, anchor: 'middle', x: 0, y: 0, w: 0.1, h: 0.1 }, { page: -1, anchor: 'end', x: 0, y: 0, w: 0.1, h: 0.1 }, { page: 0, anchor: 'end', x: '0', y: 0, w: 0.1, h: 0.1 }, { page: 0, anchor: 'end', x: 0, y: 0, w: 0.001, h: 0.1 }, { page: 0, anchor: 'end', x: 0.95, y: 0, w: 0.1, h: 0.1 }]) {
+      assert.throws(() => normalizePlacement(bad), (e) => e.status === 400);
+    }
+  });
+
+  it('anchors the last page from the end, other pages from the start', () => {
+    assert.deepEqual(anchorFor(0, 1), { page: 0, anchor: 'end' });
+    assert.deepEqual(anchorFor(1, 2), { page: 0, anchor: 'end' });
+    assert.deepEqual(anchorFor(0, 2), { page: 0, anchor: 'start' });
+    assert.equal(resolvePageIndex({ page: 0, anchor: 'end' }, 3), 2);
+    assert.equal(resolvePageIndex({ page: 1, anchor: 'end' }, 3), 1);
+    assert.equal(resolvePageIndex({ page: 5, anchor: 'end' }, 3), 0);
+    assert.equal(resolvePageIndex({ page: 1, anchor: 'start' }, 3), 1);
+    assert.equal(resolvePageIndex({ page: 4, anchor: 'start' }, 2), 1);
+  });
+
+  it('maps the visual page to user space for every /Rotate', () => {
+    const cropBox = { x: 10, y: 20, width: 600, height: 800 };
+    const corners = (rotation) => {
+      const f = visualFrame({ cropBox, rotation });
+      return { size: [f.width, f.height], topRight: toUserSpace(f.matrix, [f.width, f.height]), origin: toUserSpace(f.matrix, [0, 0]) };
+    };
+    // Visual bottom-left / top-right corners land on the user-space corners a viewer would show there.
+    assert.deepEqual(corners(0), { size: [600, 800], origin: [10, 20], topRight: [610, 820] });
+    assert.deepEqual(corners(90), { size: [800, 600], origin: [610, 20], topRight: [10, 820] });
+    assert.deepEqual(corners(180), { size: [600, 800], origin: [610, 820], topRight: [10, 20] });
+    assert.deepEqual(corners(270), { size: [800, 600], origin: [10, 820], topRight: [610, 20] });
+    assert.deepEqual(corners(-90), corners(270));
+  });
+
+  it('converts fractions (top-left origin) to a visual box and keeps the serial stamp top right', () => {
+    const frame = { width: 612, height: 792 };
+    assert.deepEqual(placementBox(frame, { x: 0.5, y: 0.25, w: 0.25, h: 0.125 }).map((n) => Math.round(n * 100) / 100), [306, 495, 153, 99]);
+    assert.deepEqual(serialStampRect(frame), [470, 758, 124, 22]);
+  });
+
+  it('puts the date right of the box, or below it when there is no room', () => {
+    const frame = { width: 612, height: 792 };
+    assert.deepEqual(dateTextPosition(frame, [72, 150, 180, 50], 60, 10), { x: 258, y: 171.4 });
+    assert.deepEqual(dateTextPosition(frame, [400, 150, 180, 50], 60, 10), { x: 400, y: 138 });
+    assert.deepEqual(dateTextPosition(frame, [400, 2, 180, 50], 60, 10), { x: 400, y: 55 });
+  });
+});
+
+describe('names, dates and the manifest', () => {
+  it('keeps the original name and builds DA-0001_<name>.pdf', () => {
+    assert.equal(cleanFilename('C:\\Users\\x\\Duty Assignment – A. Testpilot.pdf'), 'Duty Assignment – A. Testpilot.pdf');
+    assert.equal(cleanFilename('a\u0000b.pdf'), 'ab.pdf');
+    assert.equal(cleanFilename(''), 'document.pdf');
+    assert.equal(signedFilename('DA-0001', 'Duty Assignment – A. Testpilot.PDF'), 'DA-0001_Duty Assignment – A. Testpilot.pdf');
+    assert.equal(signedFilename('DA-0002', 'what: "is" <this>?.pdf'), 'DA-0002_what_ _is_ _this_.pdf');
+    assert.equal(signedFilename('DA-0003', 'no extension'), 'DA-0003_no extension.pdf');
+  });
+
+  it('dates the signature in the signer time zone', () => {
+    const t = new Date('2026-11-27T03:30:00Z');
+    assert.equal(signedDate(t, 'UTC'), '2026-11-27');
+    assert.equal(signedDate(t, 'America/Los_Angeles'), '2026-11-26');
+    assert.equal(validTimeZone('America/New_York'), true);
+    assert.equal(validTimeZone('Mars/Olympus'), false);
+    assert.equal(validTimeZone(''), false);
+  });
+
+  it('quotes CSV and defuses spreadsheet formulas in names', () => {
+    assert.equal(csvCell('plain'), 'plain');
+    assert.equal(csvCell('a,b "c"'), '"a,b ""c"""');
+    assert.equal(csvCell('=HYPERLINK("x")', { text: true }), `"'=HYPERLINK(""x"")"`);
+    assert.equal(csvCell('-5', { text: false }), '-5');
+    const csv = manifestCsv(
+      [
+        { id: 1, position: 1, status: 'signed', serial: 'DA-0001', filename: 'A.pdf', originalSha256: 'a', signedSha256: 'b', signerName: 'A. Testpilot', signedAt: '2026-11-26T15:20:31.456Z' },
+        { id: 2, position: 2, status: 'pending', serial: null, filename: '+B.pdf', originalSha256: 'c' },
+      ],
+      new Map([[2, ['DA-0002']]]),
+    );
+    assert.ok(csv.startsWith('\uFEFFposition,serial,status,note,original_filename,original_sha256,signed_filename,signed_sha256,signer,signed_at_utc,voided_serials\r\n'));
+    assert.deepEqual(parseCsv(csv), [
+      { position: '1', serial: 'DA-0001', status: 'signed', note: '', original_filename: 'A.pdf', original_sha256: 'a', signed_filename: 'DA-0001_A.pdf', signed_sha256: 'b', signer: 'A. Testpilot', signed_at_utc: '2026-11-26T15:20:31Z', voided_serials: '' },
+      { position: '2', serial: '', status: 'unsigned', note: 'not signed', original_filename: "'+B.pdf", original_sha256: 'c', signed_filename: '', signed_sha256: '', signer: '', signed_at_utc: '', voided_serials: 'DA-0002' },
+    ]);
+  });
+});
+
+describe('zip writer', () => {
+  it('round-trips deflated and stored entries with UTF-8 names', () => {
+    const zip = createZipWriter();
+    const text = Buffer.from('hello '.repeat(500));
+    const random = Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 7919) % 251));
+    const bytes = Buffer.concat([zip.file('DA-0001_Ünïcode – letter.pdf', text), zip.file('manifest.csv', random), zip.end()]);
+    const entries = readZip(bytes);
+    assert.deepEqual(entries.map((e) => e.name), ['DA-0001_Ünïcode – letter.pdf', 'manifest.csv']);
+    assert.deepEqual(entries[0].data, text);
+    assert.deepEqual(entries[1].data, random);
+    assert.ok(bytes.length < text.length, 'text is deflated');
+  });
+});
+
+describe('batch session token', () => {
+  it('expires, and changes when the passcode changes', () => {
+    const exp = Date.now() + 60_000;
+    const token = batchSessionToken('passcode-one', exp);
+    assert.equal(validBatchSession('passcode-one', token), true);
+    assert.equal(validBatchSession('passcode-two', token), false);
+    assert.equal(validBatchSession('passcode-one', token, exp + 1), false);
+    assert.equal(validBatchSession('passcode-one', `${exp + 999999}.${token.split('.')[1]}`), false);
+    assert.equal(validBatchSession('', token), false);
+    assert.equal(validBatchSession('passcode-one', 'garbage'), false);
+  });
+});
+
+describe('home-screen icon', () => {
+  it('is a 180x180 PNG generated in code', () => {
+    const png = appIconPng();
+    assert.equal(png.subarray(1, 4).toString(), 'PNG');
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [180, 180]);
+  });
+});
