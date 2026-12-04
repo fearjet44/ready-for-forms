@@ -9,8 +9,8 @@ public MODC App Store first.
 This repository is itself a valid MODC app store:
 
 - `omarchy-app-store.yml` — store metadata at the repo root.
-- `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, generated password enabled).
-- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.0`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
+- `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, generated password enabled, extra open port `3412` for the read-only bot API).
+- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.1`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
 - `ready-for-forms/icon.svg` — plain-text SVG app icon matching the iPad tile.
 - `Dockerfile` and `.github/workflows/container.yml` — builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io`).
 
@@ -28,7 +28,7 @@ Key MODC details:
 MODC's **Add by link** clones a public HTTPS Git repository and pulls the container image from GHCR.
 
 1. Make sure this GitHub repository is **public**.
-2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.0`.
+2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.1`.
 3. After the first build, make the GHCR package public if GitHub created it as private:
    **GitHub → Packages → `ready-for-forms` → Package settings → Change visibility → Public**.
 
@@ -136,6 +136,64 @@ To view or configure per-tail serial settings (such as a starting number before 
 ```bash
 npm run serial-scope -- N602AB --start 123
 ```
+
+---
+
+## 5b. Bot read access (read-only API on port 3412)
+
+MODC's sign-in gateway on `3410` only admits signed-in browsers, so bots can't use it. For them the app has a
+second, separate listener: a **read-only, token-authenticated** API on port `3412` (container port `3001`). It is
+the same pattern bot-relay-mcp uses for its direct port.
+
+- **Off by default.** It does not even listen until `BOT_READ_TOKEN_SHA256` is set to a valid SHA-256 hex digest.
+- **GET and HEAD only.** Any other method gets `405`. There is no signing, upload, skip, void or delete route.
+- **Metadata only.** No PDFs (original, preview, signed or ZIP), no signature images or hashes, no placement
+  data, no error text, no form submissions. `filename` is always included so a queue entry can be matched to a
+  letter; duty-assignment filenames can contain pilot names, so treat the token like a records credential.
+- **Token auth.** `Authorization: Bearer <token>`. The server holds only the SHA-256 of the token and compares
+  digests with `crypto.timingSafeEqual`. After 5 bad tokens from one address in 10 minutes it answers `429` for the
+  rest of the window. The address is the TCP peer address; `X-Forwarded-For` is never trusted.
+- **Check order.** Method (`405`), then token (`401`/`429`), then path (`404`), so an unauthenticated caller can't
+  learn which paths exist.
+- **Network.** MODC opens `3412/tcp` in the firewall for all interfaces, and the API is plain HTTP. On a tailnet the
+  WireGuard link encrypts it. If the server is also on a LAN you don't trust, restrict `3412` to the `tailscale0`
+  interface in the firewall. The token is the only credential.
+
+### Endpoints
+
+| Route | Returns |
+| --- | --- |
+| `GET /api/bot/status` | `{ ok, version, dryRun, db, batchEnabled, queue: { pendingDocuments, signingDocuments, skippedDocuments, openBatches }, lastSignedAt }` |
+| `GET /api/bot/queue` | `{ totals: { pending, signing, skipped }, batches: [{ batchId, createdAt, signerName, documents: [{ documentId, position, filename, pageCount, status, originalSha256, claimedAt, hasError }] }] }`, covering documents still unsigned in the latest 50 batches |
+| `GET /api/bot/batches` | `{ batches: [{ batchId, kind, serialScope, createdAt, updatedAt, signerName, counts }] }` for the latest 50 batches |
+| `GET /api/bot/batches/:id` | `{ batch, documents }`; each document has the queue fields plus `signedAt`, `serial` and `signedSha256` |
+
+### Setting it up
+
+1. Generate a token on the machine that will use it and keep it in a `0600` file. Never paste it into a chat,
+   issue, PR or log:
+
+   ```bash
+   umask 077
+   openssl rand -hex 32 > ~/bot-relay-secrets/ready-for-forms-bot-read.token
+   # the digest for .env: hash the token without its trailing newline
+   tr -d '\n' < ~/bot-relay-secrets/ready-for-forms-bot-read.token | sha256sum | cut -d' ' -f1
+   ```
+
+   Bots send the token itself as the Bearer value (`$(cat <file>)` drops the newline).
+2. Put only the digest in the app's `.env` on the MODC server (`BOT_READ_TOKEN_SHA256=<64 hex characters>`) and
+   restart **Ready 4 Forms** in MODC. Updating to this version may ask you to approve the extra open
+   port.
+3. From a tailnet machine:
+
+   ```bash
+   curl -H "Authorization: Bearer $(cat ~/bot-relay-secrets/ready-for-forms-bot-read.token)" \
+     http://<server-tailscale-name>:3412/api/bot/status
+   ```
+
+   (On the shared box, use `ts-curl` instead of `curl`.)
+
+To rotate, generate a new token, replace the digest in `.env` and restart. Removing the variable turns the API off.
 
 ---
 
