@@ -14,6 +14,7 @@ if (currentUser) {
     setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
   } else {
     await refreshAll();
+    await verifyAuditChain();
   }
 }
 
@@ -267,6 +268,58 @@ $('createTokenForm').addEventListener('submit', async (e) => {
 $('copyTokenBtn').addEventListener('click', () => {
   navigator.clipboard?.writeText($('tokenPlaintext').textContent || '').catch(() => {});
 });
+
+async function verifyAuditChain() {
+  const btn = $('verifyAuditBtn');
+  const msg = $('auditVerifyMsg');
+  const summary = $('auditVerifySummary');
+  btn.disabled = true;
+  setMsg(msg, '', '');
+  summary.hidden = true;
+  summary.textContent = '';
+  try {
+    const res = await authFetch('/api/audit/verify');
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setMsg(msg, 'err', body.error || 'Audit verification failed');
+      return;
+    }
+    if (body.ok) {
+      const legacyPart = body.legacy ? `, ${body.legacy} legacy pre-chain` : '';
+      setMsg(
+        msg,
+        'ok',
+        body.total === 0
+          ? 'Audit chain verified — 0 entries.'
+          : `Audit chain verified — ${body.chained} chained${legacyPart} (${body.total} total).`,
+      );
+      if (body.headHash) {
+        summary.textContent = `Head #${body.headId}: ${body.headHash}`;
+        summary.hidden = false;
+      }
+      return;
+    }
+    const b = body.brokenAt || {};
+    setMsg(
+      msg,
+      'err',
+      `Audit chain integrity failure at entry #${b.id} (${b.reason}) — ${body.chained} chained verified before failure (${body.total} total).`,
+    );
+    const parts = [];
+    if ('expectedPrevHash' in b) parts.push(`expected prevHash=${b.expectedPrevHash ?? 'null'}, actual=${b.actualPrevHash ?? 'null'}`);
+    if ('expectedEntryHash' in b) parts.push(`expected entryHash=${b.expectedEntryHash}, actual=${b.actualEntryHash ?? 'null'}`);
+    if (parts.length) {
+      summary.textContent = parts.join(' | ');
+      summary.hidden = false;
+    }
+  } catch (err) {
+    if (!err.authRequired) setMsg(msg, 'err', err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('verifyAuditBtn').addEventListener('click', () => verifyAuditChain());
 
 function cell(text) {
   const td = document.createElement('td');

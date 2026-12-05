@@ -51,6 +51,10 @@ if (!url) {
         const numbers = all.map((s) => s.number).sort((x, y) => x - y);
         assert.deepEqual(numbers, Array.from({ length: 40 }, (_, i) => i + 1));
         assert.equal((await a.getSerialScope('N123AB')).nextNumber, 41);
+        const report = await a.verifyAuditChain();
+        assert.equal(report.ok, true);
+        assert.equal(report.brokenAt, null);
+        assert.ok(report.chained >= 41);
       } finally {
         await b.close();
         await dropSchema(a);

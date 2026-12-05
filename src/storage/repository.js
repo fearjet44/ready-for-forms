@@ -13,7 +13,8 @@ import { StorageError } from './serials.js';
  * @typedef {{ id: number, formId: string, formVersion: number, templateSha256: string, userId: number|null, tail: string|null, status: string, data: object, pdfSha256: string|null, createdAt: string, updatedAt: string }} Submission
  * @typedef {{ scope: string, prefix: string, padding: number, startNumber: number, nextNumber: number }} SerialScope
  * @typedef {{ id: number, scope: string, number: number, formatted: string, status: 'issued'|'void', submissionId: number|null, issuedBy: number|null, issuedAt: string, voidedAt: string|null, voidedBy: number|null, voidReason: string|null }} Serial
- * @typedef {{ id: number, occurredAt: string, actorUserId: number|null, action: string, entityType: string, entityId: string|null, details: object }} AuditEntry
+ * @typedef {{ id: number, occurredAt: string, actorUserId: number|null, action: string, entityType: string, entityId: string|null, details: object, prevHash: string|null, entryHash: string|null }} AuditEntry
+ * @typedef {{ ok: boolean, total: number, checked: number, chained: number, legacy: number, headId: number|null, headHash: string|null, brokenAt: object|null }} AuditChainReport
  *
  * Methods:
  *   migrate(): Promise<string[]>                               applied migration versions
@@ -37,6 +38,7 @@ import { StorageError } from './serials.js';
  *   listSerials({ scope }): Promise<Serial[]>
  *   appendAudit({ actorUserId?, action, entityType, entityId?, details? }): Promise<AuditEntry>
  *   listAudit({ entityType?, entityId?, limit? }): Promise<AuditEntry[]>
+ *   verifyAuditChain(): Promise<AuditChainReport>
  *
  * Batch signing (PDFs are stored in the database, never on disk):
  *   createSignerProfile({ name, signaturePng?, userId? }) / getSignerProfile(id) / listSignerProfiles(): Promise<SignerProfile>
@@ -86,6 +88,7 @@ export const REPOSITORY_METHODS = [
   'listSerials',
   'appendAudit',
   'listAudit',
+  'verifyAuditChain',
   'createSignerProfile',
   'getSignerProfile',
   'listSignerProfiles',
@@ -372,4 +375,6 @@ export const mapAudit = (r) =>
     entityType: r.entity_type,
     entityId: r.entity_id ?? null,
     details: toJson(r.details),
+    prevHash: r.prev_hash ?? null,
+    entryHash: r.entry_hash ?? null,
   };
