@@ -1,23 +1,17 @@
-// Pure UI logic shared by the browser (app.js) and node tests. No DOM access here.
-export const UNLOCK_KEY = 'cdc-att-unlocked';
+// Pure UI logic shared by the browser modules and node tests. No DOM access here.
 // Flight-level fields: kept by "Next person", cleared only by the flight-section "Clear".
 export const FLIGHT_FIELDS = ['tail', 'date', 'depAirport', 'arrAirport'];
 // Per-person fields: cleared by "Next person", never by flight "Clear".
 export const PERSON_TEXT_FIELDS = ['printedName', 'behalfOf', 'role'];
 export const PERSON_OTHER = ['option (Traveler / On behalf of)', 'affirm (truthfulness)', 'signature canvas', 'signDate → today', 'to → DEFAULT_TO_EMAIL', 'messages + Download PDF link'];
-// Decide whether the form may be shown. Fail closed: any error or unknown config keeps the overlay up.
-export function gateDecision({ config, error, stored }) {
-  if (error || !config || typeof config.accessCodeRequired !== 'boolean') return 'overlay';
-  if (!config.accessCodeRequired) return 'open';
-  return stored ? 'open' : 'overlay';
+
+// Only allow same-origin relative paths for post-login redirects.
+export function safeNextUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s.startsWith('/') || s.startsWith('//') || /[\\\x00-\x1f\x7f]/.test(s)) return '/';
+  return s;
 }
-// Map an /api/unlock response to UI outcome.
-export function unlockOutcome(status, body) {
-  if (status === 200 && body && body.ok) return { ok: true, token: body.unlockToken || '' };
-  if (status === 429) return { ok: false, msg: 'Too many attempts – try again later.' };
-  if (status === 401) return { ok: false, msg: 'Incorrect access code' };
-  return { ok: false, msg: 'Could not check the code – try again.' };
-}
+
 export const needsNextConfirm = ({ inked, submitted }) => Boolean(inked && !submitted);
 export const flightHasContent = (values) => FLIGHT_FIELDS.some((k) => String(values[k] || '').trim() !== '');
 // Submit button label from the server's runtime /api/config. Unknown/missing config => dry-run label (fail safe).

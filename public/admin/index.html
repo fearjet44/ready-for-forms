@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Admin - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <h1>Administration</h1>
+      <div id="adminErr" class="status err" role="alert"></div>
+
+      <section class="card">
+        <h2>Users</h2>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Last sign-in</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="usersBody"></tbody>
+          </table>
+        </div>
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Create user</h3>
+        <form id="createUserForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="uEmail">Email</label>
+              <input id="uEmail" type="email" required />
+            </div>
+            <div class="field">
+              <label for="uName">Display name</label>
+              <input id="uName" type="text" required />
+            </div>
+            <div class="field">
+              <label for="uRole">Role</label>
+              <select id="uRole">
+                <option value="pilot">pilot</option>
+                <option value="mechanic">mechanic</option>
+                <option value="viewer">viewer</option>
+                <option value="admin">admin</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="uPassword">Password (10+ characters)</label>
+              <input id="uPassword" type="password" required />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="createUserBtn">Create user</button>
+          </div>
+          <div id="userMsg" class="status" role="status"></div>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>API Tokens (Agents &amp; Integrations)</h2>
+        <p class="hint">Scoped Bearer tokens let automated tools read status or stage unsigned batches without bypassing human signing or PIN controls.</p>
+        <div id="tokenReveal" class="token-reveal" hidden>
+          <strong>Copy this token now — it will not be shown again:</strong>
+          <div class="token-row">
+            <code id="tokenPlaintext"></code>
+            <button type="button" class="secondary small" id="copyTokenBtn">Copy</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Prefix</th>
+                <th>User</th>
+                <th>Scopes</th>
+                <th>Last used</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="tokensBody"></tbody>
+          </table>
+        </div>
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Create API token</h3>
+        <form id="createTokenForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="tName">Token name</label>
+              <input id="tName" type="text" placeholder="Pilot Records bot" required />
+            </div>
+            <div class="field">
+              <label for="tUser">Act as user</label>
+              <select id="tUser"></select>
+            </div>
+            <div class="field">
+              <label for="tExpires">Expires in days (optional)</label>
+              <input id="tExpires" type="text" inputmode="numeric" placeholder="Never" />
+            </div>
+            <div class="field full">
+              <label>Scopes</label>
+              <div id="tScopes" class="scope-list"></div>
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="createTokenBtn">Create token</button>
+          </div>
+          <div id="tokenMsg" class="status" role="status"></div>
+        </form>
+      </section>
+    </main>
+    <script type="module" src="/admin/admin.js"></script>
+  </body>
+</html>

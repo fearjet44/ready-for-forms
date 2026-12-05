@@ -1,20 +1,20 @@
 import http from 'node:http';
-import crypto from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { authRoutes, hasCsrfHeader } from './auth/routes.js';
+import { createAuthService } from './auth/service.js';
 import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
-import { eq, json, pdf } from './http.js';
+import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
 import { renderForm, submitForm } from './submit.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const WINDOW_MS = 600_000;
 const MAX_SUBMITS = 10; // per IP per window
-const MAX_BAD_CODES = 5; // per IP per window
 const PUBLIC_DIR = path.resolve(new URL('../public/', import.meta.url).pathname);
 // pdf.js renders batch previews in the browser; its files are served from node_modules, not committed.
 const PDFJS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist'))), '..');
@@ -34,15 +34,11 @@ const STATIC_TYPES = {
   '.wasm': 'application/wasm',
 };
 
-// Unlock token: HMAC of a fixed label keyed by ACCESS_CODE. Lets the browser keep the unlock in sessionStorage
-// without ever holding or seeing the code itself; rotating ACCESS_CODE invalidates all tokens.
-export const unlockToken = (code) => crypto.createHmac('sha256', String(code)).update('cdc-att-unlock-v1').digest('base64url');
-
 /**
  * Build the request handler. Dependencies are injected so tests can run the whole HTTP
  * surface with an in-memory repository; `send` overrides the mail transport.
  */
-export function createApp({ config, registry, repo = null, send, logger = console, batchService }) {
+export function createApp({ config, registry, repo = null, send, logger = console, batchService, authService }) {
   const hits = new Map(); // key -> [timestamps]
   const limited = (key, max) => {
     const now = Date.now();
@@ -52,18 +48,37 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     return a.length > max;
   };
   const recentCount = (key) => (hits.get(key) || []).filter((t) => Date.now() - t < WINDOW_MS).length;
-  const recentBad = (ip) => recentCount('bad:' + ip);
+  const auth = authService || (repo ? createAuthService({ repo, config }) : null);
   const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch }) : null);
-  const throttled = () => [429, { error: 'Too many attempts – try again in 10 minutes', throttled: true }];
 
-  // Shared gate for unlock, render and submit. Returns null when allowed, else [status, body].
-  const gate = (ip, b) => {
-    if (!config.accessCode) return null;
-    if (recentBad(ip) >= MAX_BAD_CODES) return throttled();
-    if (eq(b.unlockToken || '', unlockToken(config.accessCode)) || eq(b.accessCode || '', config.accessCode)) return null;
-    limited('bad:' + ip, MAX_BAD_CODES);
-    return recentBad(ip) >= MAX_BAD_CODES ? throttled() : [401, { error: 'Incorrect access code' }];
-  };
+  const requireAuth =
+    ({ roles = null, tokenScopes = null, allowToken = false, allowLegacyBatch = false } = {}) =>
+    (fn) =>
+    async (ctx, params) => {
+      if (!auth) return json(503, { error: 'Authentication requires a database' });
+      const sessionAuth = await auth.authenticateRequest(ctx.req);
+      if (!sessionAuth) return json(401, { error: 'Sign in required', locked: true });
+      if (
+        sessionAuth.type === 'session' &&
+        ctx.req.method !== 'GET' &&
+        ctx.req.method !== 'HEAD' &&
+        !hasCsrfHeader(ctx.req, { allowLegacyBatch })
+      ) {
+        return json(403, { error: 'Missing X-R4F-CSRF header' });
+      }
+      if (sessionAuth.type === 'token') {
+        if (!allowToken || !tokenScopes?.some((s) => sessionAuth.scopes.includes(s))) {
+          return json(403, { error: 'Insufficient token scope' });
+        }
+      }
+      if (roles && !roles.includes(sessionAuth.user.role)) {
+        return json(403, { error: 'Forbidden' });
+      }
+      return fn({ ...ctx, auth: sessionAuth }, params);
+    };
+
+  const formRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read'] })(fn);
+  const formEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
 
   const routes = [
     ['GET', /^\/healthz$/, async () => json(200, { ok: true, dryRun: config.dryRun, db: repo ? repo.dialect : 'none' })],
@@ -73,59 +88,48 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       async () =>
         json(200, {
           defaultTo: config.defaultTo,
-          accessCodeRequired: Boolean(config.accessCode),
           dryRun: config.dryRun,
           mailReady: config.dryRun || config.missing.length === 0,
+          authRequired: true,
+          setupRequired: auth ? await auth.setupRequired() : false,
         }),
     ],
-    ['GET', /^\/api\/forms$/, async () => json(200, { forms: registry.list() })],
+    ...authRoutes({ config, authService: auth, repo, limited, recentCount, requireAuth }),
+    ['GET', /^\/api\/forms$/, formRead(async () => json(200, { forms: registry.list() }))],
     [
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)$/,
-      async (_ctx, [id]) => {
+      formRead(async (_ctx, [id]) => {
         const { def, templateSha256 } = registry.get(id);
         return json(200, { ...def, templateSha256 });
-      },
+      }),
     ],
     [
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)\/template\.pdf$/,
-      async (_ctx, [id]) => pdf(registry.get(id).templateBytes, `${id}-blank.pdf`),
-    ],
-    [
-      'POST',
-      /^\/api\/unlock$/,
-      async ({ body, ip }) => {
-        const g = gate(ip, body);
-        if (g) return json(...g);
-        return json(200, { ok: true, unlockToken: config.accessCode ? unlockToken(config.accessCode) : '' });
-      },
+      formRead(async (_ctx, [id]) => pdf(registry.get(id).templateBytes, `${id}-blank.pdf`)),
     ],
     [
       'POST',
       /^\/api\/forms\/([a-z0-9-]+)\/render$/,
-      async ({ body, ip }, [id]) => {
-        const g = gate(ip, body);
-        if (g) return json(...g);
+      formEdit(async ({ body }, [id]) => {
         const out = await renderForm(registry.get(id), body);
         return pdf(out.pdf, out.filename);
-      },
+      }),
     ],
     [
       'POST',
       /^\/api\/forms\/([a-z0-9-]+)\/submit$/,
-      async ({ body, ip }, [id]) => {
-        const g = gate(ip, body);
-        if (g) return json(...g);
+      formEdit(async ({ body, ip, auth: sessionAuth }, [id]) => {
         const form = registry.get(id);
         if (limited('ok:' + ip, MAX_SUBMITS)) return json(429, { error: 'Too many submissions' });
-        const out = await submitForm({ form, body, config, repo, send });
+        const out = await submitForm({ form, body, config, repo, send, actorUserId: sessionAuth.user.id });
         return json(out.status, out.body);
-      },
+      }),
     ],
     ['GET', /^\/apple-touch-icon\.png$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, body: appIconPng() })],
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
-    ...(batch ? batchRoutes({ config, service: batch, limited, recentCount }) : []),
+    ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 
   return async function handler(req, res) {
@@ -135,7 +139,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       for (const [method, re, fn, opts = {}] of routes) {
         const m = re.exec(url.pathname);
         if (!m || req.method !== method) continue;
-        const body = (method === 'POST' || method === 'PUT') && !opts.raw ? await readJson(req) : null;
+        const body = (method === 'POST' || method === 'PUT' || method === 'PATCH') && !opts.raw ? await readJson(req) : null;
         const out = await fn({ body, ip, req, url }, m.slice(1));
         if (out) return await respond(res, out);
       }
@@ -159,8 +163,8 @@ export function createApp({ config, registry, repo = null, send, logger = consol
 }
 
 /** http.Server with config/registry defaults, for server.js and tests. */
-export function createServer({ config = loadConfig(), registry = loadRegistry(config.formsDir), repo = null, send, logger, batchService } = {}) {
-  return http.createServer(createApp({ config, registry, repo, send, logger, batchService }));
+export function createServer({ config = loadConfig(), registry = loadRegistry(config.formsDir), repo = null, send, logger, batchService, authService } = {}) {
+  return http.createServer(createApp({ config, registry, repo, send, logger, batchService, authService }));
 }
 
 async function serveStatic(pathname) {

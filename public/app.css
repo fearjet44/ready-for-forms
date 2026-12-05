@@ -71,7 +71,7 @@ h2 { font-size: 17px; margin: 0 0 12px; }
 .field .req { color: var(--err-ink); }
 .field.full { grid-column: 1 / -1; }
 
-input[type='text'], input[type='date'], input[type='email'], textarea {
+input[type='text'], input[type='date'], input[type='email'], input[type='password'], textarea {
   width: 100%;
   min-height: 44px;
   padding: 10px 12px;
@@ -154,3 +154,25 @@ select { width: 100%; min-height: 44px; padding: 10px 12px; font-size: 16px; bor
 .status.ok { background: var(--ok-bg); color: var(--ok-ink); }
 .status.err { background: var(--err-bg); color: var(--err-ink); }
 .hint { color: var(--muted); font-size: 13px; }
+
+.nav-group { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 14px; }
+.nav-link { opacity: 0.85; padding: 4px 2px; border-bottom: 2px solid transparent; }
+.nav-link.active, .nav-link:hover { opacity: 1; border-bottom-color: #fff; }
+.user-pill { padding: 3px 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); font-size: 12px; }
+button.link.light { color: #fff; font-size: 13px; }
+button.small { min-height: 34px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
+
+.auth-main { max-width: 480px; margin-top: 28px; }
+.fields.single-col { grid-template-columns: 1fr; }
+.readonly-val { min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; }
+
+.table-wrap { overflow-x: auto; }
+table.admin-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+table.admin-table th, table.admin-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+table.admin-table th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+table.admin-table select { min-height: 36px; padding: 4px 8px; font-size: 14px; }
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.scope-list { display: flex; flex-wrap: wrap; gap: 16px; }
+.token-reveal { padding: 14px; border-radius: 10px; background: var(--ok-bg); color: var(--ok-ink); margin-bottom: 16px; }
+.token-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
+.token-row code { padding: 6px 10px; background: #fff; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; word-break: break-all; }

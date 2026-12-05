@@ -1,5 +1,7 @@
 import { inflateSync } from 'node:zlib';
 import { PDFDocument, PDFName, PDFRawStream, PDFArray, PDFDict } from 'pdf-lib';
+import { createAuthService } from '../src/auth/service.js';
+import { loadConfig } from '../src/config.js';
 
 /** Decoded content-stream text of page `index` (all streams concatenated). */
 export async function pageContent(bytes, index = 0) {
@@ -42,3 +44,38 @@ export function ellipseCenters(content) {
 }
 
 export const silentLogger = { info() {}, warn() {}, error() {}, log() {} };
+
+export async function seedUser(repo, { email = 'pilot@example.com', displayName = 'Test Pilot', role = 'pilot', password = 'long-test-passphrase', pin } = {}) {
+  const authService = createAuthService({ repo, config: loadConfig({}) });
+  return authService.createUser({ email, displayName, role, password, pin });
+}
+
+export function createAuthClient(base) {
+  let cookie = '';
+  const req = async (method, p, { json, body, headers = {}, csrf = true, bearer = null } = {}) => {
+    const h = { ...headers };
+    if (method !== 'GET' && method !== 'HEAD' && csrf && !bearer) h['X-R4F-CSRF'] = '1';
+    if (bearer) h.Authorization = `Bearer ${bearer}`;
+    else if (cookie) h.Cookie = cookie;
+    if (json !== undefined) {
+      h['Content-Type'] = 'application/json';
+      body = JSON.stringify(json);
+    }
+    const res = await fetch(base + p, { method, headers: h, body });
+    const set = res.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
+    return res;
+  };
+  return {
+    req,
+    get: (p, opts) => req('GET', p, opts),
+    post: (p, json, opts) => req('POST', p, { json, ...opts }),
+    put: (p, json, opts) => req('PUT', p, { json, ...opts }),
+    patch: (p, json, opts) => req('PATCH', p, { json, ...opts }),
+    login: (email = 'pilot@example.com', password = 'long-test-passphrase', opts = {}) =>
+      req('POST', '/api/auth/login', { json: { email, password }, ...opts }),
+    logout: () => req('POST', '/api/auth/logout'),
+    clearCookie: () => { cookie = ''; },
+    getCookie: () => cookie,
+  };
+}

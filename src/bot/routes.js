@@ -40,7 +40,7 @@ const detailDocument = (d) => ({ ...queueDocument(d), signedAt: d.signedAt, seri
  * Order of checks: method (405), token (401/429), then route (404), so an unauthenticated caller
  * learns nothing about which paths exist.
  */
-export function createBotApp({ config, repo, version = 'unknown', logger = console }) {
+export function createBotApp({ config, repo, version = 'unknown', logger = console, verifyToken = null }) {
   const ro = readOnlyRepo(repo);
   const bad = new Map(); // ip -> failure timestamps
   const recentBad = (ip) => {
@@ -99,7 +99,9 @@ export function createBotApp({ config, repo, version = 'unknown', logger = conso
       }
       if (recentBad(ip) >= MAX_BAD_TOKENS) return respond(res, req, json(429, { error: 'Too many attempts – try again in 10 minutes', throttled: true }));
       const presented = BEARER.exec(String(req.headers.authorization || ''))?.[1];
-      if (!presented || !eq(tokenSha256(presented), config.bot.tokenSha256)) {
+      const staticOk = Boolean(presented && config.bot.tokenSha256 && eq(tokenSha256(presented), config.bot.tokenSha256));
+      const dynamicOk = Boolean(!staticOk && presented && verifyToken && (await verifyToken(presented)));
+      if (!staticOk && !dynamicOk) {
         fail(ip);
         return respond(res, req, json(401, { error: 'Bearer token required' }, { 'WWW-Authenticate': 'Bearer' }));
       }

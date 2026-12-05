@@ -1,4 +1,5 @@
 import * as pdfjs from '/vendor/pdfjs/legacy/build/pdf.min.mjs';
+import { CSRF_HEADERS, redirectToLogin, renderNav, requireAuth } from '/auth.js';
 import {
   DEFAULT_PLACEMENT,
   moveBox,
@@ -41,7 +42,7 @@ function msg(el, text, kind = 'err') {
 }
 
 async function api(method, path, { json, body, headers } = {}) {
-  const h = { ...(method === 'GET' ? {} : { 'X-R4F-Batch': '1' }), ...headers };
+  const h = { ...(method === 'GET' ? {} : CSRF_HEADERS), ...headers };
   let payload = body;
   if (json !== undefined) {
     h['Content-Type'] = 'application/json';
@@ -49,8 +50,8 @@ async function api(method, path, { json, body, headers } = {}) {
   }
   const res = await fetch(path, { method, headers: h, body: payload, cache: 'no-store' });
   if (res.status === 401) {
-    showGate('Enter the batch passcode.');
-    throw Object.assign(new Error('Locked'), { locked: true });
+    redirectToLogin();
+    throw Object.assign(new Error('Sign in required'), { locked: true });
   }
   return res;
 }
@@ -61,40 +62,6 @@ async function apiJson(method, path, options) {
   if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   return data;
 }
-
-function showGate(text = '') {
-  $('gate').hidden = false;
-  msg($('gateMsg'), text);
-  setTimeout(() => $('passcode').focus(), 0);
-}
-
-function boot() {
-  $('gate').hidden = true;
-  $('off').hidden = true;
-  route();
-}
-
-$('gateForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('unlock').disabled = true;
-  try {
-    const res = await api('POST', '/api/batch/unlock', { json: { passcode: $('passcode').value } });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return msg($('gateMsg'), data.error || 'Incorrect passcode');
-    $('passcode').value = '';
-    boot();
-  } catch (err) {
-    if (!err.locked) msg($('gateMsg'), 'Could not check the passcode – try again.');
-  } finally {
-    $('unlock').disabled = false;
-  }
-});
-
-$('lock').addEventListener('click', async () => {
-  await api('POST', '/api/batch/lock').catch(() => {});
-  location.hash = '#/';
-  showGate();
-});
 
 function route() {
   const m = /^#\/b\/(\d+)(?:\/q\/(\d+))?$/.exec(location.hash);
@@ -679,17 +646,14 @@ window.addEventListener('resize', () => {
 });
 
 (async () => {
-  let session;
+  const user = await requireAuth();
+  if (!user) return;
+  renderNav(user);
   try {
-    session = await fetch('/api/batch/session', { cache: 'no-store' }).then((r) => r.json());
-  } catch {
-    return msg($('gateMsg'), 'Cannot reach the server.'), showGate('Cannot reach the server – check the connection and try again.');
+    const session = await apiJson('GET', '/api/batch/session');
+    state.limits = session.limits;
+    route();
+  } catch (err) {
+    if (!err.locked) msg($('setupMsg'), 'Cannot reach the server – check the connection and try again.');
   }
-  state.limits = session.limits;
-  if (!session.enabled) {
-    $('off').hidden = false;
-    return;
-  }
-  if (session.unlocked) boot();
-  else showGate();
 })();

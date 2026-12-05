@@ -1,44 +1,21 @@
-import { UNLOCK_KEY, FLIGHT_FIELDS, PERSON_TEXT_FIELDS, gateDecision, unlockOutcome, needsNextConfirm, flightHasContent, submitLabel } from '/logic.js';
+import { authFetch, requireAuth } from '/auth.js';
+import { FLIGHT_FIELDS, PERSON_TEXT_FIELDS, needsNextConfirm, flightHasContent, submitLabel } from '/logic.js';
 const SUBMIT_URL = '/api/forms/cdc-attachment-a/submit';
 const $ = (id) => document.getElementById(id);
 const today = () => new Date().toLocaleDateString('en-CA');
-let cfg = { defaultTo: '' }, unlockToken = '', submitted = false;
-const store = { get: () => { try { return sessionStorage.getItem(UNLOCK_KEY); } catch { return null; } }, set: (v) => { try { sessionStorage.setItem(UNLOCK_KEY, v); } catch {} }, del: () => { try { sessionStorage.removeItem(UNLOCK_KEY); } catch {} } };
+let cfg = { defaultTo: '' }, submitted = false;
 
-// ---------- Access-code overlay (blocking modal, fail-closed) ----------
-let lastFocus = null;
-function showGate(msg = '') {
-  lastFocus = document.activeElement; $('app').inert = true; $('app').setAttribute('aria-hidden', 'true');
-  document.body.classList.add('locked'); $('gate').hidden = false; $('gateMsg').textContent = msg; $('accessCode').value = '';
-  setTimeout(() => $('accessCode').focus(), 0);
-}
-function openApp() {
-  $('gate').hidden = true; document.body.classList.remove('locked'); $('app').inert = false; $('app').removeAttribute('aria-hidden');
-  (lastFocus && lastFocus !== document.body && document.contains(lastFocus) ? lastFocus : $('printedName')).focus({ preventScroll: true });
-}
-$('gate').addEventListener('keydown', (e) => { // focus trap
-  if (e.key !== 'Tab') return; const f = [$('accessCode'), $('gateBtn')]; const i = f.indexOf(document.activeElement);
-  e.preventDefault(); f[(i + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
-});
-$('gate').addEventListener('touchmove', (e) => { if (!e.target.closest('.card')) e.preventDefault(); }, { passive: false });
-$('gateForm').onsubmit = async (e) => {
-  e.preventDefault(); const code = $('accessCode').value; if (!code) { $('gateMsg').textContent = 'Enter the access code.'; $('accessCode').focus(); return; }
-  $('gateBtn').disabled = true;
-  let out;
-  try { const r = await fetch('/api/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: code }) }); out = unlockOutcome(r.status, await r.json().catch(() => null)); }
-  catch { out = unlockOutcome(0); }
-  $('gateBtn').disabled = false;
-  if (out.ok) { unlockToken = out.token; store.set(out.token || '1'); openApp(); }
-  else { $('accessCode').value = ''; $('gateMsg').textContent = out.msg; $('accessCode').focus(); }
-};
 (async () => {
-  let config, error = false;
-  try { const r = await fetch('/api/config', { cache: 'no-store' }); if (!r.ok) throw new Error(); config = await r.json(); } catch { error = true; }
-  if (config) { cfg = config; if (config.defaultTo) $('to').value = config.defaultTo; }
-  $('submit').textContent = submitLabel(config);
-  const stored = store.get(); unlockToken = stored && stored !== '1' ? stored : '';
-  if (gateDecision({ config, error, stored }) === 'open') openApp();
-  else showGate(error ? 'Cannot reach the server – check the connection and try again.' : '');
+  const user = await requireAuth();
+  if (!user) return;
+  try {
+    const r = await fetch('/api/config', { cache: 'no-store' });
+    if (r.ok) {
+      cfg = await r.json();
+      if (cfg.defaultTo) $('to').value = cfg.defaultTo;
+    }
+  } catch {}
+  $('submit').textContent = submitLabel(cfg);
 })();
 // Safari restores pages from the back/forward cache and keeps old tabs alive; re-read the runtime DRY_RUN
 // so the label never shows a stale value after the server's DRY_RUN changes.
@@ -95,11 +72,11 @@ $('f').onsubmit = async (e) => {
   if (!inked) { m.textContent = 'Please sign.'; return; }
   const values = { option: opt(), affirm: $('affirm').checked, signature: c.toDataURL('image/png') };
   for (const k of [...FLIGHT_FIELDS, 'role', 'printedName', 'behalfOf', 'signDate']) values[k] = $(k).value;
-  const body = { unlockToken, to: $('to').value, values };
+  const body = { to: $('to').value, values };
   $('submit').disabled = true; m.className = ''; m.textContent = 'Working…';
   try {
-    const r = await fetch(SUBMIT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json();
-    if (r.status === 401 || (r.status === 429 && j.throttled)) { store.del(); m.textContent = ''; showGate(unlockOutcome(r.status).msg); return; }
+    const r = await authFetch(SUBMIT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json();
+    if (r.status === 429 && j.throttled) { m.className = 'err'; m.textContent = j.error || 'Too many attempts – try again later.'; return; }
     if (j.pdfBase64) {
       if (lastUrl) URL.revokeObjectURL(lastUrl);
       const bin = Uint8Array.from(atob(j.pdfBase64), (ch) => ch.charCodeAt(0));
@@ -112,5 +89,5 @@ $('f').onsubmit = async (e) => {
         : (j.emailed && j.emailed.length ? `Sent to ${j.emailed.join(', ')}\nSubject: ${j.subject}` : 'PDF ready – not emailed (no address). Download it below.');
       $('nextAfter').hidden = false; $('nextAfter').scrollIntoView({ block: 'center' });
     } else { m.className = 'err'; m.textContent = j.error || 'Error'; }
-  } catch { m.className = 'err'; m.textContent = 'Network error – try again.'; } finally { $('submit').disabled = false; }
+  } catch (err) { if (!err.authRequired) { m.className = 'err'; m.textContent = 'Network error – try again.'; } } finally { $('submit').disabled = false; }
 };

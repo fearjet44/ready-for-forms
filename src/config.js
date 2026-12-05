@@ -7,7 +7,6 @@ export const parseDryRun = (v) => !/^(0|false|no|off)$/i.test(String(v ?? '').tr
 
 export const MAIL_PROVIDERS = ['postmark', 'smtp'];
 
-export const BATCH_PASSCODE_MIN_LENGTH = 8;
 const positive = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fallback);
 const parseBool = (v, fallback) => {
   const s = String(v ?? '').trim();
@@ -17,18 +16,26 @@ const parseBool = (v, fallback) => {
   return fallback;
 };
 
+export function loadAuthConfig(env = process.env) {
+  const cookieSecure = String(env.COOKIE_SECURE ?? '').trim();
+  return {
+    sessionHours: positive(env.SESSION_HOURS || env.BATCH_SESSION_HOURS, 12),
+    cookieSecure: cookieSecure ? parseBool(cookieSecure, null) : null,
+    bootstrapAdmin: {
+      email: String(env.ADMIN_EMAIL || '').trim(),
+      password: String(env.ADMIN_PASSWORD || ''),
+      displayName: String(env.ADMIN_NAME || '').trim() || 'Admin',
+      pin: String(env.ADMIN_PIN || '').trim(),
+    },
+  };
+}
+
 /**
- * Batch signing settings. The pages and API are off (fail closed) unless BATCH_PASSCODE is set
- * and at least BATCH_PASSCODE_MIN_LENGTH characters long.
+ * Batch signing upload limits. Access requires a signed-in crew session (or scoped batch:prepare API token).
  */
 export function loadBatchConfig(env = process.env) {
-  const passcode = String(env.BATCH_PASSCODE || '');
-  const tooShort = passcode.length > 0 && passcode.length < BATCH_PASSCODE_MIN_LENGTH;
   return {
-    enabled: passcode.length >= BATCH_PASSCODE_MIN_LENGTH,
-    passcode: tooShort ? '' : passcode,
-    passcodeTooShort: tooShort,
-    sessionHours: positive(env.BATCH_SESSION_HOURS, 12),
+    enabled: true,
     maxFiles: Math.floor(positive(env.BATCH_MAX_FILES, 50)),
     maxFileBytes: Math.round(positive(env.BATCH_MAX_FILE_MB, 5) * 1_048_576),
     maxTotalBytes: Math.round(positive(env.BATCH_MAX_TOTAL_MB, 50) * 1_048_576),
@@ -36,24 +43,25 @@ export function loadBatchConfig(env = process.env) {
 }
 
 /**
- * Read-only bot listener (src/bot/). Off, and not even listening, unless BOT_READ_TOKEN_SHA256 holds the
- * SHA-256 hex digest of the bearer token. Only the hash is ever configured on the server.
+ * Read-only bot listener (src/bot/). Off unless BOT_READ_TOKEN_SHA256 holds a valid SHA-256 hex digest
+ * OR BOT_API_ENABLED=1 is set (to accept DB-backed bot:read/batch:read API tokens).
  */
 export function loadBotConfig(env = process.env) {
   const raw = String(env.BOT_READ_TOKEN_SHA256 || '').trim();
   const valid = /^[0-9a-f]{64}$/i.test(raw);
+  const explicitOn = parseBool(env.BOT_API_ENABLED, false);
   const port = Number(String(env.BOT_PORT || '').trim() || 3001);
   const portOk = Number.isInteger(port) && port >= 1 && port <= 65535 && port !== Number(env.PORT || 3000);
   return {
-    enabled: valid && portOk,
+    enabled: (valid || (raw === '' && explicitOn)) && portOk,
     tokenSha256: valid ? raw.toLowerCase() : '',
     port,
-    invalid: (raw !== '' && !valid) || (raw !== '' && !portOk),
+    invalid: (raw !== '' && !valid) || ((raw !== '' || explicitOn) && !portOk),
   };
 }
 
 /**
- * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ACCESS_CODE,
+ * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ADMIN_PASSWORD,
  * DATABASE_URL) are only ever read from the environment.
  */
 export function loadConfig(env = process.env) {
@@ -63,7 +71,6 @@ export function loadConfig(env = process.env) {
     port: Number(env.PORT || 3000),
     host: env.HOST || '0.0.0.0',
     dryRun,
-    accessCode: env.ACCESS_CODE || '', // optional: gate is enforced only when set
     defaultTo: (env.DEFAULT_TO_EMAIL || '').trim(), // pre-fills "Email to"; users can edit or clear it
     mailFrom: (env.MAIL_FROM || '').trim(),
     mailBcc: (env.MAIL_BCC || '').trim(),
@@ -84,6 +91,7 @@ export function loadConfig(env = process.env) {
       dbPath: env.DB_PATH || './data/dev.sqlite',
     },
     formsDir: env.FORMS_DIR || new URL('../forms/', import.meta.url).pathname,
+    auth: loadAuthConfig(env),
     batch: loadBatchConfig(env),
     bot: loadBotConfig(env),
   };

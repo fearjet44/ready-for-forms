@@ -55,8 +55,8 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
   return {
     limits,
 
-    async createBatch({ timezone } = {}) {
-      return repo.createBatch({ serialScope: BATCH_SCOPE, timezone: validTimeZone(timezone) ? timezone : 'UTC' });
+    async createBatch({ timezone, actorUserId = null } = {}) {
+      return repo.createBatch({ serialScope: BATCH_SCOPE, timezone: validTimeZone(timezone) ? timezone : 'UTC', createdBy: actorUserId });
     },
 
     listBatches: () => repo.listBatches({ limit: 50 }),
@@ -67,11 +67,12 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     },
 
     /** Validate and store one uploaded PDF. Rejections are audited (without the file name). */
-    async upload(batchId, { filename, bytes }) {
+    async upload(batchId, { filename, bytes, actorUserId = null }) {
       const batch = await batchOr404(batchId);
       const name = cleanFilename(filename);
       const reject = async (err) => {
         await repo.appendAudit({
+          actorUserId,
           action: 'batch.document.reject',
           entityType: 'batch',
           entityId: batch.id,
@@ -95,6 +96,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           pageCount,
           maxDocuments: limits.maxFiles,
           maxTotalBytes: limits.maxTotalBytes,
+          actorUserId,
         });
       } catch (err) {
         if (err.code === 'batch_full' || err.code === 'batch_too_large') return reject(err);
@@ -103,9 +105,9 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     },
 
     /** Audit an upload refused before its bytes were read (too large). */
-    async rejectOversize(batchId, size) {
+    async rejectOversize(batchId, size, { actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
-      await repo.appendAudit({ action: 'batch.document.reject', entityType: 'batch', entityId: batch.id, details: { code: 'too_large', size } });
+      await repo.appendAudit({ actorUserId, action: 'batch.document.reject', entityType: 'batch', entityId: batch.id, details: { code: 'too_large', size } });
     },
 
     listSigners: () => repo.listSignerProfiles(),
@@ -127,7 +129,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
      * Choose the batch's signer and signature: the profile's saved one (`useSaved`), or a newly
      * drawn one, optionally saved to the profile. A new name creates a profile.
      */
-    async setSignature(batchId, { signerProfileId, signerName, signature, useSaved = false, saveToProfile = false } = {}) {
+    async setSignature(batchId, { signerProfileId, signerName, signature, useSaved = false, saveToProfile = false, actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
       let profile = signerProfileId ? await repo.getSignerProfile(Number(signerProfileId)) : null;
       if (signerProfileId && !profile) throw httpError(404, 'Signer profile not found');
@@ -135,7 +137,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
         const name = String(signerName ?? '').trim();
         if (!name) throw httpError(400, 'Enter the signer name');
         if (name.length > 80) throw httpError(400, 'Signer name is too long');
-        profile = await repo.createSignerProfile({ name });
+        profile = await repo.createSignerProfile({ name, userId: actorUserId });
       }
       let png;
       if (useSaved) {
@@ -145,23 +147,23 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
         png = await validSignaturePng(signature);
         if (saveToProfile) profile = await repo.setSignerSignature(profile.id, png);
       }
-      return repo.setBatchSigner(batch.id, { signerProfileId: profile.id, signerName: profile.name, signaturePng: png });
+      return repo.setBatchSigner(batch.id, { signerProfileId: profile.id, signerName: profile.name, signaturePng: png, actorUserId });
     },
 
-    async setPlacement(batchId, placement) {
+    async setPlacement(batchId, placement, { actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
-      return repo.setBatchPlacement(batch.id, normalizePlacement(placement));
+      return repo.setBatchPlacement(batch.id, normalizePlacement(placement), { actorUserId });
     },
 
     /** Per-document adjustment; `null` goes back to the batch placement. */
-    async setDocumentPlacement(batchId, documentId, placement) {
+    async setDocumentPlacement(batchId, documentId, placement, { actorUserId = null } = {}) {
       const doc = await documentOr404(batchId, documentId);
-      return repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement));
+      return repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement), { actorUserId });
     },
 
-    async skip(batchId, documentId) {
+    async skip(batchId, documentId, { actorUserId = null } = {}) {
       const doc = await documentOr404(batchId, documentId);
-      return repo.skipBatchDocument(doc.id);
+      return repo.skipBatchDocument(doc.id, { actorUserId });
     },
 
     async original(batchId, documentId) {
@@ -170,11 +172,12 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     },
 
     /** Signed copy for download (audited). */
-    async signedCopy(batchId, documentId) {
+    async signedCopy(batchId, documentId, { actorUserId = null } = {}) {
       const doc = await documentOr404(batchId, documentId);
       if (doc.status !== 'signed') throw httpError(409, 'This document is not signed yet');
       const pdf = await repo.getBatchDocumentPdf(doc.id, 'signed');
       await repo.appendAudit({
+        actorUserId,
         action: 'batch.document.download',
         entityType: 'batch_document',
         entityId: doc.id,
@@ -202,7 +205,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
      * result back; a concurrent one waits for it. The serial is issued inside the claim
      * transaction, and voided with a reason if stamping or saving fails afterwards.
      */
-    async sign(batchId, documentId, { placement } = {}) {
+    async sign(batchId, documentId, { placement, actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
       let doc = await documentOr404(batchId, documentId);
       if (doc.status === 'signed') return { document: doc, alreadySigned: true };
@@ -212,7 +215,9 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
       if (placement) {
         const wanted = normalizePlacement(placement);
         if (!samePlacement(wanted, use) && (doc.status === 'pending' || doc.status === 'skipped')) {
-          doc = await repo.setDocumentPlacement(doc.id, wanted).catch((err) => (err.code === 'busy' || err.code === 'already_signed' ? doc : Promise.reject(err)));
+          doc = await repo
+            .setDocumentPlacement(doc.id, wanted, { actorUserId })
+            .catch((err) => (err.code === 'busy' || err.code === 'already_signed' ? doc : Promise.reject(err)));
         }
         use = wanted;
       }
@@ -232,6 +237,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
         ...scope,
         claimedAt: now.toISOString(),
         staleBefore: new Date(now.getTime() - staleMs).toISOString(),
+        issuedBy: actorUserId,
       });
       if (claim.state === 'signed') return { document: claim.document, alreadySigned: true };
       if (claim.state === 'busy') return waitForSigned(doc.id);
@@ -251,12 +257,13 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           signerName: batch.signerName,
           signatureSha256: batch.signatureSha256,
           placement: use,
+          actorUserId,
         });
         return { document, alreadySigned: false };
       } catch (err) {
         if (err.code === 'claim_lost') throw httpError(409, 'This document was re-claimed while signing; reload it');
         // The number stays on record (never reused); voiding explains why it has no PDF.
-        await repo.abandonDocumentSigning({ documentId: doc.id, serialId: serial.id, reason: stage }).catch(() => {});
+        await repo.abandonDocumentSigning({ documentId: doc.id, serialId: serial.id, reason: stage, actorUserId }).catch(() => {});
         throw httpError(500, `Signing failed and serial ${serial.formatted} was voided (it will not be reused). Tap Sign to try again.`, {
           voidedSerial: serial.formatted,
         });
@@ -267,7 +274,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
      * The batch as a ZIP: every signed PDF as DA-0001_<name>.pdf, plus manifest.csv listing every
      * document. Yields one entry at a time; the download is audited when the stream ends.
      */
-    async zip(batchId) {
+    async zip(batchId, { actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
       const documents = await repo.listBatchDocuments(batch.id);
       const ids = new Set(documents.map((d) => d.id));
@@ -298,6 +305,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           complete = true;
         } finally {
           await repo.appendAudit({
+            actorUserId,
             action: 'batch.download',
             entityType: 'batch',
             entityId: batch.id,

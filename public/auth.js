@@ -1,0 +1,78 @@
+export const CSRF_HEADERS = Object.freeze({ 'X-R4F-CSRF': '1' });
+
+export function redirectToLogin() {
+  const next = location.pathname + location.search + location.hash;
+  location.replace(`/login.html?next=${encodeURIComponent(next)}`);
+}
+
+export async function requireAuth({ redirect = true } = {}) {
+  try {
+    const res = await fetch('/api/auth/me', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data.authenticated || !data.user) {
+      if (redirect) redirectToLogin();
+      return null;
+    }
+    return data.user;
+  } catch {
+    return null;
+  }
+}
+
+export async function signOut() {
+  await fetch('/api/auth/logout', { method: 'POST', headers: CSRF_HEADERS }).catch(() => {});
+  location.replace('/login.html');
+}
+
+export async function authFetch(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const headers = { ...(method === 'GET' || method === 'HEAD' ? {} : CSRF_HEADERS), ...(options.headers || {}) };
+  const res = await fetch(url, { cache: 'no-store', ...options, method, headers });
+  if (res.status === 401) {
+    redirectToLogin();
+    throw Object.assign(new Error('Sign in required'), { authRequired: true });
+  }
+  return res;
+}
+
+export function renderNav(user, headerEl = document.querySelector('header.top')) {
+  if (!headerEl || !user) return;
+  let nav = headerEl.querySelector('.nav-group');
+  if (!nav) {
+    nav = document.createElement('nav');
+    nav.className = 'nav-group';
+    headerEl.append(nav);
+  }
+  nav.replaceChildren();
+
+  const links = [
+    ['Forms', '/'],
+    ['Batch', '/batch/'],
+    ['Account', '/account.html'],
+  ];
+  if (user.role === 'admin') links.push(['Admin', '/admin/']);
+
+  for (const [label, href] of links) {
+    const a = document.createElement('a');
+    a.className = 'nav-link';
+    a.href = href;
+    a.textContent = label;
+    if (href === '/' ? location.pathname === '/' || location.pathname === '/index.html' : location.pathname.startsWith(href)) {
+      a.classList.add('active');
+    }
+    nav.append(a);
+  }
+
+  const who = document.createElement('span');
+  who.className = 'user-pill';
+  who.textContent = `${user.displayName} (${user.role})`;
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'link light nav-signout';
+  btn.textContent = 'Sign out';
+  btn.addEventListener('click', signOut);
+
+  nav.append(who, btn);
+}

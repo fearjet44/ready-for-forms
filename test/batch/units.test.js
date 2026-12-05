@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { csvCell, manifestCsv } from '../../src/batch/manifest.js';
 import { cleanFilename, dateTextPosition, serialStampRect, signedDate, signedFilename, validTimeZone } from '../../src/batch/pdf.js';
 import { anchorFor, normalizePlacement, placementBox, resolvePageIndex, toUserSpace, visualFrame } from '../../src/batch/placement.js';
-import { batchSessionToken, validBatchSession } from '../../src/batch/routes.js';
+import { hasCsrfHeader, sessionCookieHeader } from '../../src/auth/routes.js';
+import { loadConfig } from '../../src/config.js';
 import { appIconPng } from '../../src/icon.js';
 import { createZipWriter } from '../../src/zip.js';
 import { parseCsv, readZip } from './fixtures.js';
@@ -109,16 +110,16 @@ describe('zip writer', () => {
   });
 });
 
-describe('batch session token', () => {
-  it('expires, and changes when the passcode changes', () => {
-    const exp = Date.now() + 60_000;
-    const token = batchSessionToken('passcode-one', exp);
-    assert.equal(validBatchSession('passcode-one', token), true);
-    assert.equal(validBatchSession('passcode-two', token), false);
-    assert.equal(validBatchSession('passcode-one', token, exp + 1), false);
-    assert.equal(validBatchSession('passcode-one', `${exp + 999999}.${token.split('.')[1]}`), false);
-    assert.equal(validBatchSession('', token), false);
-    assert.equal(validBatchSession('passcode-one', 'garbage'), false);
+describe('auth route helpers', () => {
+  it('checks CSRF headers and builds Secure session cookies when behind TLS', () => {
+    assert.equal(hasCsrfHeader({ headers: { 'x-r4f-csrf': '1' } }), true);
+    assert.equal(hasCsrfHeader({ headers: { 'x-r4f-batch': '1' } }), false);
+    assert.equal(hasCsrfHeader({ headers: { 'x-r4f-batch': '1' } }, { allowLegacyBatch: true }), true);
+    const tlsReq = { socket: { encrypted: false }, headers: { 'x-forwarded-proto': 'https' } };
+    const plainReq = { socket: { encrypted: false }, headers: {} };
+    assert.match(sessionCookieHeader(tlsReq, loadConfig({}), 'tok', 60), /HttpOnly; SameSite=Strict; Max-Age=60; Secure$/);
+    assert.match(sessionCookieHeader(plainReq, loadConfig({ COOKIE_SECURE: 'true' }), 'tok', 60), /; Secure$/);
+    assert.doesNotMatch(sessionCookieHeader(tlsReq, loadConfig({ COOKIE_SECURE: 'false' }), 'tok', 60), /; Secure/);
   });
 });
 

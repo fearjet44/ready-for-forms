@@ -11,17 +11,18 @@ import { signedDate, stampDocument } from '../../src/batch/pdf.js';
 import { loadConfig } from '../../src/config.js';
 import { loadRegistry } from '../../src/forms/registry.js';
 import { fakeSignaturePng, form1Values } from '../fixtures/values.js';
-import { hexText, imageCount, pageContent, silentLogger } from '../helpers.js';
+import { hexText, imageCount, pageContent, seedUser, silentLogger } from '../helpers.js';
 import { batchBackends } from './backends.js';
 import { FAKE_PILOTS, fakeDocx, fakeLetterPdf, imageDraws, parseCsv, readZip } from './fixtures.js';
 
 const registry = loadRegistry(new URL('../../forms/', import.meta.url).pathname);
-const PASSCODE = 'test-passcode-not-real';
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
+const CREW_EMAIL = 'pilot@example.com';
+const CREW_PASSWORD = 'long-test-passphrase';
 
 async function startServer(repo, { env = {}, stamp, clock } = {}) {
-  const config = { ...loadConfig({ BATCH_PASSCODE: PASSCODE, BATCH_MAX_FILES: '8', BATCH_MAX_FILE_MB: '0.25', ...env }), outDir: mkdtempSync(path.join(tmpdir(), 'r4f-out-')) };
+  const config = { ...loadConfig({ BATCH_MAX_FILES: '8', BATCH_MAX_FILE_MB: '0.25', ...env }), outDir: mkdtempSync(path.join(tmpdir(), 'r4f-out-')) };
   const batchService = createBatchService({ repo, limits: config.batch, stamp, clock, waitMs: 5000 });
   const server = createServer({ config, registry, repo, logger: silentLogger, batchService });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -33,7 +34,7 @@ async function startServer(repo, { env = {}, stamp, clock } = {}) {
 function client(base) {
   let cookie = '';
   const req = async (method, p, { json, body, headers = {} } = {}) => {
-    const h = { ...(method === 'GET' ? {} : { 'X-R4F-Batch': '1' }), ...headers };
+    const h = { ...(method === 'GET' ? {} : { 'X-R4F-CSRF': '1' }), ...headers };
     if (cookie) h.Cookie = cookie;
     if (json !== undefined) {
       h['Content-Type'] = 'application/json';
@@ -47,7 +48,7 @@ function client(base) {
   const b = (id) => `/api/batch/batches/${id}`;
   return {
     req,
-    unlock: (passcode = PASSCODE) => req('POST', '/api/batch/unlock', { json: { passcode } }),
+    unlock: (email = CREW_EMAIL, password = CREW_PASSWORD) => req('POST', '/api/auth/login', { json: { email, password } }),
     newBatch: async () => (await (await req('POST', '/api/batch/batches', { json: { timezone: 'America/New_York' } })).json()).batch,
     upload: (id, name, bytes) => req('POST', `${b(id)}/documents?name=${encodeURIComponent(name)}`, { body: bytes, headers: { 'Content-Type': 'application/pdf' } }),
     batch: async (id) => (await req('GET', b(id))).json(),
@@ -85,6 +86,7 @@ for (const backend of batchBackends()) {
       store = backend.create();
       repo = await store.open();
       for (const f of registry.list()) await repo.upsertForm(f);
+      await seedUser(repo, { email: CREW_EMAIL, displayName: 'A. Testpilot', role: 'pilot', password: CREW_PASSWORD });
       s = await startServer(repo);
       c = client(s.base);
       assert.equal((await c.unlock()).status, 200);
@@ -98,39 +100,49 @@ for (const backend of batchBackends()) {
     describe('access gate', () => {
       it('is closed without a session, and needs the CSRF header on writes', async () => {
         const anon = client(s.base);
-        assert.deepEqual(await (await anon.get('/api/batch/session')).json(), {
+        const sess = await (await anon.get('/api/batch/session')).json();
+        assert.deepEqual(sess, {
           enabled: true,
           unlocked: false,
+          user: null,
           limits: { maxFiles: 8, maxFileBytes: 262_144, maxTotalBytes: 52_428_800 },
         });
         const locked = await anon.get('/api/batch/batches');
         assert.equal(locked.status, 401);
         assert.equal((await locked.json()).locked, true);
-        const noHeader = await fetch(`${s.base}/api/batch/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode: PASSCODE }) });
+        const noHeader = await fetch(`${s.base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: CREW_EMAIL, password: CREW_PASSWORD }),
+        });
         assert.equal(noHeader.status, 403);
       });
 
-      it('sets an HttpOnly, SameSite=Strict cookie (Secure behind HTTPS) and lock clears it', async () => {
-        const res = await fetch(`${s.base}/api/batch/unlock`, {
+      it('sets an HttpOnly, SameSite=Strict cookie (Secure behind HTTPS) and logout clears it', async () => {
+        const res = await fetch(`${s.base}/api/auth/login`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-R4F-Batch': '1', 'X-Forwarded-Proto': 'https' },
-          body: JSON.stringify({ passcode: PASSCODE }),
+          headers: { 'Content-Type': 'application/json', 'X-R4F-CSRF': '1', 'X-Forwarded-Proto': 'https' },
+          body: JSON.stringify({ email: CREW_EMAIL, password: CREW_PASSWORD }),
         });
         const set = res.headers.get('set-cookie');
-        assert.match(set, /^r4f_batch=\d+\.[\w-]+; Path=\/api\/batch; HttpOnly; SameSite=Strict; Max-Age=43200; Secure$/);
+        assert.match(set, /^r4f_session=[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=43200; Secure$/);
         const plain = client(s.base);
         await plain.unlock();
         assert.equal((await plain.get('/api/batch/batches')).status, 200);
-        const lock = await plain.req('POST', '/api/batch/lock');
-        assert.match(lock.headers.get('set-cookie'), /Max-Age=0/);
-        assert.doesNotMatch(lock.headers.get('set-cookie'), /Secure/);
+        const out = await plain.req('POST', '/api/auth/logout');
+        assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
+        assert.doesNotMatch(out.headers.get('set-cookie'), /Secure/);
         assert.equal((await plain.get('/api/batch/batches')).status, 401);
       });
 
-      it('throttles wrong passcodes per IP', async () => {
+      it('throttles wrong logins per IP', async () => {
         const bad = client(s.base);
         const statuses = [];
-        for (let i = 0; i < 6; i++) statuses.push((await bad.req('POST', '/api/batch/unlock', { json: { passcode: 'wrong', }, headers: { 'X-Forwarded-For': '203.0.113.9' } })).status);
+        for (let i = 0; i < 6; i++) {
+          statuses.push(
+            (await bad.req('POST', '/api/auth/login', { json: { email: CREW_EMAIL, password: 'wrong' }, headers: { 'X-Forwarded-For': '203.0.113.9' } })).status,
+          );
+        }
         assert.deepEqual(statuses, [401, 401, 401, 401, 429, 429]);
       });
     });
@@ -488,17 +500,17 @@ for (const backend of batchBackends()) {
   });
 }
 
-describe('batch signing is off without BATCH_PASSCODE', () => {
-  it('answers 503 and the session reports disabled', async () => {
+describe('batch UI assets and unauthenticated gate', () => {
+  it('requires login on batch APIs while serving the batch UI and PDF.js worker', async () => {
     const { createRepository } = await import('../../src/storage/index.js');
     const repo = await createRepository({ dbPath: ':memory:' });
     await repo.migrate();
-    const s = await startServer(repo, { env: { BATCH_PASSCODE: '' } });
+    const s = await startServer(repo);
     try {
       const c = client(s.base);
-      assert.equal((await (await c.get('/api/batch/session')).json()).enabled, false);
-      assert.equal((await c.get('/api/batch/batches')).status, 503);
-      assert.equal((await c.unlock('anything')).status, 503);
+      const sess = await (await c.get('/api/batch/session')).json();
+      assert.deepEqual([sess.enabled, sess.unlocked], [true, false]);
+      assert.equal((await c.get('/api/batch/batches')).status, 401);
       const page = await fetch(`${s.base}/batch/`);
       assert.equal(page.status, 200);
       assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
@@ -511,10 +523,5 @@ describe('batch signing is off without BATCH_PASSCODE', () => {
       await s.close();
       await repo.close();
     }
-  });
-
-  it('treats a too-short passcode as off', () => {
-    const cfg = loadConfig({ BATCH_PASSCODE: 'short' });
-    assert.deepEqual([cfg.batch.enabled, cfg.batch.passcodeTooShort], [false, true]);
   });
 });
