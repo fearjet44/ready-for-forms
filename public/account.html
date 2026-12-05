@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
     <title>Account - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -13,12 +15,15 @@
       <span class="spacer"></span>
     </header>
     <main>
+      <div class="micro">Crew Credentials &amp; Security</div>
       <h1>Account</h1>
       <section class="card">
+        <div class="micro">Identity</div>
         <h2>Profile</h2>
         <div id="profileInfo" class="fields"></div>
       </section>
       <section class="card">
+        <div class="micro">Account Access</div>
         <h2>Change password</h2>
         <form id="pwForm" autocomplete="off" novalidate>
           <div class="fields">
@@ -42,6 +47,7 @@
         </form>
       </section>
       <section class="card">
+        <div class="micro">AC 120-78A Signature Control</div>
         <h2>Signing PIN</h2>
         <p class="hint">4–8 numeric digits required whenever you sign Tech Log Form 1 or unlock a Batch Signing sitting.</p>
         <form id="pinForm" autocomplete="off" novalidate>

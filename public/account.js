@@ -25,7 +25,7 @@ function renderProfile(u) {
     const lbl = document.createElement('label');
     lbl.textContent = k;
     const val = document.createElement('div');
-    val.className = 'readonly-val';
+    val.className = k === 'Role' || k === 'Last sign-in' ? 'readonly-val mono' : 'readonly-val';
     val.textContent = v;
     box.append(lbl, val);
     wrap.append(box);

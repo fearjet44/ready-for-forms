@@ -16,10 +16,11 @@ if (user) {
     const h = document.createElement('h2');
     h.textContent = f.title;
     const p = document.createElement('div');
+    p.className = 'card-desc';
     p.textContent = f.description;
     const meta = document.createElement('div');
     meta.className = 'meta';
-    meta.textContent = `${f.fieldCount} fields - v${f.version}`;
+    meta.textContent = `${f.fieldCount} fields · v${f.version} →`;
     a.append(h, p, meta);
     list.append(a);
   }

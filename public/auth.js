@@ -1,3 +1,5 @@
+import { mountThemeToggle } from '/theme.js';
+
 export const CSRF_HEADERS = Object.freeze({ 'X-R4F-CSRF': '1' });
 
 export function redirectToLogin() {
@@ -70,13 +72,14 @@ export function renderNav(user, headerEl = document.querySelector('header.top'))
 
   const who = document.createElement('span');
   who.className = 'user-pill';
-  who.textContent = `${user.displayName} (${user.role})`;
+  who.textContent = `${user.displayName} · ${String(user.role || '').toUpperCase()}`;
 
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'link light nav-signout';
+  btn.className = 'nav-signout';
   btn.textContent = 'Sign out';
   btn.addEventListener('click', signOut);
 
   nav.append(who, btn);
+  mountThemeToggle(headerEl);
 }

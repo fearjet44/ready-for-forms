@@ -84,14 +84,15 @@ function renderUsers(users) {
     roleTd.append(roleSelect);
 
     const pinLabel = isPinLocked ? 'Locked' : u.hasPin ? 'Set' : 'None';
+    const pinKind = isPinLocked ? 'red' : u.hasPin ? 'green' : 'amber';
 
     tr.append(
       cell(u.displayName),
-      cell(u.email),
+      cell(u.email, 'mono'),
       roleTd,
-      cell(u.active ? 'Active' : 'Inactive'),
-      cell(pinLabel),
-      cell(u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Never'),
+      pillCell(u.active ? 'Active' : 'Inactive', u.active ? 'green' : 'red'),
+      pillCell(pinLabel, pinKind),
+      cell(u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Never', 'mono'),
       actTd,
     );
     body.append(tr);
@@ -221,13 +222,14 @@ function renderTokens(tokens) {
       actTd.append(revBtn);
     }
 
+    const tokenKind = t.revokedAt ? 'red' : expired ? 'amber' : 'green';
     tr.append(
       cell(t.name),
-      cell(`${t.tokenPrefix}...`),
+      cell(`${t.tokenPrefix}...`, 'mono'),
       cell(t.userDisplayName || t.userEmail || String(t.userId)),
-      cell((t.scopes || []).join(', ')),
-      cell(t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'Never'),
-      cell(status),
+      cell((t.scopes || []).join(', '), 'mono'),
+      cell(t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'Never', 'mono'),
+      pillCell(status, tokenKind),
       actTd,
     );
     body.append(tr);
@@ -321,8 +323,18 @@ async function verifyAuditChain() {
 
 $('verifyAuditBtn').addEventListener('click', () => verifyAuditChain());
 
-function cell(text) {
+function cell(text, className = '') {
   const td = document.createElement('td');
+  if (className) td.className = className;
   td.textContent = text;
+  return td;
+}
+
+function pillCell(text, kind = '') {
+  const td = document.createElement('td');
+  const span = document.createElement('span');
+  span.className = kind ? `pill ${kind}` : 'pill';
+  span.textContent = text;
+  td.append(span);
   return td;
 }

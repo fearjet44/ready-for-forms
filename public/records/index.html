@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
     <title>Records - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -13,9 +15,11 @@
       <span class="spacer"></span>
     </header>
     <main>
+      <div class="micro">AC 120-78A Immutable Archive</div>
       <h1>Records</h1>
 
       <section class="card">
+        <div class="micro">Query Parameters</div>
         <h2>Filter Submissions</h2>
         <form id="filterForm" autocomplete="off">
           <div class="fields">
@@ -61,8 +65,11 @@
 
       <section class="card">
         <div class="title-row" style="margin-bottom: 10px">
-          <h2 style="margin: 0">Signed Records</h2>
-          <span id="resultsMeta" class="hint"></span>
+          <div>
+            <div class="micro">Retained Submissions</div>
+            <h2 style="margin: 0">Signed Records</h2>
+          </div>
+          <span id="resultsMeta" class="hint mono"></span>
         </div>
         <div id="recordsMsg" class="status" role="status"></div>
         <div class="table-wrap">
@@ -87,7 +94,10 @@
 
       <section id="detailCard" class="card" hidden>
         <div class="title-row" style="margin-bottom: 10px">
-          <h2 id="detailTitle" style="margin: 0">Record Details</h2>
+          <div>
+            <div class="micro">Submission Evidence</div>
+            <h2 id="detailTitle" style="margin: 0">Record Details</h2>
+          </div>
           <div class="actions">
             <button type="button" id="detailDownloadBtn" class="small" hidden>Download PDF</button>
             <button type="button" id="closeDetailBtn" class="secondary small">Close</button>

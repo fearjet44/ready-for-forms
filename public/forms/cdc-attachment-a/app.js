@@ -1,4 +1,4 @@
-import { authFetch, requireAuth } from '/auth.js';
+import { authFetch, renderNav, requireAuth } from '/auth.js';
 import { FLIGHT_FIELDS, PERSON_TEXT_FIELDS, needsNextConfirm, flightHasContent, submitLabel } from '/logic.js';
 const SUBMIT_URL = '/api/forms/cdc-attachment-a/submit';
 const $ = (id) => document.getElementById(id);
@@ -8,18 +8,20 @@ let cfg = { defaultTo: '' }, submitted = false;
 (async () => {
   const user = await requireAuth();
   if (!user) return;
+  renderNav(user);
   try {
     const r = await fetch('/api/config', { cache: 'no-store' });
     if (r.ok) {
       cfg = await r.json();
       if (cfg.defaultTo) $('to').value = cfg.defaultTo;
+      if ($('mode')) $('mode').hidden = !(cfg && cfg.dryRun !== false);
     }
   } catch {}
   $('submit').textContent = submitLabel(cfg);
 })();
 // Safari restores pages from the back/forward cache and keeps old tabs alive; re-read the runtime DRY_RUN
 // so the label never shows a stale value after the server's DRY_RUN changes.
-const refreshLabel = async () => { try { const r = await fetch('/api/config', { cache: 'no-store' }); if (r.ok) { cfg = await r.json(); $('submit').textContent = submitLabel(cfg); } } catch {} };
+const refreshLabel = async () => { try { const r = await fetch('/api/config', { cache: 'no-store' }); if (r.ok) { cfg = await r.json(); $('submit').textContent = submitLabel(cfg); if ($('mode')) $('mode').hidden = !(cfg && cfg.dryRun !== false); } } catch {} };
 window.addEventListener('pageshow', (e) => { if (e.persisted) refreshLabel(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshLabel(); });
 
