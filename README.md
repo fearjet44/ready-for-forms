@@ -67,6 +67,8 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `BATCH_PASSCODE` | — | Secret. Gates `/batch/` when set to 8 or more characters. Unset, or shorter, and batch signing stays off. Not the forms PIN. |
 | `BATCH_SESSION_HOURS` | `12` | How long a batch unlock lasts. |
 | `BATCH_MAX_FILES` / `BATCH_MAX_FILE_MB` / `BATCH_MAX_TOTAL_MB` | `50` / `5` / `50` | Per-batch upload limits. |
+| `BOT_READ_TOKEN_SHA256` | — | SHA-256 hex digest of a bearer token. Unset (or invalid) and the read-only bot API does not listen. Only the digest is configured, never the token. See [docs/MODC.md](docs/MODC.md#5b-bot-read-access-read-only-api-on-port-3412). |
+| `BOT_PORT` | `3001` | Port of the bot listener (`GET /api/bot/status`, `/queue`, `/batches`, `/batches/:id`). Must differ from `PORT`. |
 
 ## Architecture
 

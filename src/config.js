@@ -36,6 +36,23 @@ export function loadBatchConfig(env = process.env) {
 }
 
 /**
+ * Read-only bot listener (src/bot/). Off, and not even listening, unless BOT_READ_TOKEN_SHA256 holds the
+ * SHA-256 hex digest of the bearer token. Only the hash is ever configured on the server.
+ */
+export function loadBotConfig(env = process.env) {
+  const raw = String(env.BOT_READ_TOKEN_SHA256 || '').trim();
+  const valid = /^[0-9a-f]{64}$/i.test(raw);
+  const port = Number(String(env.BOT_PORT || '').trim() || 3001);
+  const portOk = Number.isInteger(port) && port >= 1 && port <= 65535 && port !== Number(env.PORT || 3000);
+  return {
+    enabled: valid && portOk,
+    tokenSha256: valid ? raw.toLowerCase() : '',
+    port,
+    invalid: (raw !== '' && !valid) || (raw !== '' && !portOk),
+  };
+}
+
+/**
  * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ACCESS_CODE,
  * DATABASE_URL) are only ever read from the environment.
  */
@@ -68,6 +85,7 @@ export function loadConfig(env = process.env) {
     },
     formsDir: env.FORMS_DIR || new URL('../forms/', import.meta.url).pathname,
     batch: loadBatchConfig(env),
+    bot: loadBotConfig(env),
   };
 
   const missing = [];

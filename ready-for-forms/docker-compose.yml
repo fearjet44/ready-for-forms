@@ -1,6 +1,6 @@
 services:
   web:
-    image: ghcr.io/fearjet44/ready-for-forms:0.1.0
+    image: ghcr.io/fearjet44/ready-for-forms:0.1.1
     restart: unless-stopped
     environment:
       PORT: "3000"
@@ -28,6 +28,8 @@ services:
       BATCH_MAX_FILES: "${BATCH_MAX_FILES:-50}"
       BATCH_MAX_FILE_MB: "${BATCH_MAX_FILE_MB:-5}"
       BATCH_MAX_TOTAL_MB: "${BATCH_MAX_TOTAL_MB:-50}"
+      BOT_PORT: "3001"
+      BOT_READ_TOKEN_SHA256: "${BOT_READ_TOKEN_SHA256:-}"
     volumes:
       - ${APP_DATA_DIR:-.}/data/out:/data/out
     depends_on:
@@ -35,6 +37,7 @@ services:
         condition: service_healthy
     ports:
       - "3410:3000"
+      - "3412:3001"
 
   ready-for-forms-db:
     image: docker.io/library/postgres:16-alpine
