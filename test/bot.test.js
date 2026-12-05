@@ -106,7 +106,7 @@ for (const backend of batchBackends()) {
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('cache-control'), 'no-store');
       const body = await res.json();
-      assert.deepEqual(keys(body), ['batchEnabled', 'db', 'dryRun', 'lastSignedAt', 'ok', 'queue', 'version']);
+      assert.deepEqual(keys(body), ['batchEnabled', 'db', 'dryRun', 'lastSignedAt', 'ok', 'queue', 'scopes', 'version']);
       assert.equal(body.ok, true);
       assert.equal(body.version, '9.9.9-test');
       assert.equal(body.dryRun, true);
@@ -181,7 +181,8 @@ for (const backend of batchBackends()) {
         for (const p of ['/api/bot/status', `/api/bot/batches/${batchId}`, `/api/batch/batches/${batchId}/documents/1/sign`]) {
           const res = await fetch(base + p, { method, headers: { Authorization: `Bearer ${TOKEN}` }, body: method === 'POST' || method === 'PUT' ? '{}' : undefined });
           assert.equal(res.status, 405, `${method} ${p}`);
-          assert.equal(res.headers.get('allow'), 'GET, HEAD');
+          // PUT/PATCH/DELETE/OPTIONS are refused before the token is even checked; POST only exists on the batch:prepare routes.
+          assert.equal(res.headers.get('allow'), method === 'POST' ? 'GET, HEAD' : 'GET, HEAD, POST');
         }
       }
       assert.equal(await (await get('/api/bot/batches')).text(), before);
@@ -195,7 +196,7 @@ for (const backend of batchBackends()) {
     });
 
     it('404s unknown paths, missing batches and the main app routes', async () => {
-      for (const p of ['/', '/healthz', '/api/config', '/api/forms', '/batch/', '/api/bot', '/api/bot/status/', '/api/bot/batches/abc', '/api/bot/batches/999999', `/api/bot/batches/${batchId}/documents`, '/api/batch/batches', '/../package.json']) {
+      for (const p of ['/', '/healthz', '/api/config', '/api/forms', '/batch/', '/api/bot', '/api/bot/status/', '/api/bot/batches/abc', '/api/bot/batches/999999', '/api/batch/batches', '/../package.json']) {
         const res = await get(p);
         assert.equal(res.status, 404, p);
         assert.deepEqual(await res.json(), { error: 'Not found' });

@@ -6,6 +6,8 @@ import { createRepository } from './storage/index.js';
 import { createAuthService } from './auth/service.js';
 import { bootstrapAdminIfEmpty } from './auth/bootstrap.js';
 import { createServer } from './app.js';
+import { createBatchService } from './batch/service.js';
+import { createBotActions } from './bot/actions.js';
 import { createBotApp } from './bot/routes.js';
 
 const config = loadConfig();
@@ -30,13 +32,14 @@ server.listen(config.port, config.host, () => {
   );
 });
 
-// Optional read-only listener for bots on the tailnet (token auth, GET only).
+// Optional bot listener on the tailnet (bearer tokens only; reads, upload into pending batches, signed-PDF download; never signs).
 let botServer = null;
 if (config.bot.invalid) console.warn('BOT_READ_TOKEN_SHA256 must be a 64-character hex SHA-256 and BOT_PORT a free port; the bot API stays off.');
 if (config.bot.enabled) {
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  botServer = http.createServer(createBotApp({ config, repo, version, verifyToken: (t) => authService.verifyBotToken(t) }));
-  botServer.listen(config.bot.port, config.host, () => console.log(`[ready-for-forms] read-only bot API on ${config.host}:${config.bot.port}`));
+  const actions = createBotActions({ repo, service: createBatchService({ repo, limits: config.batch }) });
+  botServer = http.createServer(createBotApp({ config, repo, actions, version, verifyToken: (t) => authService.verifyBotToken(t) }));
+  botServer.listen(config.bot.port, config.host, () => console.log(`[ready-for-forms] bot API on ${config.host}:${config.bot.port}`));
 }
 
 function shutdown(signal) {
