@@ -521,11 +521,11 @@ export class SqliteRepository {
 
   // Batch signing: batches
 
-  async createBatch({ serialScope, timezone = 'UTC', createdBy = null }) {
+  async createBatch({ serialScope, timezone = 'UTC', createdBy = null, via = null }) {
     const scope = normalizeScope(serialScope);
     return this.tx(() => {
       const { id } = this.get('INSERT INTO batches (serial_scope, timezone, created_by) VALUES (?, ?, ?) RETURNING id', scope, timezone, createdBy);
-      this.insertAudit({ actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope } });
+      this.insertAudit({ actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope, ...(via ? { via } : {}) } });
       return this.batchIn(id);
     });
   }
@@ -574,7 +574,7 @@ export class SqliteRepository {
 
   // Batch signing: documents
 
-  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null }) {
+  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
     const bytes = Buffer.from(pdf);
     return this.tx(() => {
       if (!this.get('SELECT id FROM batches WHERE id = ?', batchId)) throw notFound('Batch', batchId);
@@ -601,7 +601,7 @@ export class SqliteRepository {
         action: 'batch.document.upload',
         entityType: 'batch_document',
         entityId: id,
-        details: { batchId, position, sha256: hash, size: bytes.length, pageCount },
+        details: { batchId, position, sha256: hash, size: bytes.length, pageCount, ...(via ? { via } : {}) },
       });
       return this.docIn(id);
     });

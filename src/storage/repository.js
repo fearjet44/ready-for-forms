@@ -42,12 +42,12 @@ import { StorageError } from './serials.js';
  *   createSignerProfile({ name, signaturePng?, userId? }) / getSignerProfile(id) / listSignerProfiles(): Promise<SignerProfile>
  *   getSignerSignature(id): Promise<Buffer|null>
  *   setSignerSignature(id, signaturePng): Promise<SignerProfile>
- *   createBatch({ serialScope, timezone?, createdBy? }): Promise<Batch>
+ *   createBatch({ serialScope, timezone?, createdBy?, via? }): Promise<Batch>        `via` (e.g. 'bot-api') is recorded in the audit details
  *   getBatch(id) / listBatches({ limit? }): Promise<Batch>                  includes per-status counts
  *   getBatchSignature(id): Promise<Buffer|null>
  *   setBatchSigner(id, { signerProfileId?, signerName, signaturePng, actorUserId? }): Promise<Batch>
  *   setBatchPlacement(id, placement, { actorUserId? }): Promise<Batch>
- *   addBatchDocument({ batchId, filename, pdf, sha256, pageCount, maxDocuments, maxTotalBytes, actorUserId? }): Promise<BatchDocument>
+ *   addBatchDocument({ batchId, filename, pdf, sha256, pageCount, maxDocuments, maxTotalBytes, actorUserId?, via? }): Promise<BatchDocument>
  *   listBatchDocuments(batchId) / getBatchDocument(id): Promise<BatchDocument>   metadata only, no PDF bytes
  *   getBatchDocumentPdf(id, 'original'|'signed'): Promise<Buffer|null>
  *   setDocumentPlacement(id, placement, { actorUserId? }) / skipBatchDocument(id, { actorUserId? }): Promise<BatchDocument>

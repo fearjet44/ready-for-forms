@@ -4,9 +4,9 @@ name: "Ready 4 Forms"
 tagline: "iPad form filling, e-signature, and serialized PDFs for flight departments"
 icon: https://raw.githubusercontent.com/fearjet44/ready-for-forms/main/ready-for-forms/icon.svg
 category: files
-version: "0.1.1"
+version: "0.1.2"
 port: 3410
-# Read-only bot API (token auth, GET only), reachable directly on your LAN / Tailnet, not behind MODC sign-in.
+# Bot API (bearer tokens: reads, upload into pending batches, signed-PDF download; never signs), reachable directly on your LAN / Tailnet, not behind MODC sign-in.
 openPorts: [3412]
 shared: true
 web:

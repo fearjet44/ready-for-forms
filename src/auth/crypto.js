@@ -6,7 +6,9 @@ const scrypt = promisify(crypto.scrypt);
 
 export const PASSWORD_MIN_LENGTH = 10;
 export const PIN_RE = /^\d{4,8}$/;
-export const API_TOKEN_SCOPES = Object.freeze(['bot:read', 'batch:read', 'batch:prepare', 'records:read', 'forms:read']);
+export const API_TOKEN_SCOPES = Object.freeze(['bot:read', 'batch:read', 'batch:prepare', 'batch:download', 'records:read', 'forms:read']);
+/** Scopes that mean anything on the bot listener (port 3412); a token with none of them is refused there. */
+export const BOT_LISTENER_SCOPES = Object.freeze(['bot:read', 'batch:read', 'batch:prepare', 'batch:download']);
 
 const SCRYPT_N = 16_384;
 const SCRYPT_R = 8;

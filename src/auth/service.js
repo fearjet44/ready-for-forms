@@ -2,6 +2,7 @@ import { parseCookies } from '../http.js';
 import { USER_ROLES } from '../storage/repository.js';
 import {
   API_TOKEN_SCOPES,
+  BOT_LISTENER_SCOPES,
   apiTokenPrefix,
   DUMMY_HASH,
   generateApiToken,
@@ -69,11 +70,11 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     const now = clock();
     if (!user.active || token.revokedAt) return null;
     if (token.expiresAt && new Date(token.expiresAt).getTime() <= now.getTime()) return null;
-    if (!token.scopes.includes('bot:read') && !token.scopes.includes('batch:read')) return null;
+    if (!token.scopes.some((s) => BOT_LISTENER_SCOPES.includes(s))) return null;
     if (!token.lastUsedAt || now.getTime() - new Date(token.lastUsedAt).getTime() >= TOKEN_TOUCH_MS) {
       await repo.touchApiToken(token.id, now.toISOString());
     }
-    return { user, apiToken: token };
+    return { user, apiToken: token, scopes: token.scopes };
   }
 
   async function login({ email, password, userAgent = null, ipAddress = null } = {}) {

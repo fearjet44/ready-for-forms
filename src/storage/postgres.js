@@ -453,7 +453,7 @@ export class PostgresRepository {
 
   // Batch signing: batches
 
-  async createBatch({ serialScope, timezone = 'UTC', createdBy = null }) {
+  async createBatch({ serialScope, timezone = 'UTC', createdBy = null, via = null }) {
     const scope = normalizeScope(serialScope);
     return this.tx(async (c) => {
       const { rows } = await c.query(
@@ -461,7 +461,7 @@ export class PostgresRepository {
         [scope, timezone, createdBy],
       );
       const id = Number(rows[0].id);
-      await insertAudit(c, { actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope } });
+      await insertAudit(c, { actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope, ...(via ? { via } : {}) } });
       return batchIn(c, id);
     });
   }
@@ -512,7 +512,7 @@ export class PostgresRepository {
 
   // Batch signing: documents
 
-  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null }) {
+  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
     const bytes = Buffer.from(pdf);
     return this.tx(async (c) => {
       // Locking the batch row serializes concurrent uploads, so the limits hold.
@@ -535,7 +535,7 @@ export class PostgresRepository {
         action: 'batch.document.upload',
         entityType: 'batch_document',
         entityId: id,
-        details: { batchId, position: agg.last + 1, sha256: hash, size: bytes.length, pageCount },
+        details: { batchId, position: agg.last + 1, sha256: hash, size: bytes.length, pageCount, ...(via ? { via } : {}) },
       });
       return docIn(c, id);
     });
