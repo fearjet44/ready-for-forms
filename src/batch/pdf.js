@@ -1,11 +1,12 @@
-import { PDFDocument, StandardFonts, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from 'pdf-lib';
+import { PDFDocument, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from 'pdf-lib';
 import { flattenPdfDocument } from '../pdf/flatten.js';
 import { drawSerialStamp, embedStampFonts } from '../pdf/stamp.js';
+import { effectiveCropBox, extractPageTextBoxes } from './detect.js';
 import { placementBox, resolvePageIndex, visualFrame } from './placement.js';
 
 export const MAX_PAGES = 50;
 const INK = rgb(0.05, 0.1, 0.45);
-const SERIAL_STAMP = { width: 124, height: 22, right: 18, top: 12 };
+const SERIAL_STAMP = { width: 124, height: 22, right: 18, bottom: 14, top: 12, left: 72 };
 const EXPORT_HINT = 'Export it to PDF first (in Word: File > Save As > PDF), then upload the PDF.';
 
 export class UploadError extends Error {
@@ -82,27 +83,56 @@ export function validTimeZone(tz) {
   }
 }
 
-const frameOf = (page) => visualFrame({ cropBox: page.getCropBox(), rotation: page.getRotation().angle });
+const frameOf = (page) => visualFrame({ cropBox: effectiveCropBox(page), rotation: page.getRotation().angle });
 
-/** Draw in the page's visual frame, so "top right" and the placement box match what the reader sees. */
+/** Draw in the page's visual frame, so margins and the placement box match what the reader sees. */
 function inVisualFrame(page, frame, draw) {
   page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...frame.matrix));
   draw();
   page.pushOperators(popGraphicsState());
 }
 
-/** Serial stamp rect, top right of the visual page. */
-export const serialStampRect = (frame) => [
-  frame.width - SERIAL_STAMP.right - SERIAL_STAMP.width,
-  frame.height - SERIAL_STAMP.top - SERIAL_STAMP.height,
-  SERIAL_STAMP.width,
-  SERIAL_STAMP.height,
-];
+function overlapArea([ax, ay, aw, ah], [bx, by, bw, bh]) {
+  const xOverlap = Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx));
+  const yOverlap = Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by));
+  return xOverlap * yOverlap;
+}
 
 /**
- * Stamp a batch document: the serial at the top right of page 1, and the signature image with
- * the signed date beside it at the placement. An empty `serial` draws the red DRAFT stamp
- * (previews and the pre-flight check). Returns the new PDF and where the signature went.
+ * Serial stamp rect on visual page 1. Defaults to the clear bottom-right margin and falls back
+ * across margin candidates when any `occupied` rects collide with it.
+ */
+export function serialStampRect(frame, occupied = []) {
+  const { width: w, height: h, right, bottom, top, left } = SERIAL_STAMP;
+  const candidates = [
+    [Math.max(4, frame.width - right - w), bottom, w, h],
+    [Math.max(4, (frame.width - w) / 2), bottom, w, h],
+    [Math.min(left, Math.max(4, frame.width - w - 4)), bottom, w, h],
+    [Math.max(4, frame.width - right - w), Math.max(4, frame.height - top - h), w, h],
+    [Math.max(4, (frame.width - w) / 2), Math.max(4, frame.height - top - h), w, h],
+  ];
+  if (!occupied?.length) return candidates[0];
+
+  const pad = 3;
+  let best = candidates[0];
+  let bestArea = Infinity;
+  for (const rect of candidates) {
+    const padded = [rect[0] - pad, rect[1] - pad, rect[2] + pad * 2, rect[3] + pad * 2];
+    const area = occupied.reduce((sum, occ) => sum + overlapArea(padded, occ), 0);
+    if (area === 0) return rect;
+    if (area < bestArea) {
+      bestArea = area;
+      best = rect;
+    }
+  }
+  return best;
+}
+
+/**
+ * Stamp a batch document: the serial in a clear margin of page 1 (default bottom right), and the
+ * signature image with the signed date in its date field or beside it. An empty `serial` draws the
+ * red DRAFT stamp (previews and the pre-flight check). Returns the new PDF, signature placement,
+ * and serial rect.
  */
 export async function stampDocument(originalPdf, { serial = '', placement, signaturePng, dateText }) {
   const doc = await PDFDocument.load(originalPdf, { updateMetadata: false });
@@ -110,29 +140,44 @@ export async function stampDocument(originalPdf, { serial = '', placement, signa
   flattenPdfDocument(doc, { font: fonts.regular });
   const pages = doc.getPages();
 
+  let signature = null;
+  let sigPageIndex = -1;
+  let sigBox = null;
+  let sigDateBox = null;
+  if (placement && signaturePng) {
+    sigPageIndex = resolvePageIndex(placement, pages.length);
+    const sigFrame = frameOf(pages[sigPageIndex]);
+    sigBox = placementBox(sigFrame, placement);
+    if (placement.date) sigDateBox = placementBox(sigFrame, placement.date);
+  }
+
+  const occupied = await extractPageTextBoxes(originalPdf, 0).catch(() => []);
+  if (sigPageIndex === 0 && sigBox) {
+    occupied.push(sigBox);
+    if (sigDateBox) occupied.push(sigDateBox);
+  }
+
   const first = pages[0];
   const firstFrame = frameOf(first);
-  inVisualFrame(first, firstFrame, () => drawSerialStamp(first, serialStampRect(firstFrame), serial, fonts));
+  const serialRect = serialStampRect(firstFrame, occupied);
+  inVisualFrame(first, firstFrame, () => drawSerialStamp(first, serialRect, serial, fonts));
 
-  let signature = null;
   if (placement && signaturePng) {
-    const pageIndex = resolvePageIndex(placement, pages.length);
-    const page = pages[pageIndex];
+    const page = pages[sigPageIndex];
     const frame = frameOf(page);
-    const box = placementBox(frame, placement);
+    const box = sigBox;
     const png = await doc.embedPng(signaturePng);
-    const font = await doc.embedFont(StandardFonts.Helvetica);
     inVisualFrame(page, frame, () => {
       const [x, y, w, h] = box;
       const scale = Math.min(w / png.width, h / png.height);
       const dw = png.width * scale;
       const dh = png.height * scale;
       page.drawImage(png, { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh });
-      if (dateText) drawDate(page, frame, box, dateText, font);
+      if (dateText) drawDate(page, frame, box, dateText, fonts.regular, placement.date);
     });
-    signature = { pageIndex, box };
+    signature = { pageIndex: sigPageIndex, box };
   }
-  return { pdf: Buffer.from(await doc.save()), signature };
+  return { pdf: Buffer.from(await doc.save()), signature, serialRect };
 }
 
 /** The signed date, right of the box; below it when there is no room on the right; above as a last resort. */
@@ -143,7 +188,15 @@ export function dateTextPosition(frame, [x, y, w, h], textWidth, size) {
   return { x, y: Math.min(y + h + 3, frame.height - size - 2) };
 }
 
-function drawDate(page, frame, box, text, font) {
+function drawDate(page, frame, box, text, font, datePlacement = null) {
+  if (datePlacement) {
+    const [dx, dy, dw, dh] = placementBox(frame, datePlacement);
+    let size = Math.min(11, Math.max(8, dh * 0.58));
+    while (size > 7 && font.widthOfTextAtSize(text, size) > dw - 2) size -= 0.25;
+    const at = { x: dx + 1, y: dy + Math.max(2, (dh - size * 0.72) / 3) };
+    page.drawText(text, { ...at, size, font, color: INK });
+    return;
+  }
   const size = Math.min(11, Math.max(8, box[3] * 0.28));
   const at = dateTextPosition(frame, box, font.widthOfTextAtSize(text, size), size);
   page.drawText(text, { ...at, size, font, color: INK });

@@ -411,7 +411,8 @@ async function showQueue(batchId, index) {
 async function openDoc(index) {
   state.index = index;
   state.doc = state.documents[index];
-  state.box = { ...(state.doc.placement || state.batch.placement || DEFAULT_PLACEMENT) };
+  const rawBox = state.doc.placement || state.batch.placement || DEFAULT_PLACEMENT;
+  state.box = rawBox.date ? { ...rawBox, date: { ...rawBox.date } } : { ...rawBox };
   state.applyAll = !state.doc.placement;
   state.pageCount = state.doc.pageCount;
   state.pageIndex = pageOf(state.box, state.pageCount);
@@ -507,12 +508,25 @@ async function renderCurrent() {
 function positionBox() {
   const editable = state.doc.status !== 'signed' && pageOf(state.box, state.pageCount) === state.pageIndex;
   const el = $('box');
+  const dateEl = $('boxDate');
   el.hidden = !editable;
+  dateEl.hidden = !editable;
   if (!editable) return;
   el.style.left = `${state.box.x * 100}%`;
   el.style.top = `${state.box.y * 100}%`;
   el.style.width = `${state.box.w * 100}%`;
   el.style.height = `${state.box.h * 100}%`;
+  if (state.box.date) {
+    dateEl.className = 'sigdate';
+    dateEl.style.left = `${state.box.date.x * 100}%`;
+    dateEl.style.top = `${state.box.date.y * 100}%`;
+    dateEl.style.height = `${state.box.date.h * 100}%`;
+  } else {
+    dateEl.className = 'sigdate beside';
+    dateEl.style.left = `${(state.box.x + state.box.w) * 100}%`;
+    dateEl.style.top = `${state.box.y * 100}%`;
+    dateEl.style.height = `${state.box.h * 100}%`;
+  }
 }
 
 async function persistBox() {

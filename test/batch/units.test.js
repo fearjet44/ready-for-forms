@@ -2,7 +2,17 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { csvCell, manifestCsv } from '../../src/batch/manifest.js';
 import { cleanFilename, dateTextPosition, serialStampRect, signedDate, signedFilename, validTimeZone } from '../../src/batch/pdf.js';
-import { anchorFor, normalizePlacement, placementBox, resolvePageIndex, toUserSpace, visualFrame } from '../../src/batch/placement.js';
+import {
+  anchorFor,
+  fromUserSpace,
+  normalizePlacement,
+  placementBox,
+  resolvePageIndex,
+  samePlacement,
+  toUserSpace,
+  userRectToFractions,
+  visualFrame,
+} from '../../src/batch/placement.js';
 import { hasCsrfHeader, sessionCookieHeader } from '../../src/auth/routes.js';
 import { loadConfig } from '../../src/config.js';
 import { appIconPng } from '../../src/icon.js';
@@ -43,10 +53,44 @@ describe('placement', () => {
     assert.deepEqual(corners(-90), corners(270));
   });
 
-  it('converts fractions (top-left origin) to a visual box and keeps the serial stamp top right', () => {
+  it('converts fractions (top-left origin) to a visual box and keeps the serial stamp in clear bottom-right margin', () => {
     const frame = { width: 612, height: 792 };
     assert.deepEqual(placementBox(frame, { x: 0.5, y: 0.25, w: 0.25, h: 0.125 }).map((n) => Math.round(n * 100) / 100), [306, 495, 153, 99]);
-    assert.deepEqual(serialStampRect(frame), [470, 758, 124, 22]);
+    assert.deepEqual(serialStampRect(frame), [470, 14, 124, 22]);
+    // Falls back cleanly when bottom-right or bottom-center is occupied.
+    assert.deepEqual(serialStampRect(frame, [[465, 10, 130, 30]]), [244, 14, 124, 22]);
+    assert.deepEqual(serialStampRect(frame, [[465, 10, 130, 30], [240, 10, 130, 30]]), [72, 14, 124, 22]);
+  });
+
+  it('validates and compares optional placement.date rects and inverts user-space rects across rotations', () => {
+    const withDate = normalizePlacement({
+      page: 0,
+      anchor: 'end',
+      x: 0.156,
+      y: 0.4275,
+      w: 0.3758,
+      h: 0.048,
+      date: { x: 0.6031, y: 0.4527, w: 0.1961, h: 0.0227 },
+    });
+    assert.deepEqual(withDate.date, { x: 0.6031, y: 0.4527, w: 0.1961, h: 0.0227 });
+    assert.equal(samePlacement(withDate, { ...withDate, date: { ...withDate.date } }), true);
+    assert.equal(samePlacement(withDate, { ...withDate, date: { ...withDate.date, x: 0.5 } }), false);
+    assert.equal(samePlacement(withDate, { ...withDate, date: undefined }), false);
+    assert.throws(() => normalizePlacement({ page: 0, anchor: 'end', x: 0.1, y: 0.1, w: 0.2, h: 0.1, date: { x: 0.95, y: 0.1, w: 0.1, h: 0.1 } }), (e) => e.status === 400);
+
+    const cropBox = { x: 10, y: 20, width: 600, height: 800 };
+    for (const rotation of [0, 90, 180, 270]) {
+      const f = visualFrame({ cropBox, rotation });
+      const userPt = toUserSpace(f.matrix, [120, 340]);
+      assert.deepEqual(fromUserSpace(f.matrix, userPt), [120, 340]);
+      const [ux1, uy1] = toUserSpace(f.matrix, [f.width * 0.2, f.height * 0.4]);
+      const [ux2, uy2] = toUserSpace(f.matrix, [f.width * 0.5, f.height * 0.55]);
+      const frac = userRectToFractions(f, [ux1, uy1, ux2, uy2]);
+      assert.ok(Math.abs(frac.x - 0.2) < 1e-6);
+      assert.ok(Math.abs(frac.y - 0.45) < 1e-6);
+      assert.ok(Math.abs(frac.w - 0.3) < 1e-6);
+      assert.ok(Math.abs(frac.h - 0.15) < 1e-6);
+    }
   });
 
   it('puts the date right of the box, or below it when there is no room', () => {

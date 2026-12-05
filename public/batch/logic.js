@@ -21,20 +21,26 @@ export function clampBox({ x, y, w, h }) {
   };
 }
 
+const stripDate = (box) => {
+  if (!box?.date) return box;
+  const { date: _date, ...rest } = box;
+  return rest;
+};
+
 /** Move the box by a fraction of the page, keeping its size. */
 export function moveBox(box, dx, dy) {
-  return { ...box, ...clampBox({ ...box, x: box.x + dx, y: box.y + dy }) };
+  return { ...stripDate(box), ...clampBox({ ...box, x: box.x + dx, y: box.y + dy }) };
 }
 
 /** Center the box on a tap, keeping its size. */
 export function placeBoxAt(box, fx, fy) {
-  return { ...box, ...clampBox({ ...box, x: fx - box.w / 2, y: fy - box.h / 2 }) };
+  return { ...stripDate(box), ...clampBox({ ...box, x: fx - box.w / 2, y: fy - box.h / 2 }) };
 }
 
 /** Resize from the top-left corner, which stays put. The pointer is the new bottom-right. */
 export function resizeBox(box, right, bottom) {
   return {
-    ...box,
+    ...stripDate(box),
     ...clampBox({
       x: box.x,
       y: box.y,
@@ -59,10 +65,15 @@ export function pageOf(placement, pageCount) {
 
 /** The same box, retargeted at a page the signer tapped. */
 export function placementOnPage(placement, pageIndex, pageCount) {
-  return { ...placement, ...anchorFor(pageIndex, pageCount) };
+  return { ...stripDate(placement), ...anchorFor(pageIndex, pageCount) };
 }
 
-export const sameBox = (a, b) => Boolean(a && b) && ['page', 'anchor', 'x', 'y', 'w', 'h'].every((k) => a[k] === b[k]);
+const sameRect = (a, b) => Boolean(a && b) && ['x', 'y', 'w', 'h'].every((k) => a[k] === b[k]);
+
+export const sameBox = (a, b) =>
+  Boolean(a && b) &&
+  ['page', 'anchor', 'x', 'y', 'w', 'h'].every((k) => a[k] === b[k]) &&
+  (a.date == null && b.date == null ? true : sameRect(a.date, b.date));
 
 /** "7 of 23" — position in the queue, counting from 1. */
 export const progressText = (index, total) => `${index + 1} of ${total}`;

@@ -5,6 +5,7 @@ import { decodePngDataUrl } from '../forms/values.js';
 import { DOCUMENT_SCOPES } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
 import { manifestCsv } from './manifest.js';
+import { detectSignaturePlacement } from './detect.js';
 import { cleanFilename, inspectUpload, signedDate, signedFilename, stampDocument, UploadError, validTimeZone } from './pdf.js';
 import { normalizePlacement, samePlacement } from './placement.js';
 
@@ -89,6 +90,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
         if (err instanceof UploadError) return reject(err);
         throw err;
       }
+      const detected = await detectSignaturePlacement(bytes).catch(() => null);
       try {
         return await repo.addBatchDocument({
           batchId: batch.id,
@@ -96,6 +98,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           pdf: bytes,
           sha256: sha256(bytes),
           pageCount,
+          placement: detected,
           maxDocuments: limits.maxFiles,
           maxTotalBytes: limits.maxTotalBytes,
           actorUserId,

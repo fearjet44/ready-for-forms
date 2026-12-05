@@ -7,30 +7,43 @@
 // signature placed on the last page of a 1-page letter lands on the last page of a 2-page one.
 
 export const MIN_BOX = 0.02;
+const MIN_DATE_BOX = 0.01;
 const ANCHORS = ['start', 'end'];
 const round4 = (n) => Math.round(n * 10_000) / 10_000;
 
 const bad = (message) => Object.assign(new Error(message), { status: 400 });
+
+function normalizeRect(r, label, minSize) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) throw bad(`${label} must be an object`);
+  const nums = ['x', 'y', 'w', 'h'].map((k) => r[k]);
+  if (nums.some((n) => typeof n !== 'number' || !Number.isFinite(n))) throw bad(`${label} x, y, w and h must be numbers`);
+  let [x, y, w, h] = nums;
+  if (w < minSize || h < minSize || w > 1 || h > 1) throw bad(`${label} box is too small or too large`);
+  if (x < -0.001 || y < -0.001 || x + w > 1.001 || y + h > 1.001) throw bad(`${label} box must be on the page`);
+  w = round4(w);
+  h = round4(h);
+  x = round4(Math.min(Math.max(x, 0), 1 - w));
+  y = round4(Math.min(Math.max(y, 0), 1 - h));
+  return { x, y, w, h };
+}
 
 /** Validate and canonicalize a placement (rounded to 4 decimals, clamped onto the page). */
 export function normalizePlacement(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) throw bad('placement must be an object');
   if (!ANCHORS.includes(p.anchor)) throw bad('placement.anchor must be "start" or "end"');
   if (!Number.isInteger(p.page) || p.page < 0 || p.page > 9999) throw bad('placement.page must be a page index');
-  const nums = ['x', 'y', 'w', 'h'].map((k) => p[k]);
-  if (nums.some((n) => typeof n !== 'number' || !Number.isFinite(n))) throw bad('placement x, y, w and h must be numbers');
-  let [x, y, w, h] = nums;
-  if (w < MIN_BOX || h < MIN_BOX || w > 1 || h > 1) throw bad('placement box is too small or too large');
-  if (x < -0.001 || y < -0.001 || x + w > 1.001 || y + h > 1.001) throw bad('placement box must be on the page');
-  w = round4(w);
-  h = round4(h);
-  x = round4(Math.min(Math.max(x, 0), 1 - w));
-  y = round4(Math.min(Math.max(y, 0), 1 - h));
-  return { page: p.page, anchor: p.anchor, x, y, w, h };
+  const box = normalizeRect(p, 'placement', MIN_BOX);
+  const out = { page: p.page, anchor: p.anchor, ...box };
+  if (p.date != null) out.date = normalizeRect(p.date, 'placement.date', MIN_DATE_BOX);
+  return out;
 }
 
+const sameRect = (a, b) => Boolean(a && b) && ['x', 'y', 'w', 'h'].every((k) => a[k] === b[k]);
+
 export const samePlacement = (a, b) =>
-  Boolean(a && b) && ['page', 'anchor', 'x', 'y', 'w', 'h'].every((k) => a[k] === b[k]);
+  Boolean(a && b) &&
+  ['page', 'anchor', 'x', 'y', 'w', 'h'].every((k) => a[k] === b[k]) &&
+  (a.date == null && b.date == null ? true : sameRect(a.date, b.date));
 
 /** Turn a page chosen on a document into a placement anchor: the last page counts from the end. */
 export function anchorFor(pageIndex, pageCount) {
@@ -73,4 +86,27 @@ export function placementBox(frame, placement) {
 /** Apply a visual-frame matrix to a point (for tests and diagnostics). */
 export function toUserSpace([a, b, c, d, e, f], [u, v]) {
   return [a * u + c * v + e, b * u + d * v + f];
+}
+
+/** Orthogonal inverse of toUserSpace: map a PDF user-space point into the visual frame (bottom-left origin). */
+export function fromUserSpace([a, b, c, d, e, f], [ux, uy]) {
+  const dx = ux - e;
+  const dy = uy - f;
+  return [a * dx + b * dy, c * dx + d * dy];
+}
+
+/** Convert a PDF user-space rect [x1, y1, x2, y2] into top-left visual fractions { x, y, w, h }. */
+export function userRectToFractions(frame, [x1, y1, x2, y2]) {
+  const [u1, v1] = fromUserSpace(frame.matrix, [x1, y1]);
+  const [u2, v2] = fromUserSpace(frame.matrix, [x2, y2]);
+  const uMin = Math.min(u1, u2);
+  const uMax = Math.max(u1, u2);
+  const vMin = Math.min(v1, v2);
+  const vMax = Math.max(v1, v2);
+  return {
+    x: uMin / frame.width,
+    y: (frame.height - vMax) / frame.height,
+    w: (uMax - uMin) / frame.width,
+    h: (vMax - vMin) / frame.height,
+  };
 }

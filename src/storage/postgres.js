@@ -535,7 +535,7 @@ export class PostgresRepository {
 
   // Batch signing: documents
 
-  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
+  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, placement = null, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
     const bytes = Buffer.from(pdf);
     return this.tx(async (c) => {
       // Locking the batch row serializes concurrent uploads, so the limits hold.
@@ -548,9 +548,9 @@ export class PostgresRepository {
       );
       checkBatchLimits(Number(agg.n), Number(agg.bytes), bytes.length, { maxDocuments, maxTotalBytes });
       const { rows } = await c.query(
-        `INSERT INTO batch_documents (batch_id, position, filename, original_sha256, original_size, original_pdf, page_count)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-        [batchId, agg.last + 1, filename, hash, bytes.length, bytes, pageCount],
+        `INSERT INTO batch_documents (batch_id, position, filename, original_sha256, original_size, original_pdf, page_count, placement)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+        [batchId, agg.last + 1, filename, hash, bytes.length, bytes, pageCount, placement == null ? null : JSON.stringify(placement)],
       );
       const id = Number(rows[0].id);
       await insertAudit(c, {
