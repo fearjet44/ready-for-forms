@@ -1,15 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Batch Sign" />
-    <meta name="theme-color" content="#142033" />
+    <meta name="theme-color" content="#0b111b" />
     <link rel="icon" href="/apple-touch-icon.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/batch/manifest.webmanifest" />
     <title>Batch signing - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/batch/batch.css" />
   </head>
@@ -20,6 +21,7 @@
     </header>
 
     <main id="home" hidden>
+      <div class="micro">Duty Assignment Queue</div>
       <h1>Duty assignment letters</h1>
       <p class="hint">Upload a stack of PDFs, sign each one with a tap, and download the signed set as one ZIP. Export from Word to PDF first — .docx files are not accepted.</p>
       <div class="actions"><button type="button" id="newBatch">New batch</button></div>
@@ -28,9 +30,11 @@
 
     <main id="setup" hidden>
       <p class="crumb"><a href="/batch/">Batches</a> / <span id="setupTitle">Batch</span></p>
+      <div class="micro">Batch Staging &amp; Signature Capture</div>
       <h1 id="setupHeading">New batch</h1>
 
       <section class="card">
+        <div class="micro">Step 1</div>
         <h2>1. Add the PDFs</h2>
         <label class="drop" id="drop">
           <input id="file" type="file" accept=".pdf,application/pdf" multiple />
@@ -42,13 +46,14 @@
       </section>
 
       <section class="card">
+        <div class="micro">Step 2</div>
         <h2>2. Signature</h2>
         <p class="hint">Draw once or upload a signature image for the whole batch. It is stamped as a PNG with the date beside it. Nothing is cryptographically signed.</p>
-        <div class="field">
+        <div class="field" style="margin-bottom: 12px">
           <label for="signerName">Signer</label>
           <input id="signerName" type="text" autocomplete="name" placeholder="A. Testpilot" />
         </div>
-        <div class="field" id="profileField" hidden>
+        <div class="field" id="profileField" style="margin-bottom: 12px" hidden>
           <label for="profile">Saved signature</label>
           <div class="profile-row">
             <select id="profile"></select>
@@ -119,6 +124,7 @@
 
     <div id="pinGate" class="gate" hidden>
       <div class="card">
+        <div class="micro">AC 120-78A Signature Control</div>
         <h2 id="pinGateTitle">Confirm signing PIN</h2>
         <p id="batchPinHint" class="hint" hidden>No signing PIN configured yet. <a href="/account.html">Set your PIN on Account</a> before signing.</p>
         <form id="pinGateForm" autocomplete="off" novalidate>

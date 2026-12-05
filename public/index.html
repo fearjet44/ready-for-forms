@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
     <title>Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -14,13 +16,18 @@
       <span id="mode" class="badge" hidden>DRY RUN</span>
     </header>
     <main>
+      <div class="micro">Fleet &amp; Operations Dispatch</div>
       <h1>Forms</h1>
       <div id="forms" class="form-list" aria-live="polite"></div>
-      <h2>Batch signing</h2>
+      <div class="section-heading">
+        <div class="micro">Duty Assignment Queue</div>
+        <h2>Batch signing</h2>
+      </div>
       <div class="form-list">
         <a class="card" href="/batch/">
           <h2>Duty assignment letters</h2>
-          <div>Sign a stack of exported PDFs, one tap each, and download the signed set as one ZIP.</div>
+          <div class="card-desc">Sign a stack of exported PDFs, one tap each, and download the signed set as one ZIP.</div>
+          <div class="meta">Open batch workspace →</div>
         </a>
       </div>
     </main>

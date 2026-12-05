@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
     <title>Fill form - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -15,7 +17,10 @@
     </header>
     <main id="main">
       <div class="title-row">
-        <h1 id="title">Loading...</h1>
+        <div>
+          <div class="micro">Serialized Operational Form</div>
+          <h1 id="title">Loading...</h1>
+        </div>
         <div id="serialStamp" class="serial-stamp draft" aria-live="polite" hidden>
           <span class="serial-label">Serial no.<small id="serialNote">issued when signed</small></span>
           <strong id="serialValue">DRAFT</strong>
@@ -23,6 +28,7 @@
       </div>
       <form id="form" novalidate></form>
       <section class="card">
+        <div class="micro">Dispatch &amp; Return to Service Sign-Off</div>
         <h2>Send</h2>
         <div class="fields">
           <div class="field full">
@@ -33,13 +39,15 @@
         <p id="signHint" class="hint" hidden></p>
         <div id="signBlock" class="sign-block" hidden>
           <p id="pinMissingHint" class="hint" hidden>No signing PIN configured yet. <a href="/account.html">Set your PIN on Account</a> before signing.</p>
-          <label class="check">
-            <input id="intentConfirm" type="checkbox" />
-            <span id="intentText"></span>
-          </label>
-          <div class="field" style="margin-top: 10px; max-width: 240px">
-            <label for="signPin">Signing PIN (4–8 digits)</label>
-            <input id="signPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter PIN" />
+          <div class="sign-block-grid">
+            <label class="check">
+              <input id="intentConfirm" type="checkbox" />
+              <span id="intentText"></span>
+            </label>
+            <div class="field">
+              <label for="signPin">Signing PIN (4–8 digits)</label>
+              <input id="signPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter PIN" />
+            </div>
           </div>
         </div>
         <div class="actions" style="margin-top: 14px">

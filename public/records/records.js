@@ -101,15 +101,16 @@ function renderRecords(records) {
 
     const shortHash = r.pdfSha256 ? `${r.pdfSha256.slice(0, 12)}…` : '—';
     const serialText = r.serial ? (r.serialStatus === 'void' ? `${r.serial} (void)` : r.serial) : '—';
+    const statusKind = r.status === 'submitted' || r.status === 'emailed' ? 'green' : r.status === 'void' ? 'red' : 'amber';
 
     tr.append(
-      cell(String(r.id)),
-      cell(r.createdAt ? new Date(r.createdAt).toLocaleString() : '—'),
+      cell(String(r.id), 'mono'),
+      cell(r.createdAt ? new Date(r.createdAt).toLocaleString() : '—', 'mono'),
       cell(r.formTitle || r.formId),
-      cell(r.tail || '—'),
-      cell(serialText),
+      cell(r.tail || '—', 'mono'),
+      cell(serialText, 'mono'),
       cell(r.signerName || '—'),
-      cell(r.status),
+      pillCell(r.status, statusKind),
       codeCell(shortHash, r.pdfSha256 || ''),
       actTd,
     );
@@ -154,7 +155,10 @@ function renderDetail(record, audit) {
     const lbl = document.createElement('label');
     lbl.textContent = label;
     const val = document.createElement('div');
-    val.className = 'readonly-val';
+    val.className =
+      label === 'PDF SHA-256' || label === 'Signature SHA-256' || label === 'Serial' || label === 'Tail' || label === 'Signed at'
+        ? 'readonly-val mono'
+        : 'readonly-val';
     val.style.wordBreak = 'break-all';
     val.textContent = value;
     box.append(lbl, val);
@@ -166,10 +170,10 @@ function renderDetail(record, audit) {
   for (const a of audit) {
     const tr = document.createElement('tr');
     tr.append(
-      cell(String(a.id)),
-      cell(a.occurredAt ? new Date(a.occurredAt).toLocaleString() : '—'),
-      cell(a.action),
-      cell(a.actorUserId != null ? String(a.actorUserId) : '—'),
+      cell(String(a.id), 'mono'),
+      cell(a.occurredAt ? new Date(a.occurredAt).toLocaleString() : '—', 'mono'),
+      cell(a.action, 'mono'),
+      cell(a.actorUserId != null ? String(a.actorUserId) : '—', 'mono'),
       codeCell(JSON.stringify(a.details || {})),
     );
     auditBody.append(tr);
@@ -218,9 +222,19 @@ $('closeDetailBtn').addEventListener('click', () => {
   $('detailCard').hidden = true;
 });
 
-function cell(text) {
+function cell(text, className = '') {
   const td = document.createElement('td');
+  if (className) td.className = className;
   td.textContent = text;
+  return td;
+}
+
+function pillCell(text, kind = '') {
+  const td = document.createElement('td');
+  const span = document.createElement('span');
+  span.className = kind ? `pill ${kind}` : 'pill';
+  span.textContent = text;
+  td.append(span);
   return td;
 }
 

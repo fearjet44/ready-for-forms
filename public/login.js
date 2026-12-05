@@ -1,5 +1,8 @@
 import { CSRF_HEADERS } from '/auth.js';
 import { safeNextUrl } from '/logic.js';
+import { mountThemeToggle } from '/theme.js';
+
+mountThemeToggle();
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);

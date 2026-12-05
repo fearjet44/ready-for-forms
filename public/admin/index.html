@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
     <title>Admin - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
@@ -13,10 +15,12 @@
       <span class="spacer"></span>
     </header>
     <main>
+      <div class="micro">Fleet &amp; System Control</div>
       <h1>Administration</h1>
       <div id="adminErr" class="status err" role="alert"></div>
 
       <section class="card">
+        <div class="micro">Crew &amp; Access Control</div>
         <h2>Users</h2>
         <div class="table-wrap">
           <table class="admin-table">
@@ -71,6 +75,7 @@
       </section>
 
       <section class="card">
+        <div class="micro">Automation &amp; Scopes</div>
         <h2>API Tokens (Agents &amp; Integrations)</h2>
         <p class="hint">Scoped Bearer tokens let automated tools read status or stage unsigned batches without bypassing human signing or PIN controls.</p>
         <div id="tokenReveal" class="token-reveal" hidden>
@@ -124,13 +129,14 @@
       </section>
 
       <section class="card">
+        <div class="micro">Tamper-Evident Ledger</div>
         <h2>Audit Chain Integrity</h2>
         <p class="hint">Verify the SHA-256 hash chain across all audit log entries to confirm no records were altered or removed.</p>
         <div class="actions">
           <button type="button" id="verifyAuditBtn">Verify audit chain</button>
         </div>
         <div id="auditVerifyMsg" class="status" role="status"></div>
-        <div id="auditVerifySummary" class="hint" style="margin-top: 10px" hidden></div>
+        <div id="auditVerifySummary" class="hint mono" style="margin-top: 10px" hidden></div>
       </section>
     </main>
     <script type="module" src="/admin/admin.js"></script>
