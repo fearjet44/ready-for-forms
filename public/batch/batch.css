@@ -136,7 +136,8 @@ body.queue-open > main { display: none; }
 
 .q-bar { background: #111820; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
 .q-bar button { flex: 1; }
-#sign { flex: 2.4; min-height: 64px; font-size: 22px; }
+#sign, #qDone { flex: 2.4; min-height: 64px; font-size: 22px; }
+#qDone { background: var(--ok-ink); border-color: var(--ok-ink); }
 .queue .status { margin: 0 12px 8px; }
 
 @media (max-width: 700px) {

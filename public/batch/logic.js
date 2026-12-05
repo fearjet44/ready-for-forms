@@ -76,6 +76,12 @@ export function prevIndex(index) {
   return index > 0 ? index - 1 : -1;
 }
 
+/** True when the signer has finished the current document and can leave the queue via Done. */
+export function showDoneButton(documents, index) {
+  if (!Array.isArray(documents) || documents[index]?.status !== 'signed') return false;
+  return nextIndex(documents, index) < 0 || documents.every((d) => d.status === 'signed' || d.status === 'skipped');
+}
+
 /**
  * A file the page can tell is not a PDF before uploading it. Anything else goes to the server,
  * which decides from the bytes. Returns the message to show, or '' when the file should be sent.

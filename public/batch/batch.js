@@ -1,5 +1,6 @@
 import * as pdfjs from '/vendor/pdfjs/legacy/build/pdf.min.mjs';
 import { CSRF_HEADERS, redirectToLogin, renderNav, requireAuth } from '/auth.js';
+import { drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
   DEFAULT_PLACEMENT,
   moveBox,
@@ -12,6 +13,7 @@ import {
   progressText,
   resizeBox,
   sameBox,
+  showDoneButton,
 } from '/batch/logic.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/legacy/build/pdf.worker.min.mjs';
@@ -266,7 +268,7 @@ $('useSaved').addEventListener('click', async () => {
 
 $('saveSig').addEventListener('click', async () => {
   const signature = pad.png();
-  if (!signature) return msg($('setupMsg'), 'Draw the signature first.');
+  if (!signature) return msg($('setupMsg'), 'Draw or upload a signature first.');
   const signerName = $('signerName').value.trim();
   if (!signerName) return msg($('setupMsg'), 'Enter the signer name.');
   $('saveSig').disabled = true;
@@ -309,10 +311,11 @@ function mountPad(canvas) {
   const ctx = canvas.getContext('2d');
   let drawing = false;
   let dirty = false;
+  let uploadedPng = '';
   const paint = () => {
     const ratio = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    const snapshot = dirty ? canvas.toDataURL('image/png') : '';
+    const snapshot = !uploadedPng && dirty ? canvas.toDataURL('image/png') : '';
     canvas.width = Math.max(1, Math.round(rect.width * ratio));
     canvas.height = Math.max(1, Math.round(rect.height * ratio));
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -320,7 +323,11 @@ function mountPad(canvas) {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#0b1a5c';
-    if (snapshot) {
+    if (uploadedPng) {
+      const img = new Image();
+      img.onload = () => drawFittedImage(ctx, img, rect.width, rect.height);
+      img.src = uploadedPng;
+    } else if (snapshot) {
       const img = new Image();
       img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height);
       img.src = snapshot;
@@ -331,6 +338,7 @@ function mountPad(canvas) {
     return [e.clientX - r.left, e.clientY - r.top];
   };
   canvas.addEventListener('pointerdown', (e) => {
+    if (uploadedPng) uploadedPng = '';
     drawing = true;
     canvas.setPointerCapture(e.pointerId);
     ctx.beginPath();
@@ -347,8 +355,14 @@ function mountPad(canvas) {
   requestAnimationFrame(paint);
   window.addEventListener('orientationchange', () => setTimeout(paint, 300));
   return {
-    png: () => (dirty ? canvas.toDataURL('image/png') : ''),
+    png: () => uploadedPng || (dirty ? canvas.toDataURL('image/png') : ''),
+    loadDataUrl: (dataUrl) => {
+      uploadedPng = dataUrl;
+      dirty = true;
+      paint();
+    },
     clear: () => {
+      uploadedPng = '';
       dirty = false;
       paint();
     },
@@ -357,6 +371,19 @@ function mountPad(canvas) {
 }
 const pad = mountPad($('pad'));
 $('clearPad').addEventListener('click', () => pad.clear());
+$('uploadSig').addEventListener('click', () => $('sigFile').click());
+$('sigFile').addEventListener('change', async () => {
+  const file = $('sigFile').files?.[0];
+  $('sigFile').value = '';
+  if (!file) return;
+  try {
+    const png = await imageFileToSignaturePng(file);
+    pad.loadDataUrl(png);
+    msg($('setupMsg'), '');
+  } catch (err) {
+    msg($('setupMsg'), err.message);
+  }
+});
 
 // ---------- Queue ----------
 
@@ -409,8 +436,12 @@ function setPressed() {
 function updateQueueButtons() {
   const doc = state.doc;
   const signed = doc.status === 'signed';
+  const done = showDoneButton(state.documents, state.index);
+  $('sign').hidden = done;
   $('sign').disabled = signed || state.busy;
   $('sign').textContent = signed ? 'Signed' : 'Sign';
+  $('qDone').hidden = !done;
+  $('qDone').disabled = state.busy;
   $('skip').disabled = doc.status !== 'pending' || state.busy;
   $('skip').textContent = doc.status === 'skipped' ? 'Skipped' : 'Skip';
   $('docPrev').disabled = prevIndex(state.index) < 0;
@@ -589,6 +620,7 @@ function go(index) {
 $('docPrev').addEventListener('click', () => go(prevIndex(state.index)));
 $('docNext').addEventListener('click', () => go(nextIndex(state.documents, state.index)));
 $('qClose').addEventListener('click', () => (location.hash = `#/b/${state.batch.id}`));
+$('qDone').addEventListener('click', () => (location.hash = ''));
 
 async function sign() {
   if (state.busy || state.doc.status === 'signed') return;
@@ -629,7 +661,7 @@ async function sign() {
     if (n >= 0) go(n);
     else {
       await openDoc(state.index);
-      msg($('qMsg'), `Signed ${out.document.serial}. That's the last letter — download the ZIP.`, 'ok');
+      msg($('qMsg'), `Signed ${out.document.serial}. That's the last letter — tap Done to return to the menu, or download the ZIP.`, 'ok');
       $('qZip').hidden = false;
     }
   } catch (err) {

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   DEFAULT_PLACEMENT,
   MIN_BOX,
@@ -15,7 +16,9 @@ import {
   progressText,
   resizeBox,
   sameBox,
+  showDoneButton,
 } from '../../public/batch/logic.js';
+import { dataUrlByteLength, fitSignatureSize, isSupportedSignatureFile } from '../../public/sig-image.js';
 
 describe('batch queue logic', () => {
   it('keeps a dragged or tapped box on the page', () => {
@@ -57,5 +60,39 @@ describe('batch queue logic', () => {
     assert.match(obviousNonPdf({ name: 'notes.txt', type: 'text/plain' }), /is not a PDF/);
     assert.equal(obviousNonPdf({ name: 'Letter.PDF', type: '' }), '');
     assert.equal(obviousNonPdf({ name: 'no-extension', type: 'application/pdf' }), '');
+  });
+
+  it('shows Done when the last (or all) batch document is signed', () => {
+    assert.equal(showDoneButton([{ status: 'pending' }], 0), false);
+    assert.equal(showDoneButton([{ status: 'signed' }, { status: 'pending' }], 0), false);
+    assert.equal(showDoneButton([{ status: 'signed' }, { status: 'signed' }], 1), true);
+    assert.equal(showDoneButton([{ status: 'signed' }, { status: 'skipped' }], 0), true);
+    assert.equal(showDoneButton([{ status: 'pending' }, { status: 'signed' }], 1), true);
+    assert.equal(showDoneButton([], 0), false);
+  });
+
+  it('validates supported signature image files, fits dimensions without upscaling, and measures data URLs', () => {
+    assert.equal(isSupportedSignatureFile({ name: 'sig.png', type: 'image/png' }), true);
+    assert.equal(isSupportedSignatureFile({ name: 'sig.JPG', type: '' }), true);
+    assert.equal(isSupportedSignatureFile({ name: 'sig.webp', type: 'image/webp' }), true);
+    assert.equal(isSupportedSignatureFile({ name: 'sig.gif', type: 'image/gif' }), true);
+    assert.equal(isSupportedSignatureFile({ name: 'doc.pdf', type: 'application/pdf' }), false);
+    assert.equal(isSupportedSignatureFile(null), false);
+
+    assert.deepEqual(fitSignatureSize(300, 100), { width: 300, height: 100 });
+    assert.deepEqual(fitSignatureSize(1800, 600), { width: 900, height: 300 });
+    assert.deepEqual(fitSignatureSize(1200, 800), { width: 480, height: 320 });
+    assert.equal(fitSignatureSize(0, 100), null);
+
+    // "hello" base64 = "aGVsbG8=" -> 5 bytes
+    assert.equal(dataUrlByteLength('data:image/png;base64,aGVsbG8='), 5);
+    assert.equal(dataUrlByteLength('not-a-data-url'), 0);
+  });
+
+  it('batch HTML exposes the Done button and signature file input', () => {
+    const html = readFileSync(new URL('../../public/batch/index.html', import.meta.url), 'utf8');
+    assert.match(html, /id="qDone"/);
+    assert.match(html, /id="sigFile"/);
+    assert.match(html, /id="uploadSig"/);
   });
 });
