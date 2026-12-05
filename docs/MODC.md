@@ -10,7 +10,7 @@ This repository is itself a valid MODC app store:
 
 - `omarchy-app-store.yml` — store metadata at the repo root.
 - `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, generated password enabled, extra open port `3412` for the read-only bot API).
-- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.1`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
+- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.2`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
 - `ready-for-forms/icon.svg` — plain-text SVG app icon matching the iPad tile.
 - `Dockerfile` and `.github/workflows/container.yml` — builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io`).
 
@@ -28,7 +28,7 @@ Key MODC details:
 MODC's **Add by link** clones a public HTTPS Git repository and pulls the container image from GHCR.
 
 1. Make sure this GitHub repository is **public**.
-2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.1`.
+2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.2`.
 3. After the first build, make the GHCR package public if GitHub created it as private:
    **GitHub → Packages → `ready-for-forms` → Package settings → Change visibility → Public**.
 
@@ -139,61 +139,106 @@ npm run serial-scope -- N602AB --start 123
 
 ---
 
-## 5b. Bot read access (read-only API on port 3412)
+## 5b. Bot API on port 3412
 
-MODC's sign-in gateway on `3410` only admits signed-in browsers, so bots can't use it. For them the app has a
-second, separate listener: a **read-only, token-authenticated** API on port `3412` (container port `3001`). It is
-the same pattern bot-relay-mcp uses for its direct port.
+MODC's sign-in gateway on `3410` only admits signed-in browsers (it answers a bot's request with a `302` to MODC
+sign-in), so bots can't use the app's normal routes. For them the app has a second, separate listener: a
+**bearer-token** API on port `3412` (container port `3001`). It is the same pattern bot-relay-mcp uses for its
+direct port. **Signing stays on the iPad: no route here can sign, approve, release, skip, void, edit or delete a
+batch or a document, whatever token is used.** Signing, skipping and placement refuse Bearer tokens on the main app
+too.
 
-- **Off by default.** It does not even listen until `BOT_READ_TOKEN_SHA256` is set to a valid SHA-256 hex digest.
-- **GET and HEAD only.** Any other method gets `405`. There is no signing, upload, skip, void or delete route.
-- **Metadata only.** No PDFs (original, preview, signed or ZIP), no signature images or hashes, no placement
-  data, no error text, no form submissions. `filename` is always included so a queue entry can be matched to a
-  letter; duty-assignment filenames can contain pilot names, so treat the token like a records credential.
-- **Token auth.** `Authorization: Bearer <token>`. The server holds only the SHA-256 of the token and compares
-  digests with `crypto.timingSafeEqual`. After 5 bad tokens from one address in 10 minutes it answers `429` for the
-  rest of the window. The address is the TCP peer address; `X-Forwarded-For` is never trusted.
-- **Check order.** Method (`405`), then token (`401`/`429`), then path (`404`), so an unauthenticated caller can't
-  learn which paths exist.
+- **Off by default.** The listener starts only when `BOT_API_ENABLED=1` or a valid `BOT_READ_TOKEN_SHA256` is set.
+- **Two kinds of token.**
+  - **Scoped tokens** issued by an admin (`POST /api/admin/tokens`, or the Admin page) to a user; stored hashed in
+    the database, revocable, optionally expiring. The scopes that mean anything here:
+
+    | Scope | Allows |
+    | --- | --- |
+    | `bot:read` or `batch:read` | `GET` status, queue and batch metadata |
+    | `batch:prepare` | create an empty batch; upload a PDF into a pending batch |
+    | `batch:download` | download a **signed** PDF by document id |
+
+    Scopes are independent: `batch:prepare` does not let a token read or download, and `batch:download` does not let
+    it upload. Give a bot only what it needs. A token with none of these scopes (for example `forms:read`) is
+    refused here with `401`.
+  - **Legacy static read token** (`BOT_READ_TOKEN_SHA256`, a SHA-256 digest): the read routes only. It can never
+    upload or download (`403`).
+- **Who acts.** Uploads and downloads are attributed to the token's user in the audit log (`actor_user_id`), with
+  `"via": "bot-api"` in the details (`batch.create`, `batch.document.upload`, `batch.document.reject`,
+  `batch.document.download`). For `batch:prepare` the user must hold the admin, pilot or mechanic role, as for
+  uploads from the signed-in app (otherwise `403`). Suggest a dedicated user such as "Pilot Records bot" and treat
+  its password as unused. A revoked token, an expired token or a deactivated user is `401`.
+- **Methods.** `GET`/`HEAD` plus exactly three `POST`/`GET` write-scope routes (below). Everything else is `405`.
+  `HEAD` is refused on the download route so a probe can't trigger an audited download.
+- **Metadata routes carry no PDFs**, no signature images or hashes, no placement data, no error text, no form
+  submissions. `filename` is always included so a queue entry can be matched to a letter; duty-assignment filenames
+  can contain pilot names, so treat every token like a records credential.
+- **Rate limits.** After 5 bad tokens from one address in 10 minutes the listener answers `429` for the rest of the
+  window (a valid token without the needed scope is `403`, not a bad token). Creating batches is limited to 10 per
+  address per 10 minutes. The address is the TCP peer address; `X-Forwarded-For` is never trusted.
+- **Check order.** Method (`405`), token (`401`/`429`), route (`404`/`405`), then scope and role (`403`), so an
+  unauthenticated caller can't learn which paths exist.
+- **Same rules as the signed-in upload.** Uploads use the same batch service: `BATCH_MAX_FILES`,
+  `BATCH_MAX_FILE_MB`, `BATCH_MAX_TOTAL_MB`, PDF validation (encrypted, unreadable, empty and over-long PDFs are
+  refused), file-name cleaning and the same audit records (file names are never written to the audit log). The bot
+  path additionally requires the body to start with the `%PDF-` magic bytes.
 - **Network.** MODC opens `3412/tcp` in the firewall for all interfaces, and the API is plain HTTP. On a tailnet the
   WireGuard link encrypts it. If the server is also on a LAN you don't trust, restrict `3412` to the `tailscale0`
-  interface in the firewall. The token is the only credential.
+  interface in the firewall.
 
 ### Endpoints
 
-| Route | Returns |
-| --- | --- |
-| `GET /api/bot/status` | `{ ok, version, dryRun, db, batchEnabled, queue: { pendingDocuments, signingDocuments, skippedDocuments, openBatches }, lastSignedAt }` |
-| `GET /api/bot/queue` | `{ totals: { pending, signing, skipped }, batches: [{ batchId, createdAt, signerName, documents: [{ documentId, position, filename, pageCount, status, originalSha256, claimedAt, hasError }] }] }`, covering documents still unsigned in the latest 50 batches |
-| `GET /api/bot/batches` | `{ batches: [{ batchId, kind, serialScope, createdAt, updatedAt, signerName, counts }] }` for the latest 50 batches |
-| `GET /api/bot/batches/:id` | `{ batch, documents }`; each document has the queue fields plus `signedAt`, `serial` and `signedSha256` |
+| Route | Scope | Returns |
+| --- | --- | --- |
+| `GET /api/bot/status` | read | `{ ok, version, scopes, dryRun, db, batchEnabled, queue: { pendingDocuments, signingDocuments, skippedDocuments, openBatches }, lastSignedAt }` (`scopes` are the caller's own: `["bot:read"]` for the static token) |
+| `GET /api/bot/queue` | read | `{ totals: { pending, signing, skipped }, batches: [{ batchId, createdAt, signerName, documents: [{ documentId, position, filename, pageCount, status, originalSha256, claimedAt, hasError }] }] }`, covering documents still unsigned in the latest 50 batches |
+| `GET /api/bot/batches` | read | `{ batches: [{ batchId, kind, serialScope, createdAt, updatedAt, signerName, counts }] }` for the latest 50 batches |
+| `GET /api/bot/batches/:id` | read | `{ batch, documents }`; each document has the queue fields plus `signedAt`, `serial` and `signedSha256` |
+| `POST /api/bot/batches` | `batch:prepare` | `201 { batch }`: a new, empty, pending batch. Optional `?timezone=<IANA name>` (default `UTC`) |
+| `POST /api/bot/batches/:id/documents?name=<file name>.pdf` | `batch:prepare` | `201 { document }` (queue fields plus `batchId`). Body is the raw PDF with `Content-Type: application/pdf`, one file per request |
+| `GET /api/bot/documents/:id/signed.pdf` | `batch:download` | `200` the signed PDF (`Content-Disposition: attachment`, `Cache-Control: no-store`), by document id |
+
+Status codes for upload and download: `400` missing `?name=`; `401` no, wrong, revoked or expired token; `403`
+missing scope or a role that may not upload; `404` unknown batch or document; `405` wrong method; `409` the batch
+already has a signed or signing document (upload into a new batch) or `batch_full` (more than `BATCH_MAX_FILES`), or
+the document is not signed yet (download); `413` over `BATCH_MAX_FILE_MB` (also when streamed without a
+`Content-Length`) or `batch_too_large` (over `BATCH_MAX_TOTAL_MB`); `415` not `application/pdf`, or not a PDF; `422` an
+unusable PDF (encrypted, empty, unreadable, no pages or too many pages); `429` throttled. Error bodies are
+`{ "error": "...", "code": "..." }`. A **pending** batch is one where nothing has been signed or is being signed. A
+failed upload leaves the batch untouched.
 
 ### Setting it up
 
-1. Generate a token on the machine that will use it and keep it in a `0600` file. Never paste it into a chat,
-   issue, PR or log:
+1. Make sure an admin exists. Since login arrived, the first boot creates one from `ADMIN_EMAIL` and
+   `ADMIN_PASSWORD` (optionally `ADMIN_NAME`, `ADMIN_PIN`) in the app's `.env`, only while no users exist; or run
+   `npm run create-admin` in the container. Remove the password from `.env` afterwards.
+2. As that admin, create the bot's user (Admin page, role `mechanic` is enough for uploads) and issue it tokens with
+   `POST /api/admin/tokens` (`{ userId, name, scopes, expiresInDays? }`). The raw token (`r4f_...`) is shown once:
+   write it to a `0600` file and never paste it into a chat, issue, PR or log:
 
    ```bash
    umask 077
-   openssl rand -hex 32 > ~/bot-relay-secrets/ready-for-forms-bot-read.token
-   # the digest for .env: hash the token without its trailing newline
-   tr -d '\n' < ~/bot-relay-secrets/ready-for-forms-bot-read.token | sha256sum | cut -d' ' -f1
+   # paste the token into the file, e.g. ~/bot-relay-secrets/ready-for-forms-bot-prepare.token
    ```
 
-   Bots send the token itself as the Bearer value (`$(cat <file>)` drops the newline).
-2. Put only the digest in the app's `.env` on the MODC server (`BOT_READ_TOKEN_SHA256=<64 hex characters>`) and
-   restart **Ready 4 Forms** in MODC. Updating to this version may ask you to approve the extra open
-   port.
-3. From a tailnet machine:
+3. Start the listener: keep `BOT_READ_TOKEN_SHA256` set, or add `BOT_API_ENABLED=1` to `.env`, and restart
+   **Ready 4 Forms** in MODC. Updating to this version may ask you to approve the extra open port.
+4. From a tailnet machine:
 
    ```bash
-   curl -H "Authorization: Bearer $(cat ~/bot-relay-secrets/ready-for-forms-bot-read.token)" \
-     http://<server-tailscale-name>:3412/api/bot/status
+   T=$(cat ~/bot-relay-secrets/ready-for-forms-bot-prepare.token)
+   B=$(curl -s -X POST -H "Authorization: Bearer $T" http://<server-tailscale-name>:3412/api/bot/batches | jq .batch.batchId)
+   curl -X POST -H "Authorization: Bearer $T" -H 'Content-Type: application/pdf' --data-binary @letter.pdf \
+     "http://<server-tailscale-name>:3412/api/bot/batches/$B/documents?name=letter.pdf"
+   curl -OJ -H "Authorization: Bearer $(cat ~/bot-relay-secrets/ready-for-forms-bot-download.token)" \
+     http://<server-tailscale-name>:3412/api/bot/documents/<id>/signed.pdf
    ```
 
    (On the shared box, use `ts-curl` instead of `curl`.)
 
-To rotate, generate a new token, replace the digest in `.env` and restart. Removing the variable turns the API off.
+To rotate or cut off a bot, revoke its token on the Admin page (or `POST /api/admin/tokens/:id/revoke`). For the
+legacy static token, replace or remove its digest in `.env` and restart.
 
 ---
 
