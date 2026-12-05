@@ -55,8 +55,8 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
   return {
     limits,
 
-    async createBatch({ timezone, actorUserId = null } = {}) {
-      return repo.createBatch({ serialScope: BATCH_SCOPE, timezone: validTimeZone(timezone) ? timezone : 'UTC', createdBy: actorUserId });
+    async createBatch({ timezone, actorUserId = null, via = null } = {}) {
+      return repo.createBatch({ serialScope: BATCH_SCOPE, timezone: validTimeZone(timezone) ? timezone : 'UTC', createdBy: actorUserId, via });
     },
 
     listBatches: () => repo.listBatches({ limit: 50 }),
@@ -67,7 +67,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     },
 
     /** Validate and store one uploaded PDF. Rejections are audited (without the file name). */
-    async upload(batchId, { filename, bytes, actorUserId = null }) {
+    async upload(batchId, { filename, bytes, actorUserId = null, via = null }) {
       const batch = await batchOr404(batchId);
       const name = cleanFilename(filename);
       const reject = async (err) => {
@@ -76,7 +76,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           action: 'batch.document.reject',
           entityType: 'batch',
           entityId: batch.id,
-          details: { code: err.code, size: bytes?.length ?? 0 },
+          details: { code: err.code, size: bytes?.length ?? 0, ...(via ? { via } : {}) },
         });
         throw Object.assign(err, { expose: true });
       };
@@ -97,6 +97,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           maxDocuments: limits.maxFiles,
           maxTotalBytes: limits.maxTotalBytes,
           actorUserId,
+          via,
         });
       } catch (err) {
         if (err.code === 'batch_full' || err.code === 'batch_too_large') return reject(err);
@@ -105,9 +106,9 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     },
 
     /** Audit an upload refused before its bytes were read (too large). */
-    async rejectOversize(batchId, size, { actorUserId = null } = {}) {
+    async rejectOversize(batchId, size, { actorUserId = null, via = null } = {}) {
       const batch = await batchOr404(batchId);
-      await repo.appendAudit({ actorUserId, action: 'batch.document.reject', entityType: 'batch', entityId: batch.id, details: { code: 'too_large', size } });
+      await repo.appendAudit({ actorUserId, action: 'batch.document.reject', entityType: 'batch', entityId: batch.id, details: { code: 'too_large', size, ...(via ? { via } : {}) } });
     },
 
     listSigners: () => repo.listSignerProfiles(),
@@ -172,7 +173,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     },
 
     /** Signed copy for download (audited). */
-    async signedCopy(batchId, documentId, { actorUserId = null } = {}) {
+    async signedCopy(batchId, documentId, { actorUserId = null, via = null } = {}) {
       const doc = await documentOr404(batchId, documentId);
       if (doc.status !== 'signed') throw httpError(409, 'This document is not signed yet');
       const pdf = await repo.getBatchDocumentPdf(doc.id, 'signed');
@@ -181,7 +182,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
         action: 'batch.document.download',
         entityType: 'batch_document',
         entityId: doc.id,
-        details: { batchId: doc.batchId, serial: doc.serial, signedSha256: doc.signedSha256 },
+        details: { batchId: doc.batchId, serial: doc.serial, signedSha256: doc.signedSha256, ...(via ? { via } : {}) },
       });
       return { doc, pdf, filename: signedFilename(doc.serial, doc.filename) };
     },
