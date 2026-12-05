@@ -52,6 +52,7 @@ export function renderNav(user, headerEl = document.querySelector('header.top'))
   const links = [
     ['Forms', '/'],
     ['Batch', '/batch/'],
+    ['Records', '/records/'],
     ['Account', '/account.html'],
   ];
   if (user.role === 'admin') links.push(['Admin', '/admin/']);

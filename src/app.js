@@ -10,6 +10,7 @@ import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
+import { recordsRoutes } from './records/routes.js';
 import { renderForm, submitForm } from './submit.js';
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -138,6 +139,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ],
     ['GET', /^\/apple-touch-icon\.png$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, body: appIconPng() })],
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
+    ...recordsRoutes({ repo, registry, requireAuth }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 

@@ -18,21 +18,22 @@ dependency, not by date.
     `2AB 000123` issued at sign time by the transactional allocator. Drafts never consume a
     number.
 - **Batch signing.** A stack of exported duty-assignment PDFs, one signature placed for the
-  batch, and one tap per letter. Each letter gets a `DA-0001` serial from its own scope,
+  batch (auto-detected from AcroForm/anchor labels or manually adjusted), and one tap per letter.
+  Each letter gets a `DA-0001` serial from its own scope stamped in bottom-right clear space,
   separate from the Tech Log counters. The signed set downloads as one ZIP with a manifest.
   See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md). Filing the PDFs to Dropbox is later.
-
-## M1: logins, PIN and audit (AC 120-78A)
-
-- Admin-managed user accounts and session login, replacing the shared `ACCESS_CODE`.
-- A per-user signing PIN (hashed, with lockout), re-entered at every sign action.
-- Each signature binds the authenticated signer, intent to sign, timestamp and record. The
-  serial issue and submission audit rows carry the signer (`issued_by` / `actor_user_id` are
-  already in the schema).
-- Signed PDFs are flattened and hashed. The audit trail is hash-chained for tamper evidence,
-  and records can be retrieved by tail and date.
-- These cover the AC 120-78A electronic signature and recordkeeping elements: identification,
-  intent, association, integrity and retention.
+- **M1: logins, PIN and audit (AC 120-78A).**
+  - Admin-managed user accounts, DB-backed sessions (`r4f_session`), CSRF protection, and scoped
+    Bearer API tokens (`bot:read`, `batch:read`, `batch:prepare`, `batch:download`, `records:read`,
+    `forms:read`), replacing the shared `ACCESS_CODE` and `BATCH_PASSCODE`.
+  - A per-user signing PIN (scrypt-hashed with failed-attempt lockout and admin unlock/reset),
+    verified with explicit signature intent on Form 1 and Batch Signing.
+  - Signed PDFs are flattened, hashed, and stored immutably on `submissions` (`retainPdf`, DB
+    immutability triggers) for retrieval by tail, form, serial, status, and date on `/records/`.
+  - `audit_log` is append-only and canonical SHA-256 hash-chained across every mutation, with
+    verification via `GET /api/audit/verify`, the Admin UI, and `npm run verify-audit`.
+  - Covers the AC 120-78A electronic signature and recordkeeping elements: identification,
+    intent, association, integrity and retention.
 
 ## M2: serials and the form/org configure page
 

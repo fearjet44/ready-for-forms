@@ -8,12 +8,8 @@ renders the official PDF and emails it (via Postmark) to the right people. Forms
 by files, records go to Postgres, and serial numbers are allocated transactionally so a
 number is never issued twice.
 
-**Status: milestone M0, the Form 1 test-drive fixes, and batch signing.** M0 is the foundation: a
-multi-form registry, PDF fill, mail, the storage layer and the Render Blueprint. Form 1 now has
-single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at
-signing. Batch signing lets the Chief Pilot sign a stack of exported duty-assignment PDFs on an
-iPad and download the signed set as one ZIP. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md)
-and the [roadmap](ROADMAP.md).
+**Status: M0, Form 1 test-drive fixes, Batch Signing, and M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention) are complete.**
+M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Quick start
 
@@ -30,8 +26,10 @@ Other scripts:
 
 | Script | Purpose |
 | --- | --- |
-| `npm start` | Production start (`src/server.js`). Runs pending migrations on boot. |
+| `npm start` | Production start (`src/server.js`). Runs pending migrations on boot and optional first-boot admin bootstrap. |
 | `npm run migrate` | Apply pending SQL migrations to `DATABASE_URL` (or `DB_PATH`). |
+| `npm run create-admin` | Create an initial user/admin via CLI without starting the web server (`--email`, `--password`, `--name`, `--pin`, `--role`). |
+| `npm run verify-audit` | Read-only verification of the SHA-256 hash chain across all `audit_log` entries (exits `0` if valid, `1` on tamper/gap). |
 | `npm run extract-fields -- <pdf>` | List a PDF's AcroForm field names, types and rects. |
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
 | `npm run sample` | Dry-run CDC Attachment A samples (self and on-behalf) with fake data into `OUT_DIR`. Sends nothing. |
@@ -46,10 +44,15 @@ All configuration comes from environment variables. Nothing secret is committed;
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PORT` / `HOST` | `3000` / `0.0.0.0` | Render injects `PORT`. |
+| `PORT` / `HOST` | `3000` / `0.0.0.0` | Listen port and bind address. |
 | `DRY_RUN` | **on** | On unless explicitly `0`/`false`/`no`/`off` (any case). This one value drives both sending and the UI button label: "Create PDF (dry run)" or "Create PDF & send". In dry run, PDFs are written to `OUT_DIR` and returned for download, and nothing is emailed. |
 | `OUT_DIR` | `out` | Where dry-run PDFs go. This is on the ephemeral disk on Render. |
-| `ACCESS_CODE` | — | Secret, optional shared crew PIN. When set, the form pages show a blocking overlay until the code is accepted (see below). |
+| `SESSION_HOURS` | `12` | Browser login session lifetime (rolling/DB-backed `r4f_session` cookie). |
+| `COOKIE_SECURE` | auto | Set `true` behind TLS reverse proxies, `false` for plain HTTP LAN/tailnet dev, or leave blank to auto-detect from HTTPS / `X-Forwarded-Proto`. |
+| `PIN_MAX_ATTEMPTS` | `5` | Consecutive failed signing PIN entries before lockout. |
+| `PIN_LOCKOUT_MINUTES` | `15` | Duration of a signing PIN lockout (admins can unlock earlier on `/admin/`). |
+| `BATCH_PIN_MINUTES` | `60` | How long a verified batch signing PIN session remains unlocked before re-prompting. |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` / `ADMIN_PIN` | — | Optional first-boot admin bootstrap. Ignored once any user exists in the database. Remove `ADMIN_PASSWORD` / `ADMIN_PIN` from `.env` after bootstrap. |
 | `DEFAULT_TO_EMAIL` | — | Optional. Pre-fills **Email to** (e.g. `fltdocs@yourdomain`). Users can edit or clear it, and a blank Email to means download only. |
 | `MAIL_PROVIDER` | `postmark` | `postmark` or `smtp`. Any other value is reported as missing config in live mode. |
 | `MAIL_FROM` | — | Required live. Confirmed Postmark Sender Signature or SMTP sender address. |
@@ -61,11 +64,9 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `SMTP_SECURE` | auto | Optional boolean (`true` on port `465`, `false` otherwise). |
 | `SMTP_USER` / `SMTP_PASS` | — | Optional SMTP credentials (omit both for unauthenticated internal relays). |
 | `SMTP_TLS_REJECT_UNAUTHORIZED` | `true` | Set to `false` only for internal SMTP servers using self-signed certificates. |
-| `DATABASE_URL` | — | Secret. `postgres://` / `postgresql://` URL. This is the production store. |
+| `DATABASE_URL` | — | Secret. `postgres://` / `postgresql://` URL. This is the production store (required for user auth, serials, batch signing, and audit). |
 | `DB_PATH` | `./data/dev.sqlite` | SQLite file, used **only when `DATABASE_URL` is unset**. `:memory:` works. |
 | `PG_POOL_MAX` | `5` | Postgres pool size. Keep it small on free-tier databases. |
-| `BATCH_PASSCODE` | — | Secret. Gates `/batch/` when set to 8 or more characters. Unset, or shorter, and batch signing stays off. Not the forms PIN. |
-| `BATCH_SESSION_HOURS` | `12` | How long a batch unlock lasts. |
 | `BATCH_MAX_FILES` / `BATCH_MAX_FILE_MB` / `BATCH_MAX_TOTAL_MB` | `50` / `5` / `50` | Per-batch upload limits. |
 | `BOT_API_ENABLED` | — | `1` starts the bot listener so admin-issued scoped API tokens (`bot:read`, `batch:read`, `batch:prepare`, `batch:download`) work on it. See [docs/MODC.md](docs/MODC.md#5b-bot-api-on-port-3412). |
 | `BOT_READ_TOKEN_SHA256` | — | Legacy static, **read-only** bot token: the SHA-256 hex digest (never the token). A valid digest also starts the listener. It can never upload or download. |
@@ -89,45 +90,49 @@ migrations/{postgres,sqlite}/NNN_*.sql         schema, applied on boot / npm run
 
 ### Request flow
 
-1. `GET /api/config` returns `{ defaultTo, accessCodeRequired, dryRun, mailReady }`, always
+1. `GET /api/config` returns `{ defaultTo, dryRun, mailReady, authRequired, setupRequired }`, always
    `no-store`. The pages re-read it on Safari's back/forward-cache `pageshow` and whenever the
    tab becomes visible, so the DRY_RUN button label is never stale.
-2. `GET /api/forms` lists forms, each with its UI path. CDC Attachment A has its own page
+2. `POST /api/auth/login` creates a DB-backed `r4f_session` cookie (`HttpOnly`, `SameSite=Strict`,
+   `Secure` behind HTTPS), with CSRF protection (`X-R4F-CSRF: 1`) required on browser state changes.
+3. `GET /api/forms` lists forms, each with its UI path. CDC Attachment A has its own page
    (`/forms/cdc-attachment-a/`); other forms use the generic `fill.html`.
    `GET /api/forms/:id` returns the definition that drives the generic UI.
-3. `POST /api/unlock` checks `ACCESS_CODE` (see below).
 4. `POST /api/forms/:id/render` with `{ values }` returns the filled PDF (preview). Serialized
    forms carry a red **DRAFT** stamp. No serial number is allocated.
-5. `POST /api/forms/:id/submit` with `{ values, to, unlockToken }` is the **sign action**:
-   - validates (a 400 response lists the problems as `Check: …`). Forms with a `signing` stage
-     also need that signature, and per-tail serialized forms need a valid tail;
-   - renders the PDF and writes a `submissions` row with the template hash;
+5. `POST /api/forms/:id/submit` with `{ values, to, pin, intentConfirmed }` is the **sign action**:
+   - validates inputs, signature presence, explicit `intentConfirmed`, and per-user signing `pin`
+     when `signing.requirePin` is set;
+   - renders the flattened PDF and writes a `submissions` row with the template hash and signer
+     attribution (`signer_name`, `signed_at`, `signature_intent`, `signature_sha256`);
    - for serialized forms, issues the next serial through the transactional allocator, linked to
-     the submission, stamps it on the PDF, and records the final PDF SHA-256;
+     the submission, stamps it on the PDF, and records the final PDF SHA-256 (plus immutable
+     `signed_pdf` bytes when `retainPdf !== false`);
    - delivers the PDF. In dry run it writes it to `OUT_DIR`. A blank To means download only.
-     In live mode it emails via Postmark, and refuses if mail config is missing;
-   - returns `{ subject, filename, dryRun | emailed | error, pdfBase64, pdfSha256, serial, submissionId }`.
+     In live mode it emails via Postmark or SMTP, and refuses if mail config is missing;
+   - returns `{ subject, filename, dryRun | emailed | error, pdfBase64, pdfSha256, serial, submissionId, signerName, signedAt, signatureSha256 }`.
      The PDF is always returned for **Download PDF**, even when mail fails (HTTP 502).
-6. `GET /healthz` is the Render health check.
+6. `GET /api/records`, `GET /api/records/:id`, and `GET /api/records/:id/pdf` expose searchable
+   retained submission metadata, audit trails, and integrity-checked PDF downloads (via user session
+   or `records:read` Bearer token) powering `/records/`.
+7. `GET /api/audit/verify` runs an admin-only SHA-256 hash-chain verification over `audit_log`
+   (surfaced on `/admin/` and via `npm run verify-audit`).
+8. `GET /healthz` is the health check (`{ ok, dryRun, db }`).
 
 Always on:
-- per-IP limits of 10 submits and 5 wrong access codes per 10 minutes;
-- a 1 MB body cap;
+- per-IP limits of 10 submits and 5 failed sign-ins per 10 minutes;
+- scrypt password & signing PIN hashing with per-user PIN lockout (`PIN_MAX_ATTEMPTS` / `PIN_LOCKOUT_MINUTES`);
+- a 1 MB JSON body cap;
 - CSP (`script-src 'self'`) on HTML;
 - `no-store` on everything;
 - no logging of names, form values or addresses.
 
-#### Access code (optional)
+#### Authentication, roles & signing PINs
 
-When `ACCESS_CODE` is unset, the forms are open. When it is set:
-- A blocking overlay keeps the form inert until `POST /api/unlock` accepts the code, using a
-  constant-time compare.
-- The server never sends the code back. It returns an HMAC-derived unlock token, which the
-  browser keeps in `sessionStorage` (`cdc-att-unlocked`). Rotating the code invalidates all
-  tokens.
-- If the config can't be read, the overlay stays up (fails closed).
-
-M1 replaces this with per-user logins and PINs.
+All app routes require an authenticated user (human session cookie, or scoped Bearer API tokens for automation):
+- Roles: `admin` (user/token CRUD + `/api/audit/verify`), `pilot` & `mechanic` (fill, sign forms, prepare/sign batches), `viewer` (read-only forms & `/records/`).
+- Signing forms (`signing.requirePin`) and batch signing require the signer's personal 4–8 digit PIN (`POST /api/auth/verify-batch-pin` for batches) and explicit intent confirmation.
+- Admins can unlock locked PINs, reset passwords/PINs, deactivate accounts (immediately revoking active sessions), and issue/revoke scoped API tokens on `/admin/`.
 
 ### Form registry
 
@@ -197,8 +202,7 @@ template stops the server instead of producing a bad PDF later.
     has an empty `data` object and the tail only, and the audit entry records a recipient
     count, not addresses. The emailed PDF is the record. Operators keep it at least 42 days
     (for example in a `fltdocs@` mailbox and/or via `MAIL_BCC`).
-  - **Not ported**: cdc-attestation's SMTP and Resend mail providers. Postmark is the only
-    provider here.
+  - **Not ported**: cdc-attestation's Resend mail provider. `ready-for-forms` supports Postmark and SMTP.
 - **`tech-log-form1`**: Tech Log Form 1 (Challenger). It is one landscape 792×612 page with an
   aircraft/VOR/APU header, 8 leg columns, remarks, and accept/return sign-off blocks. The supplied
   PDF is an Excel export. It has an `/AcroForm` dictionary, but its `/Fields` array is
@@ -289,11 +293,14 @@ get it too.
 
 #### Audit log
 
-`audit_log` is append-only: triggers reject `UPDATE` and `DELETE`. Serial issue, void and
-scope creation/configuration are written in the same transaction as the change. Submissions
-log one of `submission.emailed`, `submission.dry_run`, `submission.download_only` or
-`submission.email_failed`, with a recipient count, the PDF hash and the serial, but no
-addresses.
+`audit_log` is append-only and hash-chained: triggers reject `UPDATE` and `DELETE`, and every
+row links to the previous `entry_hash` with a deterministic canonical SHA-256 digest (`prev_hash` /
+`entry_hash`, serialized under SQLite `BEGIN IMMEDIATE` or Postgres `pg_advisory_xact_lock`).
+Serial issue, void and scope creation/configuration are written in the same transaction as the
+change. Submissions log one of `submission.emailed`, `submission.dry_run`, `submission.download_only`
+or `submission.email_failed`, with a recipient count, the PDF hash, signer attribution, and the
+serial, without email addresses. Retained PDF downloads log `record.pdf.download`.
+Verify chain integrity at any time via `GET /api/audit/verify`, the Admin UI, or `npm run verify-audit`.
 
 ### Batch signing
 
@@ -322,8 +329,9 @@ letters exported from Word. The flow, the iPad steps, and the Render and Neon ch
 `autoDeployTrigger: off` is the current name for the deprecated `autoDeploy: false`.
 
 Secrets and site-specific values are declared `sync: false`, so they are entered in the
-Render Dashboard and never committed: `DATABASE_URL`, `ACCESS_CODE`, `BATCH_PASSCODE`,
-`DEFAULT_TO_EMAIL`, `MAIL_FROM`, `MAIL_BCC` and `POSTMARK_SERVER_TOKEN`.
+Render Dashboard and never committed: `DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
+`ADMIN_NAME`, `ADMIN_PIN`, `DEFAULT_TO_EMAIL`, `MAIL_FROM`, `MAIL_BCC` and
+`POSTMARK_SERVER_TOKEN`.
 
 `DRY_RUN` starts as `"1"`. To go live:
 1. While in dry run, check on an iPad that the PDF downloads.
@@ -354,13 +362,14 @@ GHCR image build workflow) so you can deploy it privately on your own Tailscale 
 
 See [ROADMAP.md](ROADMAP.md). In short:
 
-- **Done:** M0 foundation, plus the Form 1 test-drive fixes: single-select circled options,
-  pax/cargo, Returning signature, and the DRAFT/serial stamp.
-- **Next:** M1 logins, PIN and audit (AC 120-78A), which replace both the forms access code and
-  the batch passcode; the rest of M2 (org-level serial scheme and per-tail START on a configure
-  page, void UI); multi-step / multi-signature forms with a linked Release form that shares the
-  page's serial; M3 form setup and formulas; M4 full Tech Log and CSV export. Dropbox
-  auto-filing of signed batches is a later item.
+- **Done:** M0 foundation; Form 1 test-drive fixes (single-select circled options, pax/cargo,
+  Returning signature, and the DRAFT/serial stamp); Batch Signing; and M1 logins, signing PINs
+  with lockout, explicit intent, PDF flattening, canonical SHA-256 audit hash-chain + verifier,
+  and immutable PDF retention with `/records/`.
+- **Next:** M2 (org-level serial scheme and per-tail START on a configure page, void UI);
+  multi-step / multi-signature forms with a linked Release form that shares the page's serial;
+  M3 form setup and formulas; M4 full Tech Log and CSV export. Dropbox auto-filing of signed
+  batches is a later item.
 
 ## Data rules
 

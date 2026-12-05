@@ -71,6 +71,7 @@ export async function submitForm({
   const signedAtIso = signing ? submittedAt.toISOString() : null;
   const effectiveSignerName = signing ? signerName || null : null;
   const signatureIntent = signing?.intent || null;
+  const retainPdf = form.def.retainPdf !== false;
 
   let submission = null;
   if (repo) {
@@ -84,6 +85,7 @@ export async function submitForm({
       status: 'submitted',
       data: stored,
       pdfSha256: serialDef ? null : sha256(pdf),
+      signedPdf: serialDef ? null : retainPdf ? pdf : null,
       signerName: effectiveSignerName,
       signedAt: signedAtIso,
       signatureIntent,
@@ -102,7 +104,7 @@ export async function submitForm({
       await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
       throw err;
     }
-    await repo.setSubmissionPdf(submission.id, sha256(pdf));
+    await repo.setSubmissionPdf(submission.id, sha256(pdf), retainPdf ? pdf : null);
   }
   const pdfSha256 = sha256(pdf);
   const message = { ...form.handler.message(form, { ...data, serial: serial?.formatted || '' }), to };

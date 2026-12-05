@@ -70,6 +70,10 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
           signatureSha256: 'd'.repeat(64),
         });
         assert.equal(s.status, 'submitted');
+        assert.equal(s.hasPdf, false);
+        assert.equal(s.serial, null);
+        assert.equal(s.serialStatus, null);
+        assert.equal(await repo.getSubmissionPdf(s.id), null);
         assert.equal(s.signerName, 'Alex Testpilot');
         assert.match(s.signedAt, /^2026-12-04T18:00:00/);
         assert.equal(s.signatureIntent, 'I intend to sign this log.');
@@ -79,19 +83,72 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
 
         const emailed = await repo.setSubmissionStatus(s.id, 'emailed');
         assert.equal(emailed.status, 'emailed');
-        const list = await repo.listSubmissions({ formId: 'tech-log-form1', tail: 'N123AB' });
+        const list = await repo.listSubmissions({ formId: 'tech-log-form1', tail: 'n123ab' });
         assert.equal(list.length, 1);
         assert.equal(list[0].id, s.id);
         assert.deepEqual(await repo.listSubmissions({ tail: 'N999ZZ' }), []);
       });
 
-      it('records the final PDF hash after the row is written', async () => {
-        const s = await repo.createSubmission({ formId: 'tech-log-form1', formVersion: 2, templateSha256: 'b'.repeat(64), data: {} });
+      it('stores signedPdf optionally, records final hash/PDF once, and enforces submission immutability', async () => {
+        const directBytes = Buffer.from('%PDF-1.7\n% direct\n');
+        const direct = await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N555XY',
+          data: { leg1_origin: 'KJFK' },
+          pdfSha256: 'a'.repeat(64),
+          signedPdf: directBytes,
+        });
+        assert.equal(direct.hasPdf, true);
+        assert.deepEqual(await repo.getSubmissionPdf(direct.id), directBytes);
+
+        const s = await repo.createSubmission({ formId: 'tech-log-form1', formVersion: 2, templateSha256: 'b'.repeat(64), tail: 'N555XY', data: { leg1_origin: 'KLAX' } });
         assert.equal(s.pdfSha256, null);
-        const updated = await repo.setSubmissionPdf(s.id, 'c'.repeat(64));
+        assert.equal(s.hasPdf, false);
+        assert.equal(await repo.getSubmissionPdf(s.id), null);
+
+        const pdfBytes = Buffer.from('%PDF-1.7\n% stamped\n');
+        const updated = await repo.setSubmissionPdf(s.id, 'c'.repeat(64), pdfBytes);
         assert.equal(updated.pdfSha256, 'c'.repeat(64));
-        assert.equal((await repo.getSubmission(s.id)).pdfSha256, 'c'.repeat(64));
+        assert.equal(updated.hasPdf, true);
+        assert.deepEqual(await repo.getSubmissionPdf(s.id), pdfBytes);
+        assert.equal((await repo.getSubmission(s.id)).hasPdf, true);
         await assert.rejects(repo.setSubmissionPdf(999999, 'd'.repeat(64)), (err) => err.code === 'not_found');
+
+        // Recording PDF/hash a second time is forbidden by schema trigger
+        await assert.rejects(
+          repo.setSubmissionPdf(s.id, 'e'.repeat(64), Buffer.from('tamper')),
+          (err) => err.code === 'integrity_violation' || /immutable/.test(err.message),
+        );
+
+        // Permanent and immutable triggers
+        await assert.rejects(repo._raw(`DELETE FROM submissions WHERE id = ${p(1)}`, [s.id]), /permanent/);
+        await assert.rejects(repo._raw(`UPDATE submissions SET tail = 'N999XX' WHERE id = ${p(1)}`, [s.id]), /immutable/);
+        await assert.rejects(repo._raw(`UPDATE submissions SET data = '{}' WHERE id = ${p(1)}`, [s.id]), /immutable/);
+        await assert.rejects(repo._raw(`UPDATE submissions SET signed_pdf = ${p(1)} WHERE id = ${p(2)}`, [Buffer.from('x'), s.id]), /immutable/);
+
+        // Monotonic status transitions
+        await assert.rejects(repo.setSubmissionStatus(s.id, 'draft'), /revert/);
+        const emailed = await repo.setSubmissionStatus(s.id, 'emailed');
+        assert.equal(emailed.status, 'emailed');
+        await assert.rejects(repo.setSubmissionStatus(s.id, 'submitted'), /immutable/);
+        const voided = await repo.setSubmissionStatus(s.id, 'void');
+        assert.equal(voided.status, 'void');
+        await assert.rejects(repo.setSubmissionStatus(s.id, 'submitted'), /reinstated/);
+
+        // Extended filters: status, serial, from/to, limit/offset
+        await repo.configureSerialScope({ scope: 'N555XY', prefix: '5XY ', padding: 4, startNumber: 1 });
+        const issued = await repo.allocateSerial({ scope: 'N555XY', submissionId: direct.id });
+        const bySerial = await repo.listSubmissions({ serial: '5XY 0001' });
+        assert.deepEqual(bySerial.map((x) => x.id), [direct.id]);
+        assert.equal(bySerial[0].serial, issued.formatted);
+        assert.equal(bySerial[0].serialStatus, 'issued');
+
+        const voidList = await repo.listSubmissions({ tail: 'n555xy', status: 'void' });
+        assert.deepEqual(voidList.map((x) => x.id), [s.id]);
+        const rangeList = await repo.listSubmissions({ tail: 'N555XY', from: '2020-01-01T00:00:00.000Z', to: '2099-01-01T00:00:00.000Z', limit: 1, offset: 0 });
+        assert.equal(rangeList.length, 1);
       });
 
       it('rejects submissions for unregistered forms', async () => {

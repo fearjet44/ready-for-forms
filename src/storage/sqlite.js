@@ -23,6 +23,8 @@ import {
   SESSION_USER_JOIN_COLUMNS,
   sha256,
   SIGNER_SELECT,
+  SUBMISSION_RETURNING,
+  SUBMISSION_SELECT,
   SUBMISSION_STATUSES,
   toBuffer,
   TOKEN_USER_JOIN_COLUMNS,
@@ -327,17 +329,19 @@ export class SqliteRepository {
     status = 'submitted',
     data = {},
     pdfSha256 = null,
+    signedPdf = null,
     signerName = null,
     signedAt = null,
     signatureIntent = null,
     signatureSha256 = null,
   }) {
     assertStatus(status);
+    const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
     return this.wrap(() =>
       mapSubmission(
         this.get(
-          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signer_name, signed_at, signature_intent, signature_sha256)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${SUBMISSION_RETURNING}`,
           formId,
           formVersion,
           templateSha256,
@@ -346,6 +350,7 @@ export class SqliteRepository {
           status,
           JSON.stringify(data),
           pdfSha256,
+          pdfBytes,
           signerName,
           signedAt,
           signatureIntent,
@@ -356,31 +361,55 @@ export class SqliteRepository {
   }
 
   async getSubmission(id) {
-    return mapSubmission(this.get('SELECT * FROM submissions WHERE id = ?', id)) || null;
+    return mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, id)) || null;
   }
 
-  async listSubmissions({ formId = null, tail = null, limit = 100 } = {}) {
+  async listSubmissions({ formId = null, tail = null, status = null, serial = null, from = null, to = null, limit = 100, offset = 0 } = {}) {
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
+    const safeOffset = Math.max(0, Number(offset) || 0);
     return this.all(
-      `SELECT * FROM submissions
-       WHERE (?1 IS NULL OR form_id = ?1) AND (?2 IS NULL OR tail = ?2)
-       ORDER BY created_at DESC, id DESC LIMIT ?3`,
-      formId,
-      tail,
-      limit,
+      `${SUBMISSION_SELECT}
+       WHERE (?1 IS NULL OR s.form_id = ?1)
+         AND (?2 IS NULL OR upper(s.tail) = upper(?2))
+         AND (?3 IS NULL OR s.status = ?3)
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = s.id AND upper(ser.formatted) LIKE '%' || upper(?4) || '%'))
+         AND (?5 IS NULL OR s.created_at >= ?5)
+         AND (?6 IS NULL OR s.created_at <= ?6)
+       ORDER BY s.created_at DESC, s.id DESC LIMIT ?7 OFFSET ?8`,
+      formId || null,
+      tail ? String(tail).trim() : null,
+      status || null,
+      serial ? String(serial).trim() : null,
+      from || null,
+      to || null,
+      safeLimit,
+      safeOffset,
     ).map(mapSubmission);
   }
 
   async setSubmissionStatus(id, status) {
     assertStatus(status);
-    const row = this.wrap(() => this.get(`UPDATE submissions SET status = ?, updated_at = ${NOW} WHERE id = ? RETURNING *`, status, id));
+    const row = this.wrap(() => this.get(`UPDATE submissions SET status = ?, updated_at = ${NOW} WHERE id = ? RETURNING id`, status, id));
     if (!row) throw new StorageError(`Submission ${id} not found`, { code: 'not_found', status: 404 });
-    return mapSubmission(row);
+    return this.getSubmission(id);
   }
 
-  async setSubmissionPdf(id, pdfSha256) {
-    const row = this.wrap(() => this.get(`UPDATE submissions SET pdf_sha256 = ?, updated_at = ${NOW} WHERE id = ? RETURNING *`, pdfSha256, id));
+  async setSubmissionPdf(id, pdfSha256, signedPdf = null) {
+    const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
+    const row = this.wrap(() =>
+      this.get(
+        `UPDATE submissions SET pdf_sha256 = ?, signed_pdf = ?, updated_at = ${NOW} WHERE id = ? RETURNING id`,
+        pdfSha256,
+        pdfBytes,
+        id,
+      ),
+    );
     if (!row) throw new StorageError(`Submission ${id} not found`, { code: 'not_found', status: 404 });
-    return mapSubmission(row);
+    return this.getSubmission(id);
+  }
+
+  async getSubmissionPdf(id) {
+    return toBuffer(this.get('SELECT signed_pdf FROM submissions WHERE id = ?', id)?.signed_pdf);
   }
 
   // Serials
@@ -875,7 +904,7 @@ function translateError(err) {
   if (/UNIQUE constraint failed/i.test(msg)) {
     return Object.assign(new StorageError(msg, { code: 'unique_violation', status: 409 }), { cause: err });
   }
-  if (/append-only|permanent|immutable|reinstated/i.test(msg)) {
+  if (/append-only|permanent|immutable|reinstated|revert/i.test(msg)) {
     return Object.assign(new StorageError(msg, { code: 'integrity_violation', status: 409 }), { cause: err });
   }
   return err;
