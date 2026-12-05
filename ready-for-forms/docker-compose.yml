@@ -49,6 +49,11 @@ services:
   ready-for-forms-db:
     image: docker.io/library/postgres:16-alpine
     restart: unless-stopped
+    # Run as uid/gid 1000, the owner Omarchy gives every app data folder on install and on each update
+    # (it runs `podman unshare chown -R 1000:1000` on data/), so the database stays readable. The image's own
+    # postgres user is uid 70, which that chown locks out. Postgres needs a passwd entry for its uid,
+    # hence the one-line file below, mounted read-only.
+    user: "1000:1000"
     environment:
       POSTGRES_DB: ready_for_forms
       POSTGRES_USER: r4f
@@ -56,6 +61,7 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       - ${APP_DATA_DIR:-.}/data/db:/var/lib/postgresql/data
+      - ${APP_DATA_DIR:-.}/postgres-passwd:/etc/passwd:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U r4f -d ready_for_forms"]
       interval: 5s
