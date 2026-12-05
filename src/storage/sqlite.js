@@ -601,7 +601,7 @@ export class SqliteRepository {
 
   // Batch signing: documents
 
-  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
+  async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, placement = null, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
     const bytes = Buffer.from(pdf);
     return this.tx(() => {
       if (!this.get('SELECT id FROM batches WHERE id = ?', batchId)) throw notFound('Batch', batchId);
@@ -613,8 +613,8 @@ export class SqliteRepository {
       checkBatchLimits(Number(agg.n), Number(agg.bytes), bytes.length, { maxDocuments, maxTotalBytes });
       const position = Number(agg.last) + 1;
       const { id } = this.get(
-        `INSERT INTO batch_documents (batch_id, position, filename, original_sha256, original_size, original_pdf, page_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        `INSERT INTO batch_documents (batch_id, position, filename, original_sha256, original_size, original_pdf, page_count, placement)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         batchId,
         position,
         filename,
@@ -622,6 +622,7 @@ export class SqliteRepository {
         bytes.length,
         bytes,
         pageCount,
+        placement == null ? null : JSON.stringify(placement),
       );
       this.insertAudit({
         actorUserId,

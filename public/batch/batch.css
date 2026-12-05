@@ -84,8 +84,8 @@ body.queue-open > main { display: none; }
 .sheet canvas { display: block; background: #fff; }
 .serial-badge {
   position: absolute;
-  top: 1.6%;
-  right: 2.4%;
+  bottom: 1.8%;
+  right: 2.9%;
   padding: 2px 8px;
   border: 1.5px solid #b51a1a;
   color: #b51a1a;
@@ -108,17 +108,19 @@ body.queue-open > main { display: none; }
   cursor: grab;
 }
 .sigbox img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; }
-.sigbox span {
+.sigdate {
   position: absolute;
-  left: 100%;
-  margin-left: 6px;
-  top: 50%;
-  transform: translateY(-50%);
+  display: flex;
+  align-items: flex-end;
   color: #1f3f9a;
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   pointer-events: none;
+}
+.sigdate.beside {
+  align-items: center;
+  margin-left: 6px;
 }
 #handle {
   position: absolute;

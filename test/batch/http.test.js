@@ -4,10 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { createServer } from '../../src/app.js';
 import { BATCH_SIGNING_INTENT, createBatchService } from '../../src/batch/service.js';
 import { signedDate, stampDocument } from '../../src/batch/pdf.js';
+import { placementBox } from '../../src/batch/placement.js';
 import { loadConfig } from '../../src/config.js';
 import { loadRegistry } from '../../src/forms/registry.js';
 import { fakeSignaturePng, form1Values } from '../fixtures/values.js';
@@ -328,6 +329,43 @@ for (const backend of batchBackends()) {
         const res = await c.place(batch.id, { page: 0, anchor: 'end', x: 0.9, y: 0.5, w: 0.3, h: 0.1 });
         assert.equal(res.status, 400);
         assert.match((await res.json()).error, /on the page/);
+      });
+
+      it('auto-detects signature and date placement on upload and signs without manual placement', async () => {
+        const doc = await PDFDocument.create();
+        const font = await doc.embedFont(StandardFonts.Helvetica);
+        const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+        const page = doc.addPage([612, 792]);
+        page.drawText('555-0100, Fake Ops', { x: 481, y: 764, size: 9, font });
+        page.drawText('DUTY ASSIGNMENT', { x: 90, y: 670, size: 14, font: bold });
+        page.drawText('To: A. Testpilot', { x: 90, y: 611, size: 10, font });
+        page.drawText('Chief Pilot or Director of Operations signature and date make this the assignment of record.', { x: 90, y: 460, size: 9, font });
+        page.drawLine({ start: { x: 90, y: 415.35 }, end: { x: 522, y: 415.35 }, thickness: 0.7 });
+        page.drawText('Authorized signature', { x: 95.5, y: 406.7, size: 8, font, color: rgb(0.3, 0.3, 0.3) });
+        page.drawText('Date signed', { x: 369.1, y: 406.7, size: 8, font, color: rgb(0.3, 0.3, 0.3) });
+        const pdfBytes = Buffer.from(await doc.save());
+
+        const batch = await c.newBatch();
+        assert.equal((await c.signature(batch.id)).status, 200);
+        const up = await c.upload(batch.id, 'Duty Assignment - A. Testpilot.pdf', pdfBytes);
+        assert.equal(up.status, 201);
+        const uploaded = (await up.json()).document;
+        assert.ok(uploaded.placement, 'auto-detected placement stored on upload');
+        assert.ok(uploaded.placement.date, 'auto-detected date rect stored on upload');
+        const sigBox = placementBox({ width: 612, height: 792 }, uploaded.placement);
+        assert.ok(Math.abs(sigBox[1] - 415.35) < 3, `expected signature bottom near 415.35, got ${sigBox[1]}`);
+
+        const signRes = await c.sign(batch.id, uploaded.id);
+        assert.equal(signRes.status, 200);
+        const signed = (await signRes.json()).document;
+        assert.deepEqual(signed.placement, uploaded.placement);
+
+        const signedPdf = Buffer.from(await (await c.get(`/api/batch/batches/${batch.id}/documents/${uploaded.id}/signed.pdf`)).arrayBuffer());
+        const [img] = imageDraws(await pageContent(signedPdf, 0));
+        assert.ok(img.y >= 413 && img.y <= 455, `signature drawn on line (y=${img.y})`);
+        const content = await pageContent(signedPdf, 0);
+        assert.ok(content.includes(hexText(signedDate(new Date(signed.signedAt), 'America/New_York'))));
+        assert.ok(content.includes(hexText(signed.serial)));
       });
     });
 

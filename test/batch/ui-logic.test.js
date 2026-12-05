@@ -89,10 +89,25 @@ describe('batch queue logic', () => {
     assert.equal(dataUrlByteLength('not-a-data-url'), 0);
   });
 
-  it('batch HTML exposes the Done button and signature file input', () => {
+  it('strips auto-detected date box on manual drag/tap/resize/page-change and compares date in sameBox', () => {
+    const detected = {
+      ...DEFAULT_PLACEMENT,
+      date: { x: 0.6, y: 0.45, w: 0.2, h: 0.025 },
+    };
+    assert.equal(sameBox(detected, { ...detected, date: { ...detected.date } }), true);
+    assert.equal(sameBox(detected, DEFAULT_PLACEMENT), false);
+    assert.equal(sameBox(detected, { ...detected, date: { ...detected.date, x: 0.55 } }), false);
+    assert.equal(moveBox(detected, 0.05, 0.02).date, undefined);
+    assert.equal(placeBoxAt(detected, 0.5, 0.5).date, undefined);
+    assert.equal(resizeBox(detected, 0.6, 0.9).date, undefined);
+    assert.equal(placementOnPage(detected, 0, 2).date, undefined);
+  });
+
+  it('batch HTML exposes the Done button, signature file input, and separate date overlay', () => {
     const html = readFileSync(new URL('../../public/batch/index.html', import.meta.url), 'utf8');
     assert.match(html, /id="qDone"/);
     assert.match(html, /id="sigFile"/);
     assert.match(html, /id="uploadSig"/);
+    assert.match(html, /<span id="boxDate" class="sigdate"/);
   });
 });
