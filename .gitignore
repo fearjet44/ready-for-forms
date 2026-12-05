@@ -8,3 +8,4 @@ data/
 out/
 coverage/
 .DS_Store
+secret/
