@@ -89,7 +89,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 
 .check input { width: 24px; height: 24px; }
 
 .sigpad { border: 1px dashed var(--muted); border-radius: 8px; background: #fff; touch-action: none; width: 100%; height: 160px; display: block; }
-.sig-actions { display: flex; justify-content: space-between; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.sig-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.sig-btns { display: inline-flex; gap: 14px; align-items: center; }
 
 .grid-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table.legs { border-collapse: collapse; min-width: 980px; width: 100%; }
@@ -176,3 +177,5 @@ table.admin-table select { min-height: 36px; padding: 4px 8px; font-size: 14px; 
 .token-reveal { padding: 14px; border-radius: 10px; background: var(--ok-bg); color: var(--ok-ink); margin-bottom: 16px; }
 .token-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
 .token-row code { padding: 6px 10px; background: #fff; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; word-break: break-all; }
+.sign-block { margin-top: 14px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+.sign-block[hidden] { display: none; }

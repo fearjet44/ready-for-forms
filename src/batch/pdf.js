@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, concatTransformationMatrix, popGraphicsState, pushGraphicsState, rgb } from 'pdf-lib';
+import { flattenPdfDocument } from '../pdf/flatten.js';
 import { drawSerialStamp, embedStampFonts } from '../pdf/stamp.js';
 import { placementBox, resolvePageIndex, visualFrame } from './placement.js';
 
@@ -106,6 +107,7 @@ export const serialStampRect = (frame) => [
 export async function stampDocument(originalPdf, { serial = '', placement, signaturePng, dateText }) {
   const doc = await PDFDocument.load(originalPdf, { updateMetadata: false });
   const fonts = await embedStampFonts(doc);
+  flattenPdfDocument(doc, { font: fonts.regular });
   const pages = doc.getPages();
 
   const first = pages[0];

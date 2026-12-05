@@ -75,6 +75,8 @@ body.queue-open > main { display: none; }
 .q-pages { background: #263140; }
 .q-pages .spacer { flex: 1; }
 .q-pages button[aria-pressed='true'] { background: var(--accent); color: #fff; }
+.per-letter-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #dbe4f0; white-space: nowrap; cursor: pointer; }
+.per-letter-toggle input { width: 18px; height: 18px; }
 
 .stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px; touch-action: none; }
 .stage-msg { color: #fff; font-size: 16px; }
@@ -134,7 +136,8 @@ body.queue-open > main { display: none; }
 
 .q-bar { background: #111820; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
 .q-bar button { flex: 1; }
-#sign { flex: 2.4; min-height: 64px; font-size: 22px; }
+#sign, #qDone { flex: 2.4; min-height: 64px; font-size: 22px; }
+#qDone { background: var(--ok-ink); border-color: var(--ok-ink); }
 .queue .status { margin: 0 12px 8px; }
 
 @media (max-width: 700px) {

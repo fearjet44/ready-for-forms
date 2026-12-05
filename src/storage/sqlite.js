@@ -218,6 +218,16 @@ export class SqliteRepository {
     this.db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(lastSeenAt, id);
   }
 
+  async setSessionBatchPinVerified(id, verifiedAt = new Date().toISOString()) {
+    const row = this.wrap(() => this.get('UPDATE sessions SET batch_pin_verified_at = ? WHERE id = ? RETURNING *', verifiedAt, id));
+    if (!row) throw notFound('Session', id);
+    return mapSession(row);
+  }
+
+  async clearUserBatchPinSessions(userId) {
+    this.db.prepare('UPDATE sessions SET batch_pin_verified_at = NULL WHERE user_id = ?').run(userId);
+  }
+
   async deleteSession(id) {
     this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
   }
@@ -307,13 +317,26 @@ export class SqliteRepository {
     return mapForm(this.get('SELECT * FROM forms WHERE id = ?', id)) || null;
   }
 
-  async createSubmission({ formId, formVersion, templateSha256, userId = null, tail = null, status = 'submitted', data = {}, pdfSha256 = null }) {
+  async createSubmission({
+    formId,
+    formVersion,
+    templateSha256,
+    userId = null,
+    tail = null,
+    status = 'submitted',
+    data = {},
+    pdfSha256 = null,
+    signerName = null,
+    signedAt = null,
+    signatureIntent = null,
+    signatureSha256 = null,
+  }) {
     assertStatus(status);
     return this.wrap(() =>
       mapSubmission(
         this.get(
-          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signer_name, signed_at, signature_intent, signature_sha256)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
           formId,
           formVersion,
           templateSha256,
@@ -322,6 +345,10 @@ export class SqliteRepository {
           status,
           JSON.stringify(data),
           pdfSha256,
+          signerName,
+          signedAt,
+          signatureIntent,
+          signatureSha256,
         ),
       ),
     );
@@ -664,16 +691,37 @@ export class SqliteRepository {
     });
   }
 
-  async completeDocumentSigning({ documentId, serialId, signedPdf, signedSha256, signedAt, signerName, signatureSha256, placement, actorUserId = null }) {
+  async completeDocumentSigning({
+    documentId,
+    serialId,
+    signedPdf,
+    signedSha256,
+    signedAt,
+    signerName,
+    signatureSha256,
+    signatureIntent = null,
+    placement,
+    actorUserId = null,
+  }) {
     return this.tx(() => {
       const { changes } = this.db
         .prepare(
           `UPDATE batch_documents SET status = 'signed', signed_pdf = ?3, signed_sha256 = ?4, signed_at = ?5, signer_name = ?6,
-             signature_sha256 = ?7, placement = ?8, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
+             signature_sha256 = ?7, signature_intent = ?8, placement = ?9, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
            WHERE id = ?1 AND status = 'signing'
              AND EXISTS (SELECT 1 FROM serials WHERE id = ?2 AND batch_document_id = ?1 AND status = 'issued')`,
         )
-        .run(documentId, serialId, Buffer.from(signedPdf), signedSha256, signedAt, signerName, signatureSha256, JSON.stringify(placement));
+        .run(
+          documentId,
+          serialId,
+          Buffer.from(signedPdf),
+          signedSha256,
+          signedAt,
+          signerName,
+          signatureSha256,
+          signatureIntent,
+          JSON.stringify(placement),
+        );
       if (!changes) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
       const doc = this.docIn(documentId);
       this.insertAudit({
@@ -681,7 +729,15 @@ export class SqliteRepository {
         action: 'batch.document.sign',
         entityType: 'batch_document',
         entityId: documentId,
-        details: { batchId: doc.batchId, serial: doc.serial, originalSha256: doc.originalSha256, signedSha256, signatureSha256, placement },
+        details: {
+          batchId: doc.batchId,
+          serial: doc.serial,
+          originalSha256: doc.originalSha256,
+          signedSha256,
+          signatureSha256,
+          ...(signatureIntent ? { signatureIntent } : {}),
+          placement,
+        },
       });
       return doc;
     });

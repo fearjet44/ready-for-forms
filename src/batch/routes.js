@@ -1,6 +1,7 @@
 import { file, json, readRaw } from '../http.js';
 import { megabytes } from '../storage/repository.js';
 import { signedFilename } from './pdf.js';
+import { BATCH_SIGNING_INTENT } from './service.js';
 
 const ID = '(\\d{1,12})';
 const route = (pattern) => new RegExp(`^/api/batch${pattern}$`);
@@ -27,7 +28,14 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
       route('/session'),
       async ({ req }) => {
         const auth = authService ? await authService.authenticateRequest(req) : null;
-        return ok({ enabled: true, unlocked: Boolean(auth), user: auth?.user ?? null, limits });
+        return ok({
+          enabled: true,
+          unlocked: Boolean(auth),
+          user: auth?.user ?? null,
+          batchPinVerified: Boolean(auth?.type === 'session' && authService.isBatchPinValid(auth.session, auth.user)),
+          signingIntent: BATCH_SIGNING_INTENT,
+          limits,
+        });
       },
     ],
 
@@ -95,7 +103,44 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
     [
       'POST',
       route(`/batches/${ID}/documents/${ID}/sign`),
-      humanEdit(async ({ body, auth }, [id, docId]) => ok(await service.sign(Number(id), Number(docId), { placement: body.placement, actorUserId: auth.user.id }))),
+      humanEdit(async ({ body, auth }, [id, docId]) => {
+        const perLetter = body.requirePin === true || (body.pin !== undefined && body.pin !== null && String(body.pin).trim() !== '');
+        if (perLetter) {
+          if (body.intentConfirmed === false || (body.intentConfirmed !== true && !authService.isBatchPinValid(auth.session, auth.user))) {
+            return json(400, { error: 'Confirm the signature intent statement before signing', code: 'intent_required' });
+          }
+          await authService.verifyUserPin(auth.user.id, body.pin, {
+            context: 'batch.document.sign',
+            entityType: 'batch_document',
+            entityId: Number(docId),
+          });
+        } else {
+          if (!auth.user.hasPin) {
+            return json(403, { error: 'Set a signing PIN on your Account page before signing', code: 'pin_not_set' });
+          }
+          if (authService.isPinLocked(auth.user)) {
+            return json(423, {
+              error: `Signing PIN is locked until ${auth.user.pinLockedUntil} after too many failed attempts`,
+              code: 'pin_locked',
+              lockedUntil: auth.user.pinLockedUntil,
+              attemptsRemaining: 0,
+            });
+          }
+          if (!authService.isBatchPinValid(auth.session, auth.user)) {
+            return json(403, { error: 'Enter your signing PIN to unlock batch signing', code: 'pin_required' });
+          }
+          if (body.intentConfirmed === false) {
+            return json(400, { error: 'Confirm the signature intent statement before signing', code: 'intent_required' });
+          }
+        }
+        const result = await service.sign(Number(id), Number(docId), {
+          placement: body.placement,
+          actorUserId: auth.user.id,
+          signatureIntent: BATCH_SIGNING_INTENT,
+        });
+        if (!perLetter) await authService.refreshBatchPin(auth.session);
+        return ok(result);
+      }),
     ],
     [
       'GET',

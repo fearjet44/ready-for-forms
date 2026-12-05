@@ -19,6 +19,7 @@ export function sessionCookieHeader(req, config, value, maxAge) {
 export function authRoutes({ config, authService, repo, limited, recentCount, requireAuth }) {
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false })(fn);
   const authedHuman = (fn) => requireAuth({ allowToken: false })(fn);
+  const signCapableHuman = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
 
   return [
     [
@@ -28,7 +29,13 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
         if (!authService) return json(503, { error: 'Authentication requires a database' });
         const auth = await authService.authenticateRequest(req);
         if (!auth) return json(200, { authenticated: false, setupRequired: await authService.setupRequired() });
-        return json(200, { authenticated: true, user: auth.user, authType: auth.type });
+        return json(200, {
+          authenticated: true,
+          user: auth.user,
+          authType: auth.type,
+          batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
+          batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
+        });
       },
     ],
     [
@@ -73,6 +80,22 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
         return json(200, { ok: true });
       }),
     ],
+    [
+      'POST',
+      /^\/api\/auth\/pin$/,
+      authedHuman(async ({ auth, body }) => {
+        const user = await authService.setPin(auth.user.id, body);
+        return json(200, { ok: true, user });
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/verify-batch-pin$/,
+      signCapableHuman(async ({ auth, body }) => {
+        const out = await authService.verifyBatchPin(auth.session, auth.user, body);
+        return json(200, { ok: true, verifiedAt: out.verifiedAt, expiresAt: out.expiresAt });
+      }),
+    ],
 
     // Admin routes (human admin session only; Bearer tokens always refused)
     ['GET', /^\/api\/admin\/users$/, adminHuman(async () => json(200, { users: await repo.listUsers() }))],
@@ -89,6 +112,22 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
       new RegExp(`^/api/admin/users/${ID}$`),
       adminHuman(async ({ auth, body }, [id]) => {
         const user = await authService.updateUser(Number(id), { ...body, actorUserId: auth.user.id });
+        return json(200, { user });
+      }),
+    ],
+    [
+      'POST',
+      new RegExp(`^/api/admin/users/${ID}/unlock-pin$`),
+      adminHuman(async ({ auth }, [id]) => {
+        const user = await authService.unlockUserPin(Number(id), { actorUserId: auth.user.id });
+        return json(200, { user });
+      }),
+    ],
+    [
+      'POST',
+      new RegExp(`^/api/admin/users/${ID}/reset-pin$`),
+      adminHuman(async ({ auth, body }, [id]) => {
+        const user = await authService.resetUserPin(Number(id), { pin: body.pin, actorUserId: auth.user.id });
         return json(200, { user });
       }),
     ],

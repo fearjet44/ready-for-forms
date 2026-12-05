@@ -1,4 +1,5 @@
 import { authFetch, renderNav, requireAuth } from '/auth.js';
+import { SIGNATURE_IMAGE_ACCEPT, drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
   submitLabel,
   toggleChoice,
@@ -12,6 +13,7 @@ const params = new URLSearchParams(location.search);
 const formId = params.get('form');
 const $ = (id) => document.getElementById(id);
 let cfg = { defaultTo: '' };
+let formDef = null;
 let lastUrl = null;
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
 
@@ -61,6 +63,7 @@ async function main() {
   const def = await authFetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
     r.ok ? r.json() : Promise.reject(new Error('Form not found')),
   );
+  formDef = def;
 
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
@@ -72,6 +75,9 @@ async function main() {
   if (def.signing) {
     $('signHint').hidden = false;
     $('signHint').textContent = 'Creating the PDF signs this page with the Returning signature and issues its serial number. Preview PDF stays a DRAFT.';
+    $('signBlock').hidden = false;
+    $('intentText').textContent = def.signing.intent || 'I intend to execute this electronic signature.';
+    $('pinMissingHint').hidden = Boolean(user.hasPin);
   }
 
   const form = $('form');
@@ -205,6 +211,7 @@ function signaturePad(f, id) {
   const ctx = canvas.getContext('2d');
   let drawing = false;
   let dirty = false;
+  let uploadedPng = '';
 
   const resize = () => {
     const ratio = window.devicePixelRatio || 1;
@@ -216,13 +223,19 @@ function signaturePad(f, id) {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = '#0b1a5c';
-    dirty = false;
+    dirty = Boolean(uploadedPng);
+    if (uploadedPng) {
+      const img = new Image();
+      img.onload = () => drawFittedImage(ctx, img, width, height);
+      img.src = uploadedPng;
+    }
   };
   const pos = (e) => {
     const r = canvas.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
   };
   canvas.addEventListener('pointerdown', (e) => {
+    if (uploadedPng) uploadedPng = '';
     drawing = true;
     canvas.setPointerCapture(e.pointerId);
     ctx.beginPath();
@@ -239,10 +252,39 @@ function signaturePad(f, id) {
   canvas.addEventListener('pointercancel', end);
   requestAnimationFrame(resize);
 
+  const fileInput = el('input', { type: 'file', accept: SIGNATURE_IMAGE_ACCEPT, hidden: true });
+  const upload = el('button', { type: 'button', className: 'link', textContent: 'Upload image' });
   const clear = el('button', { type: 'button', className: 'link', textContent: 'Clear' });
-  clear.addEventListener('click', resize);
-  signaturePads.set(f.name, () => (dirty ? canvas.toDataURL('image/png') : ''));
-  return appendAll(el('div'), canvas, appendAll(el('div', { className: 'sig-actions' }), el('span', { textContent: 'Sign with finger or Apple Pencil' }), clear));
+  upload.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      uploadedPng = await imageFileToSignaturePng(file);
+      dirty = true;
+      resize();
+      showStatus(null);
+    } catch (err) {
+      showStatus('err', err.message);
+    }
+  });
+  clear.addEventListener('click', () => {
+    uploadedPng = '';
+    fileInput.value = '';
+    resize();
+  });
+  signaturePads.set(f.name, () => uploadedPng || (dirty ? canvas.toDataURL('image/png') : ''));
+  return appendAll(
+    el('div'),
+    canvas,
+    fileInput,
+    appendAll(
+      el('div', { className: 'sig-actions' }),
+      el('span', { textContent: 'Sign with finger, Apple Pencil, or image file' }),
+      appendAll(el('span', { className: 'sig-btns' }), upload, clear),
+    ),
+  );
 }
 
 function collectValues() {
@@ -266,7 +308,20 @@ async function run(action) {
   showStatus(null);
   try {
     const body = { values: collectValues() };
-    if (action === 'submit') body.to = $('to').value;
+    if (action === 'submit') {
+      body.to = $('to').value;
+      if (formDef?.signing) {
+        if (formDef.signing.intent && !$('intentConfirm').checked) {
+          throw new Error('Confirm the signature intent statement before signing.');
+        }
+        const pin = $('signPin').value.trim();
+        if (formDef.signing.requirePin && !pin) {
+          throw new Error('Enter your signing PIN.');
+        }
+        body.intentConfirmed = Boolean($('intentConfirm').checked);
+        if (pin) body.pin = pin;
+      }
+    }
     const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -307,6 +362,7 @@ async function run(action) {
     showStatus('err', err.message);
   } finally {
     buttons.forEach((b) => (b.disabled = false));
+    if (action === 'submit' && $('signPin')) $('signPin').value = '';
     // A signed page has its number; signing again would issue a second one.
     if (signedSerial) $('send').disabled = true;
   }

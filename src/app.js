@@ -123,7 +123,16 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       formEdit(async ({ body, ip, auth: sessionAuth }, [id]) => {
         const form = registry.get(id);
         if (limited('ok:' + ip, MAX_SUBMITS)) return json(429, { error: 'Too many submissions' });
-        const out = await submitForm({ form, body, config, repo, send, actorUserId: sessionAuth.user.id });
+        const out = await submitForm({
+          form,
+          body,
+          config,
+          repo,
+          send,
+          actorUserId: sessionAuth.user.id,
+          signerName: sessionAuth.user.displayName,
+          authService: auth,
+        });
         return json(out.status, out.body);
       }),
     ],
@@ -154,7 +163,14 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       if (status >= 500) logger.error?.(`[${req.method} ${url.pathname}] ${err.message}`);
       if (res.headersSent) return res.destroy();
       const message = status >= 500 && !err.expose ? 'Failed to generate PDF' : err.message;
-      const out = json(status, { error: message, errors: err.errors, code: err.code, voidedSerial: err.voidedSerial });
+      const out = json(status, {
+        error: message,
+        errors: err.errors,
+        code: err.code,
+        voidedSerial: err.voidedSerial,
+        ...(err.lockedUntil !== undefined ? { lockedUntil: err.lockedUntil } : {}),
+        ...(err.attemptsRemaining !== undefined ? { attemptsRemaining: err.attemptsRemaining } : {}),
+      });
       // The unread remainder of an oversize body would poison a kept-alive connection.
       if (status === 413) out.headers.Connection = 'close';
       return respond(res, out);

@@ -23,15 +23,21 @@ describe('config', () => {
     assert.equal(c.mailBcc, 'archive@example.com');
   });
 
-  it('loads auth session, cookieSecure, and bootstrap admin config', () => {
+  it('loads auth session, PIN, cookieSecure, and bootstrap admin config', () => {
     assert.deepEqual(loadAuthConfig({}), {
       sessionHours: 12,
       cookieSecure: null,
+      pinMaxAttempts: 5,
+      pinLockoutMinutes: 15,
+      batchPinMinutes: 60,
       bootstrapAdmin: { email: '', password: '', displayName: 'Admin', pin: '' },
     });
     const custom = loadAuthConfig({
       SESSION_HOURS: '24',
       COOKIE_SECURE: 'true',
+      PIN_MAX_ATTEMPTS: '3',
+      PIN_LOCKOUT_MINUTES: '30',
+      BATCH_PIN_MINUTES: '45',
       ADMIN_EMAIL: ' chief@example.com ',
       ADMIN_PASSWORD: 'very-long-passphrase',
       ADMIN_NAME: 'Chief Pilot',
@@ -40,6 +46,9 @@ describe('config', () => {
     assert.deepEqual(custom, {
       sessionHours: 24,
       cookieSecure: true,
+      pinMaxAttempts: 3,
+      pinLockoutMinutes: 30,
+      batchPinMinutes: 45,
       bootstrapAdmin: { email: 'chief@example.com', password: 'very-long-passphrase', displayName: 'Chief Pilot', pin: '1234' },
     });
   });

@@ -30,8 +30,11 @@ export async function authFetch(url, options = {}) {
   const headers = { ...(method === 'GET' || method === 'HEAD' ? {} : CSRF_HEADERS), ...(options.headers || {}) };
   const res = await fetch(url, { cache: 'no-store', ...options, method, headers });
   if (res.status === 401) {
-    redirectToLogin();
-    throw Object.assign(new Error('Sign in required'), { authRequired: true });
+    const data = await res.clone().json().catch(() => ({}));
+    if (data.locked) {
+      redirectToLogin();
+      throw Object.assign(new Error('Sign in required'), { authRequired: true });
+    }
   }
   return res;
 }

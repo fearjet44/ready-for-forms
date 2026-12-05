@@ -4,6 +4,7 @@
   "description": "Official CDC fillable Attachment A (Ebola/DRC), filled and finger-signed on the iPad, flattened, then emailed with a filing record page.",
   "version": 1,
   "handler": "cdc-attachment-a",
+  "retainPdf": false,
   "ui": "/forms/cdc-attachment-a/",
   "template": "template.pdf",
   "templateSha256": "034df6cad8418f19e6ff509bd2e5d7c1e55b56ed795f36ef0ebe3971b715a76e",

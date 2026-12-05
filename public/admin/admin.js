@@ -57,18 +57,39 @@ function renderUsers(users) {
       if (password != null && password !== '') await patchUser(u.id, { password });
     });
 
+    const isPinLocked = u.pinLockedUntil && new Date(u.pinLockedUntil).getTime() > Date.now();
+    const unlockPinBtn = document.createElement('button');
+    unlockPinBtn.type = 'button';
+    unlockPinBtn.className = 'secondary small';
+    unlockPinBtn.textContent = 'Unlock PIN';
+    unlockPinBtn.hidden = !isPinLocked;
+    unlockPinBtn.addEventListener('click', () => postUserAction(u.id, 'unlock-pin', {}, `Unlocked PIN for ${u.email}.`));
+
+    const resetPinBtn = document.createElement('button');
+    resetPinBtn.type = 'button';
+    resetPinBtn.className = 'secondary small';
+    resetPinBtn.textContent = 'Reset PIN';
+    resetPinBtn.addEventListener('click', async () => {
+      const pin = prompt(`Enter new 4–8 digit PIN for ${u.email} (leave blank to clear PIN):`);
+      if (pin === null) return;
+      await postUserAction(u.id, 'reset-pin', { pin }, pin.trim() ? `Updated PIN for ${u.email}.` : `Cleared PIN for ${u.email}.`);
+    });
+
     const actTd = document.createElement('td');
     actTd.className = 'row-actions';
-    actTd.append(toggleBtn, resetBtn);
+    actTd.append(toggleBtn, resetBtn, unlockPinBtn, resetPinBtn);
 
     const roleTd = document.createElement('td');
     roleTd.append(roleSelect);
+
+    const pinLabel = isPinLocked ? 'Locked' : u.hasPin ? 'Set' : 'None';
 
     tr.append(
       cell(u.displayName),
       cell(u.email),
       roleTd,
       cell(u.active ? 'Active' : 'Inactive'),
+      cell(pinLabel),
       cell(u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Never'),
       actTd,
     );
@@ -97,11 +118,33 @@ async function patchUser(id, patch) {
   }
 }
 
+async function postUserAction(id, action, payload, okMessage) {
+  setMsg($('userMsg'), '', '');
+  try {
+    const res = await authFetch(`/api/admin/users/${id}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setMsg($('userMsg'), 'err', body.error || 'Action failed');
+      await refreshAll();
+      return;
+    }
+    setMsg($('userMsg'), 'ok', okMessage);
+    await refreshAll();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('userMsg'), 'err', err.message);
+  }
+}
+
 $('createUserForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   setMsg($('userMsg'), '', '');
   $('createUserBtn').disabled = true;
   try {
+    const pin = $('uPin').value.trim();
     const res = await authFetch('/api/admin/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -110,6 +153,7 @@ $('createUserForm').addEventListener('submit', async (e) => {
         displayName: $('uName').value.trim(),
         role: $('uRole').value,
         password: $('uPassword').value,
+        ...(pin ? { pin } : {}),
       }),
     });
     const body = await res.json().catch(() => ({}));

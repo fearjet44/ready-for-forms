@@ -41,6 +41,30 @@
           <div id="pwMsg" class="status" role="status" aria-live="polite"></div>
         </form>
       </section>
+      <section class="card">
+        <h2>Signing PIN</h2>
+        <p class="hint">4–8 numeric digits required whenever you sign Tech Log Form 1 or unlock a Batch Signing sitting.</p>
+        <form id="pinForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="pinCurrentPassword">Current password</label>
+              <input id="pinCurrentPassword" type="password" autocomplete="current-password" required />
+            </div>
+            <div class="field">
+              <label for="newPin">New signing PIN (4–8 digits)</label>
+              <input id="newPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required />
+            </div>
+            <div class="field">
+              <label for="confirmPin">Confirm signing PIN</label>
+              <input id="confirmPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" required />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="pinBtn">Save signing PIN</button>
+          </div>
+          <div id="pinMsg" class="status" role="status" aria-live="polite"></div>
+        </form>
+      </section>
     </main>
     <script type="module" src="/account.js"></script>
   </body>

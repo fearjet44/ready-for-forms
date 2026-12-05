@@ -18,7 +18,7 @@ async function startServer(env, { send } = {}) {
   const repo = await createRepository({ dbPath: ':memory:' });
   await repo.migrate();
   for (const f of registry.list()) await repo.upsertForm(f);
-  const pilot = await seedUser(repo, { email: 'pilot@example.com', displayName: 'Test Pilot', role: 'pilot' });
+  const pilot = await seedUser(repo, { email: 'pilot@example.com', displayName: 'Test Pilot', role: 'pilot', pin: '1234' });
   const server = createServer({ config, registry, repo, send, logger: silentLogger });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -80,8 +80,13 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
     assert.match((await res.json()).error, /^Check: unknown field "nope"/);
   });
 
-  it('POST /submit (Form 1) in DRY_RUN attributes userId, serial issuedBy, and audit actorUserId', async () => {
-    const res = await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: 'ops@example.com' });
+  it('POST /submit (Form 1) in DRY_RUN attributes userId, serial issuedBy, signer intent, and audit actorUserId', async () => {
+    const res = await s.post('/api/forms/tech-log-form1/submit', {
+      values: form1Values(),
+      to: 'ops@example.com',
+      pin: '1234',
+      intentConfirmed: true,
+    });
     const out = await res.json();
     assert.equal(res.status, 200);
     assert.equal(out.dryRun, true);
@@ -150,7 +155,9 @@ describe('HTTP app (live Postmark, mocked transport)', () => {
   after(() => s.close());
 
   it('emails the PDF and marks the submission emailed', async () => {
-    const out = await (await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: ['ops@example.com'] })).json();
+    const out = await (
+      await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: ['ops@example.com'], pin: '1234', intentConfirmed: true })
+    ).json();
     assert.equal(out.dryRun, undefined);
     assert.deepEqual(out.emailed, ['ops@example.com']);
     assert.equal(sent.length, 1);
@@ -160,7 +167,9 @@ describe('HTTP app (live Postmark, mocked transport)', () => {
   });
 
   it('blank Email to = download only (no send, PDF returned)', async () => {
-    const out = await (await s.post('/api/forms/tech-log-form1/submit', { values: form1Values() })).json();
+    const out = await (
+      await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), pin: '1234', intentConfirmed: true })
+    ).json();
     assert.deepEqual(out.emailed, []);
     assert.ok(out.pdfBase64);
     assert.equal(sent.length, 1);

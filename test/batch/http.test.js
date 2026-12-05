@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { createServer } from '../../src/app.js';
-import { createBatchService } from '../../src/batch/service.js';
+import { BATCH_SIGNING_INTENT, createBatchService } from '../../src/batch/service.js';
 import { signedDate, stampDocument } from '../../src/batch/pdf.js';
 import { loadConfig } from '../../src/config.js';
 import { loadRegistry } from '../../src/forms/registry.js';
@@ -49,6 +49,7 @@ function client(base) {
   return {
     req,
     unlock: (email = CREW_EMAIL, password = CREW_PASSWORD) => req('POST', '/api/auth/login', { json: { email, password } }),
+    verifyPin: (pin = '1234', intentConfirmed = true) => req('POST', '/api/auth/verify-batch-pin', { json: { pin, intentConfirmed } }),
     newBatch: async () => (await (await req('POST', '/api/batch/batches', { json: { timezone: 'America/New_York' } })).json()).batch,
     upload: (id, name, bytes) => req('POST', `${b(id)}/documents?name=${encodeURIComponent(name)}`, { body: bytes, headers: { 'Content-Type': 'application/pdf' } }),
     batch: async (id) => (await req('GET', b(id))).json(),
@@ -86,10 +87,11 @@ for (const backend of batchBackends()) {
       store = backend.create();
       repo = await store.open();
       for (const f of registry.list()) await repo.upsertForm(f);
-      await seedUser(repo, { email: CREW_EMAIL, displayName: 'A. Testpilot', role: 'pilot', password: CREW_PASSWORD });
+      await seedUser(repo, { email: CREW_EMAIL, displayName: 'A. Testpilot', role: 'pilot', password: CREW_PASSWORD, pin: '1234' });
       s = await startServer(repo);
       c = client(s.base);
       assert.equal((await c.unlock()).status, 200);
+      assert.equal((await c.verifyPin()).status, 200);
     });
     after(async () => {
       await s.close();
@@ -105,6 +107,8 @@ for (const backend of batchBackends()) {
           enabled: true,
           unlocked: false,
           user: null,
+          batchPinVerified: false,
+          signingIntent: BATCH_SIGNING_INTENT,
           limits: { maxFiles: 8, maxFileBytes: 262_144, maxTotalBytes: 52_428_800 },
         });
         const locked = await anon.get('/api/batch/batches');
@@ -212,12 +216,12 @@ for (const backend of batchBackends()) {
 
     describe('serials', () => {
       it('the DA scope is separate from the Tech Log per-tail scopes', async () => {
-        const f1 = await (await c.req('POST', '/api/forms/tech-log-form1/submit', { json: { values: form1Values() } })).json();
+        const f1 = await (await c.req('POST', '/api/forms/tech-log-form1/submit', { json: { values: form1Values(), pin: '1234', intentConfirmed: true } })).json();
         assert.equal(f1.serial, '3AB 000001');
         const { batch, docs } = await readyBatch(c, [{}, {}]);
         const a = await (await c.sign(batch.id, docs[0].id)).json();
         assert.equal(a.document.serial, 'DA-0001');
-        const f2 = await (await c.req('POST', '/api/forms/tech-log-form1/submit', { json: { values: form1Values() } })).json();
+        const f2 = await (await c.req('POST', '/api/forms/tech-log-form1/submit', { json: { values: form1Values(), pin: '1234', intentConfirmed: true } })).json();
         assert.equal(f2.serial, '3AB 000002');
         const b = await (await c.sign(batch.id, docs[1].id)).json();
         assert.equal(b.document.serial, 'DA-0002');
@@ -225,7 +229,7 @@ for (const backend of batchBackends()) {
         assert.deepEqual((await repo.listSerials({ scope: 'N123AB' })).map((x) => x.formatted), ['3AB 000001', '3AB 000002']);
         assert.deepEqual(await repo.getSerialScope('DA'), { scope: 'DA', prefix: 'DA-', padding: 4, startNumber: 1, nextNumber: 3 });
         // A Tech Log page can't claim the DA counter by using "DA" as its tail.
-        const clash = await c.req('POST', '/api/forms/tech-log-form1/submit', { json: { values: { ...form1Values(), tail: 'da' } } });
+        const clash = await c.req('POST', '/api/forms/tech-log-form1/submit', { json: { values: { ...form1Values(), tail: 'da' }, pin: '1234', intentConfirmed: true } });
         assert.equal(clash.status, 400);
         assert.match((await clash.json()).error, /tail "DA" is reserved for document serials/);
         assert.equal((await repo.getSerialScope('DA')).nextNumber, 3);
@@ -404,6 +408,7 @@ for (const backend of batchBackends()) {
         const fs2 = await startServer(repo, { stamp: flaky });
         const c2 = client(fs2.base);
         await c2.unlock();
+        await c2.verifyPin();
         try {
           const { batch, docs } = await readyBatch(c2, [{}]);
           const failed = await c2.sign(batch.id, docs[0].id);
@@ -438,6 +443,7 @@ for (const backend of batchBackends()) {
         const fs3 = await startServer(repo, { stamp: broken });
         const c3 = client(fs3.base);
         await c3.unlock();
+        await c3.verifyPin();
         try {
           const { batch, docs } = await readyBatch(c3, [{}]);
           const before = (await repo.listSerials({ scope: 'DA' })).length;
@@ -479,6 +485,7 @@ for (const backend of batchBackends()) {
         try {
           const c2 = client(s2.base);
           await c2.unlock();
+          await c2.verifyPin();
           const { batch: again, documents } = await c2.batch(batch.id);
           assert.equal(again.hasSignature, true);
           assert.deepEqual(again.placement, LAST_PAGE_BOX);

@@ -9,6 +9,8 @@ import { cleanFilename, inspectUpload, signedDate, signedFilename, stampDocument
 import { normalizePlacement, samePlacement } from './placement.js';
 
 export const BATCH_SCOPE = 'DA';
+export const BATCH_SIGNING_INTENT =
+  'I intend to sign these duty assignment letters and attest that my signature is authentic.';
 const MAX_SIGNATURE_BYTES = 400_000;
 const STAMP_FAILED = 'PDF stamp failed after issue';
 const SAVE_FAILED = 'Saving the signed PDF failed after issue';
@@ -206,7 +208,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
      * result back; a concurrent one waits for it. The serial is issued inside the claim
      * transaction, and voided with a reason if stamping or saving fails afterwards.
      */
-    async sign(batchId, documentId, { placement, actorUserId = null } = {}) {
+    async sign(batchId, documentId, { placement, actorUserId = null, signatureIntent = BATCH_SIGNING_INTENT } = {}) {
       const batch = await batchOr404(batchId);
       let doc = await documentOr404(batchId, documentId);
       if (doc.status === 'signed') return { document: doc, alreadySigned: true };
@@ -257,6 +259,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
           signedAt: signedAt.toISOString(),
           signerName: batch.signerName,
           signatureSha256: batch.signatureSha256,
+          signatureIntent,
           placement: use,
           actorUserId,
         });

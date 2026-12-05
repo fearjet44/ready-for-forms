@@ -26,6 +26,7 @@
                 <th>Email</th>
                 <th>Role</th>
                 <th>Status</th>
+                <th>PIN</th>
                 <th>Last sign-in</th>
                 <th>Actions</th>
               </tr>
@@ -56,6 +57,10 @@
             <div class="field">
               <label for="uPassword">Password (10+ characters)</label>
               <input id="uPassword" type="password" required />
+            </div>
+            <div class="field">
+              <label for="uPin">Signing PIN (4–8 digits, optional)</label>
+              <input id="uPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" />
             </div>
           </div>
           <div class="actions" style="margin-top: 12px">

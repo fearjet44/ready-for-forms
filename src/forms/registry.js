@@ -76,6 +76,15 @@ export function validateFormDefinition(def, { dirName } = {}) {
   if (def.signing !== undefined) {
     const sig = (def.fields || []).find((f) => f.name === def.signing?.field);
     if (!sig || sig.widget !== 'signature') errors.push(`signing.field must name a signature field`);
+    if (def.signing?.intent !== undefined && (typeof def.signing.intent !== 'string' || !def.signing.intent.trim())) {
+      errors.push('signing.intent must be a non-empty string');
+    }
+    if (def.signing?.requirePin !== undefined && typeof def.signing.requirePin !== 'boolean') {
+      errors.push('signing.requirePin must be a boolean');
+    }
+  }
+  if (def.retainPdf !== undefined && typeof def.retainPdf !== 'boolean') {
+    errors.push('retainPdf must be a boolean');
   }
   errors.push(...serialConfigErrors(def));
   if (errors.length) {
