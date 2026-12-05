@@ -152,5 +152,10 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
         return json(200, { record });
       }),
     ],
+    [
+      'GET',
+      /^\/api\/audit\/verify$/,
+      adminHuman(async () => json(200, await repo.verifyAuditChain())),
+    ],
   ];
 }

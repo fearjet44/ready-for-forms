@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
 import {
   BATCH_SELECT,
   checkBatchLimits,
@@ -803,22 +804,53 @@ export class SqliteRepository {
   // Audit
 
   async appendAudit(entry) {
-    return this.wrap(() => this.insertAudit(entry));
+    return this.tx(() => this.insertAudit(entry));
   }
 
   insertAudit({ actorUserId = null, action, entityType, entityId = null, details = {} }) {
     if (!action || !entityType) throw new StorageError('audit entries need action and entityType', { code: 'invalid_audit' });
+    const last = this.get('SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1');
+    const prevHash = last?.entry_hash ?? null;
+    const rec = prepareAuditRecord({ prevHash, actorUserId, action, entityType, entityId, details });
     return mapAudit(
       this.get(
-        `INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
-         VALUES (?, ?, ?, ?, ?) RETURNING *`,
-        actorUserId,
-        action,
-        entityType,
-        entityId == null ? null : String(entityId),
-        JSON.stringify(details),
+        `INSERT INTO audit_log (occurred_at, actor_user_id, action, entity_type, entity_id, details, prev_hash, entry_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        rec.occurredAt,
+        rec.actorId,
+        rec.action,
+        rec.entityType,
+        rec.entityIdStr,
+        rec.detailsJson,
+        rec.prevHash,
+        rec.entryHash,
       ),
     );
+  }
+
+  async verifyAuditChain() {
+    const verifier = createAuditChainVerifier();
+    let afterId = null;
+    const chunkSize = 2000;
+    while (true) {
+      const rows = this.all(
+        `SELECT * FROM audit_log
+         WHERE (?1 IS NULL OR id > ?1)
+         ORDER BY id ASC LIMIT ?2`,
+        afterId,
+        chunkSize,
+      );
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (!verifier.push(mapAudit(row))) {
+          const { n } = this.get('SELECT count(*) AS n FROM audit_log');
+          return verifier.result(Number(n));
+        }
+        afterId = row.id;
+      }
+      if (rows.length < chunkSize) break;
+    }
+    return verifier.result();
   }
 
   async listAudit({ entityType = null, entityId = null, limit = 200 } = {}) {

@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import pg from 'pg';
+import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
 import {
   BATCH_SELECT,
   checkBatchLimits,
@@ -35,6 +37,11 @@ import {
 } from './serials.js';
 
 const MIGRATION_LOCK_KEY = 726_100_401; // arbitrary constant for pg_advisory_lock
+const AUDIT_LOCK_NS = 726_100_402;
+
+function schemaLockKey(schema = 'public') {
+  return createHash('sha256').update(schema).digest().readInt32BE(0);
+}
 
 /** Production repository backed by Postgres (e.g. Neon) via DATABASE_URL. */
 export class PostgresRepository {
@@ -46,6 +53,7 @@ export class PostgresRepository {
     if (!connectionString) throw new Error('PostgresRepository requires a connectionString');
     this.dialect = 'postgres';
     this.schema = schema;
+    this.auditLockKey = schemaLockKey(schema || 'public');
     this.pool = new pg.Pool({
       connectionString,
       max,
@@ -64,6 +72,9 @@ export class PostgresRepository {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      // Acquire schema-scoped audit lock up front (before row locks) to prevent
+      // deadlocks and serialize audit_log id order with prev_hash chaining.
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [AUDIT_LOCK_NS, this.auditLockKey]);
       const result = await fn(client);
       await client.query('COMMIT');
       return result;
@@ -421,9 +432,31 @@ export class PostgresRepository {
   // Audit
 
   async appendAudit(entry) {
-    return insertAudit(this.pool, entry).catch((err) => {
-      throw translateError(err);
-    });
+    return this.tx((c) => insertAudit(c, entry));
+  }
+
+  async verifyAuditChain() {
+    const verifier = createAuditChainVerifier();
+    let afterId = null;
+    const chunkSize = 2000;
+    while (true) {
+      const { rows } = await this.run(
+        `SELECT * FROM audit_log
+         WHERE ($1::bigint IS NULL OR id > $1)
+         ORDER BY id ASC LIMIT $2`,
+        [afterId, chunkSize],
+      );
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (!verifier.push(mapAudit(row))) {
+          const countRes = await this.run('SELECT count(*)::int AS n FROM audit_log');
+          return verifier.result(Number(countRes.rows[0].n));
+        }
+        afterId = row.id;
+      }
+      if (rows.length < chunkSize) break;
+    }
+    return verifier.result();
   }
 
   async listAudit({ entityType = null, entityId = null, limit = 200 } = {}) {
@@ -793,10 +826,13 @@ async function unchangeable(c, id) {
 
 async function insertAudit(db, { actorUserId = null, action, entityType, entityId = null, details = {} }) {
   if (!action || !entityType) throw new StorageError('audit entries need action and entityType', { code: 'invalid_audit' });
+  const prev = await db.query('SELECT entry_hash FROM audit_log ORDER BY id DESC LIMIT 1');
+  const prevHash = prev.rows[0]?.entry_hash ?? null;
+  const rec = prepareAuditRecord({ prevHash, actorUserId, action, entityType, entityId, details });
   const { rows } = await db.query(
-    `INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, details)
-     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-    [actorUserId, action, entityType, entityId == null ? null : String(entityId), JSON.stringify(details)],
+    `INSERT INTO audit_log (occurred_at, actor_user_id, action, entity_type, entity_id, details, prev_hash, entry_hash)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+    [rec.occurredAt, rec.actorId, rec.action, rec.entityType, rec.entityIdStr, rec.detailsJson, rec.prevHash, rec.entryHash],
   );
   return mapAudit(rows[0]);
 }

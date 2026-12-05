@@ -1,6 +1,6 @@
 {
   "name": "ready-for-forms",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "Apache-2.0",
   "private": true,
   "description": "Ready 4 Forms: iPad form filling, e-signature, serialized PDFs for small flight departments",
@@ -20,7 +20,8 @@
     "sample": "node scripts/sample.mjs",
     "sample:form1": "node --disable-warning=ExperimentalWarning scripts/sample-form1.mjs",
     "sample:letters": "node --disable-warning=ExperimentalWarning scripts/sample-letters.mjs",
-    "serial-scope": "node --disable-warning=ExperimentalWarning scripts/serial-scope.mjs"
+    "serial-scope": "node --disable-warning=ExperimentalWarning scripts/serial-scope.mjs",
+    "verify-audit": "node --disable-warning=ExperimentalWarning scripts/verify-audit.mjs"
   },
   "dependencies": {
     "nodemailer": "^10.6.1",

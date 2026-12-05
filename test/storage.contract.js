@@ -404,8 +404,36 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         const e = await repo.appendAudit({ action: 'submission.emailed', entityType: 'submission', entityId: 42, details: { to: ['ops@example.com'] } });
         assert.equal(e.entityId, '42');
         assert.deepEqual(e.details, { to: ['ops@example.com'] });
+        assert.match(e.entryHash, /^[0-9a-f]{64}$/);
         const list = await repo.listAudit({ entityType: 'submission', entityId: 42 });
         assert.deepEqual(list, [e]);
+      });
+
+      it('hash-chains every entry and stays valid under concurrent writes', async () => {
+        const e1 = await repo.appendAudit({ action: 'chain.one', entityType: 'test', entityId: '1', details: { b: 2, a: 1 } });
+        const e2 = await repo.appendAudit({ action: 'chain.two', entityType: 'test', entityId: '2', details: { ok: true } });
+        assert.equal(e2.prevHash, e1.entryHash);
+        assert.match(e2.entryHash, /^[0-9a-f]{64}$/);
+
+        await repo.configureSerialScope({ scope: 'N901AC', prefix: 'AC-', padding: 4, startNumber: 1 });
+        await Promise.all(
+          Array.from({ length: 20 }, (_, i) =>
+            i % 2 === 0
+              ? repo.appendAudit({ action: 'chain.concurrent', entityType: 'test', entityId: i, details: { i } })
+              : repo.allocateSerial({ scope: 'N901AC' }),
+          ),
+        );
+
+        const report = await repo.verifyAuditChain();
+        assert.equal(report.ok, true);
+        assert.equal(report.brokenAt, null);
+        assert.equal(report.legacy, 0);
+        assert.equal(report.chained, report.total);
+        assert.equal(report.checked, report.total);
+        assert.ok(report.total >= 22);
+        const all = await repo._raw('SELECT id, entry_hash FROM audit_log ORDER BY id DESC LIMIT 1');
+        assert.equal(report.headId, Number(all[0].id));
+        assert.equal(report.headHash, all[0].entry_hash);
       });
 
       it('is append-only', async () => {

@@ -122,6 +122,16 @@
           <div id="tokenMsg" class="status" role="status"></div>
         </form>
       </section>
+
+      <section class="card">
+        <h2>Audit Chain Integrity</h2>
+        <p class="hint">Verify the SHA-256 hash chain across all audit log entries to confirm no records were altered or removed.</p>
+        <div class="actions">
+          <button type="button" id="verifyAuditBtn">Verify audit chain</button>
+        </div>
+        <div id="auditVerifyMsg" class="status" role="status"></div>
+        <div id="auditVerifySummary" class="hint" style="margin-top: 10px" hidden></div>
+      </section>
     </main>
     <script type="module" src="/admin/admin.js"></script>
   </body>
