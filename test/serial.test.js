@@ -11,7 +11,7 @@ import { stampSerial } from '../src/pdf/stamp.js';
 import { createRepository } from '../src/storage/index.js';
 import { submitForm } from '../src/submit.js';
 import { form1Values } from './fixtures/values.js';
-import { hexText, pageContent, silentLogger } from './helpers.js';
+import { createAuthClient, hexText, pageContent, seedUser, silentLogger } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 const form1 = registry.get('tech-log-form1');
@@ -57,7 +57,8 @@ describe('serials over HTTP (Form 1)', () => {
   let base;
   let server;
   let repo;
-  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let client;
+  const post = (p, body) => client.post(p, body);
   const serials = () => repo.listSerials({ scope: 'N123AB' });
 
   before(async () => {
@@ -65,9 +66,12 @@ describe('serials over HTTP (Form 1)', () => {
     repo = await createRepository({ dbPath: ':memory:' });
     await repo.migrate();
     for (const f of registry.list()) await repo.upsertForm(f);
+    await seedUser(repo, { email: 'pilot@example.com', displayName: 'Test Pilot', role: 'pilot' });
     server = createServer({ config, registry, repo, logger: silentLogger });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${server.address().port}`;
+    client = createAuthClient(base);
+    assert.equal((await client.login('pilot@example.com', 'long-test-passphrase')).status, 200);
   });
   after(async () => {
     await new Promise((resolve) => server.close(resolve));

@@ -106,6 +106,22 @@ export const REPOSITORY_METHODS = [
   'claimDocumentSerial',
   'completeDocumentSigning',
   'abandonDocumentSigning',
+  'countUsers',
+  'getUserAuth',
+  'getUserAuthByEmail',
+  'updateUser',
+  'createSession',
+  'getSessionByTokenHash',
+  'touchSession',
+  'deleteSession',
+  'deleteSessionByTokenHash',
+  'deleteUserSessions',
+  'deleteExpiredSessions',
+  'createApiToken',
+  'getApiTokenByHash',
+  'listApiTokens',
+  'revokeApiToken',
+  'touchApiToken',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
@@ -230,9 +246,72 @@ export const mapUser = (r) =>
     displayName: r.display_name,
     role: r.role,
     active: Boolean(r.active),
+    hasPassword: Boolean(r.password_hash),
+    hasPin: Boolean(r.pin_hash),
+    pinLockedUntil: toIso(r.pin_locked_until),
+    lastLoginAt: toIso(r.last_login_at),
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
   };
+
+export const mapUserAuth = (r) =>
+  r && {
+    ...mapUser(r),
+    passwordHash: r.password_hash ?? null,
+    pinHash: r.pin_hash ?? null,
+    pinFailedAttempts: Number(r.pin_failed_attempts ?? 0),
+  };
+
+export const mapSession = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: Number(r.user_id),
+    batchPinVerifiedAt: toIso(r.batch_pin_verified_at),
+    expiresAt: toIso(r.expires_at),
+    createdAt: toIso(r.created_at),
+    lastSeenAt: toIso(r.last_seen_at),
+    userAgent: r.user_agent ?? null,
+    ipAddress: r.ip_address ?? null,
+  };
+
+export const mapApiToken = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: Number(r.user_id),
+    name: r.name,
+    tokenPrefix: r.token_prefix,
+    scopes: toJson(r.scopes),
+    expiresAt: toIso(r.expires_at),
+    revokedAt: toIso(r.revoked_at),
+    lastUsedAt: toIso(r.last_used_at),
+    createdBy: toNum(r.created_by),
+    createdAt: toIso(r.created_at),
+    ...(r.user_email !== undefined ? { userEmail: r.user_email, userDisplayName: r.user_display_name } : {}),
+  };
+
+export const SESSION_USER_JOIN_COLUMNS = `s.id, s.user_id, s.batch_pin_verified_at, s.expires_at, s.created_at, s.last_seen_at, s.user_agent, s.ip_address,
+  u.email AS u_email, u.display_name AS u_display_name, u.role AS u_role, u.active AS u_active,
+  u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash, u.pin_locked_until AS u_pin_locked_until,
+  u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
+
+export const TOKEN_USER_JOIN_COLUMNS = `t.id, t.user_id, t.name, t.token_prefix, t.scopes, t.expires_at, t.revoked_at, t.last_used_at, t.created_by, t.created_at,
+  u.email AS user_email, u.display_name AS user_display_name,
+  u.role AS u_role, u.active AS u_active, u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash,
+  u.pin_locked_until AS u_pin_locked_until, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
+
+export const mapJoinedUser = (r) => ({
+  id: Number(r.user_id),
+  email: r.u_email ?? r.user_email,
+  display_name: r.u_display_name ?? r.user_display_name,
+  role: r.u_role,
+  active: r.u_active,
+  password_hash: r.u_password_hash,
+  pin_hash: r.u_pin_hash,
+  pin_locked_until: r.u_pin_locked_until,
+  last_login_at: r.u_last_login_at,
+  created_at: r.u_created_at,
+  updated_at: r.u_updated_at,
+});
 
 export const mapForm = (r) =>
   r && { id: r.id, title: r.title, version: Number(r.version), templateSha256: r.template_sha256 };

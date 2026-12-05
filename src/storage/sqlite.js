@@ -6,19 +6,25 @@ import {
   DOC_SELECT,
   loadMigrations,
   mapAudit,
+  mapApiToken,
   mapBatch,
   mapBatchDocument,
   mapForm,
+  mapJoinedUser,
   mapScope,
   mapSerial,
+  mapSession,
   mapSignerProfile,
   mapSubmission,
   mapUser,
+  mapUserAuth,
   notFound,
+  SESSION_USER_JOIN_COLUMNS,
   sha256,
   SIGNER_SELECT,
   SUBMISSION_STATUSES,
   toBuffer,
+  TOKEN_USER_JOIN_COLUMNS,
   USER_ROLES,
 } from './repository.js';
 import {
@@ -112,13 +118,21 @@ export class SqliteRepository {
     if (this.db.isOpen) this.db.close();
   }
 
-  // Users
+  // Users, sessions & API tokens
 
-  async createUser({ email, displayName, role = 'pilot' }) {
+  async createUser({ email, displayName, role = 'pilot', passwordHash = null, pinHash = null, active = true }) {
     if (!USER_ROLES.includes(role)) throw new StorageError(`Invalid role "${role}"`, { code: 'invalid_role' });
     return this.wrap(() =>
       mapUser(
-        this.get('INSERT INTO users (email, display_name, role) VALUES (?, ?, ?) RETURNING *', String(email).trim(), displayName, role),
+        this.get(
+          'INSERT INTO users (email, display_name, role, password_hash, pin_hash, active) VALUES (?, ?, ?, ?, ?, ?) RETURNING *',
+          String(email).trim(),
+          displayName,
+          role,
+          passwordHash,
+          pinHash,
+          active ? 1 : 0,
+        ),
       ),
     );
   }
@@ -133,6 +147,141 @@ export class SqliteRepository {
 
   async listUsers() {
     return this.all('SELECT * FROM users ORDER BY id').map(mapUser);
+  }
+
+  async countUsers() {
+    return Number(this.get('SELECT count(*) AS n FROM users').n);
+  }
+
+  async getUserAuth(id) {
+    return mapUserAuth(this.get('SELECT * FROM users WHERE id = ?', id)) || null;
+  }
+
+  async getUserAuthByEmail(email) {
+    return mapUserAuth(this.get('SELECT * FROM users WHERE lower(email) = lower(?)', String(email).trim())) || null;
+  }
+
+  async updateUser(id, fields = {}) {
+    const map = {
+      displayName: 'display_name',
+      role: 'role',
+      active: 'active',
+      passwordHash: 'password_hash',
+      pinHash: 'pin_hash',
+      pinFailedAttempts: 'pin_failed_attempts',
+      pinLockedUntil: 'pin_locked_until',
+      lastLoginAt: 'last_login_at',
+    };
+    const sets = [];
+    const params = [];
+    for (const [k, col] of Object.entries(map)) {
+      if (fields[k] === undefined) continue;
+      if (k === 'role' && !USER_ROLES.includes(fields[k])) {
+        throw new StorageError(`Invalid role "${fields[k]}"`, { code: 'invalid_role' });
+      }
+      sets.push(`${col} = ?`);
+      params.push(k === 'active' ? (fields[k] ? 1 : 0) : fields[k]);
+    }
+    sets.push(`updated_at = ${NOW}`);
+    params.push(id);
+    const row = this.wrap(() => this.get(`UPDATE users SET ${sets.join(', ')} WHERE id = ? RETURNING *`, ...params));
+    if (!row) throw notFound('User', id);
+    return mapUser(row);
+  }
+
+  async createSession({ tokenSha256, userId, expiresAt, userAgent = null, ipAddress = null }) {
+    return this.wrap(() =>
+      mapSession(
+        this.get(
+          `INSERT INTO sessions (token_sha256, user_id, expires_at, user_agent, ip_address)
+           VALUES (?, ?, ?, ?, ?) RETURNING *`,
+          tokenSha256,
+          userId,
+          expiresAt,
+          userAgent,
+          ipAddress,
+        ),
+      ),
+    );
+  }
+
+  async getSessionByTokenHash(tokenSha256) {
+    const row = this.get(
+      `SELECT ${SESSION_USER_JOIN_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_sha256 = ?`,
+      tokenSha256,
+    );
+    if (!row) return null;
+    return { session: mapSession(row), user: mapUser(mapJoinedUser(row)) };
+  }
+
+  async touchSession(id, lastSeenAt = new Date().toISOString()) {
+    this.db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(lastSeenAt, id);
+  }
+
+  async deleteSession(id) {
+    this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+  }
+
+  async deleteSessionByTokenHash(tokenSha256) {
+    this.db.prepare('DELETE FROM sessions WHERE token_sha256 = ?').run(tokenSha256);
+  }
+
+  async deleteUserSessions(userId) {
+    this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  }
+
+  async deleteExpiredSessions(nowIso = new Date().toISOString()) {
+    this.db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
+  }
+
+  async createApiToken({ userId, name, tokenPrefix, tokenSha256, scopes, expiresAt = null, createdBy = null }) {
+    return this.wrap(() =>
+      mapApiToken(
+        this.get(
+          `INSERT INTO api_tokens (user_id, name, token_prefix, token_sha256, scopes, expires_at, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+          userId,
+          name,
+          tokenPrefix,
+          tokenSha256,
+          JSON.stringify(scopes),
+          expiresAt,
+          createdBy,
+        ),
+      ),
+    );
+  }
+
+  async getApiTokenByHash(tokenSha256) {
+    const row = this.get(
+      `SELECT ${TOKEN_USER_JOIN_COLUMNS} FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_sha256 = ?`,
+      tokenSha256,
+    );
+    if (!row) return null;
+    return { token: mapApiToken(row), user: mapUser(mapJoinedUser(row)) };
+  }
+
+  async listApiTokens({ userId = null } = {}) {
+    return this.all(
+      `SELECT t.id, t.user_id, t.name, t.token_prefix, t.scopes, t.expires_at, t.revoked_at, t.last_used_at, t.created_by, t.created_at,
+              u.email AS user_email, u.display_name AS user_display_name
+       FROM api_tokens t JOIN users u ON u.id = t.user_id
+       WHERE (?1 IS NULL OR t.user_id = ?1)
+       ORDER BY t.id DESC`,
+      userId,
+    ).map(mapApiToken);
+  }
+
+  async revokeApiToken(id, revokedAt = new Date().toISOString()) {
+    const row = this.wrap(() =>
+      this.get('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? RETURNING *', revokedAt, id),
+    );
+    if (!row) throw notFound('API token', id);
+    return mapApiToken(row);
+  }
+
+  async touchApiToken(id, lastUsedAt = new Date().toISOString()) {
+    this.db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(lastUsedAt, id);
   }
 
   // Forms and submissions

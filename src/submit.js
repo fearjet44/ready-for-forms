@@ -40,7 +40,7 @@ export async function renderForm(form, body, submittedAt = new Date()) {
  * email addresses. The serial is issued only here, after validation and rendering succeed, so
  * previews and rejected submissions never consume a number.
  */
-export async function submitForm({ form, body, config, repo = null, send, submittedAt = new Date() }) {
+export async function submitForm({ form, body, config, repo = null, send, actorUserId = null, submittedAt = new Date() }) {
   const { data, to } = check(form, body);
   const serialDef = form.def.serial;
   if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
@@ -53,6 +53,7 @@ export async function submitForm({ form, body, config, repo = null, send, submit
       formId: form.def.id,
       formVersion: form.def.version || 1,
       templateSha256: form.templateSha256,
+      userId: actorUserId,
       tail,
       status: 'submitted',
       data: stored,
@@ -62,12 +63,12 @@ export async function submitForm({ form, body, config, repo = null, send, submit
 
   let serial = null;
   if (serialDef) {
-    serial = await issueSerial(repo, form.def, data, { submissionId: submission.id });
+    serial = await issueSerial(repo, form.def, data, { submissionId: submission.id, issuedBy: actorUserId });
     try {
       pdf = await stampSerial(pdf, serialDef.stamp, serial.formatted);
     } catch (err) {
       // The number stays on record (never reused); voiding explains why it has no PDF.
-      await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF stamp failed after issue' }).catch(() => {});
+      await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF stamp failed after issue', voidedBy: actorUserId }).catch(() => {});
       await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
       throw err;
     }
@@ -89,6 +90,7 @@ export async function submitForm({ form, body, config, repo = null, send, submit
           ? 'submission.emailed'
           : 'submission.download_only';
     await repo.appendAudit({
+      actorUserId,
       action,
       entityType: 'submission',
       entityId: submission.id,

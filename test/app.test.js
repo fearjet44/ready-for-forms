@@ -9,7 +9,7 @@ import { loadConfig } from '../src/config.js';
 import { loadRegistry } from '../src/forms/registry.js';
 import { createRepository } from '../src/storage/index.js';
 import { cdcValues, form1Values } from './fixtures/values.js';
-import { silentLogger } from './helpers.js';
+import { createAuthClient, seedUser, silentLogger } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
@@ -18,13 +18,19 @@ async function startServer(env, { send } = {}) {
   const repo = await createRepository({ dbPath: ':memory:' });
   await repo.migrate();
   for (const f of registry.list()) await repo.upsertForm(f);
+  const pilot = await seedUser(repo, { email: 'pilot@example.com', displayName: 'Test Pilot', role: 'pilot' });
   const server = createServer({ config, registry, repo, send, logger: silentLogger });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
+  const client = createAuthClient(base);
+  assert.equal((await client.login(pilot.email, 'long-test-passphrase')).status, 200);
   return {
     base,
     repo,
-    post: (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    pilot,
+    client,
+    post: (p, body) => client.post(p, body),
+    get: (p) => client.get(p),
     close: async () => {
       await new Promise((resolve) => server.close(resolve));
       await repo.close();
@@ -43,16 +49,17 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
     assert.deepEqual(await (await fetch(`${s.base}/healthz`)).json(), { ok: true, dryRun: true, db: 'sqlite' });
   });
 
-  it('GET /api/forms and /api/forms/:id', async () => {
-    const { forms } = await (await fetch(`${s.base}/api/forms`)).json();
+  it('GET /api/forms and /api/forms/:id require login and serve form defs', async () => {
+    assert.equal((await fetch(`${s.base}/api/forms`)).status, 401);
+    const { forms } = await (await s.get('/api/forms')).json();
     assert.deepEqual(forms.map((f) => f.id), ['cdc-attachment-a', 'tech-log-form1']);
-    const def = await (await fetch(`${s.base}/api/forms/tech-log-form1`)).json();
+    const def = await (await s.get('/api/forms/tech-log-form1')).json();
     assert.equal(def.fields.length, 279);
-    assert.equal((await fetch(`${s.base}/api/forms/nope`)).status, 404);
+    assert.equal((await s.get('/api/forms/nope')).status, 404);
   });
 
   it('GET /api/forms/:id/template.pdf serves the blank template', async () => {
-    const res = await fetch(`${s.base}/api/forms/cdc-attachment-a/template.pdf`);
+    const res = await s.get('/api/forms/cdc-attachment-a/template.pdf');
     assert.equal(res.headers.get('content-type'), 'application/pdf');
     const doc = await PDFDocument.load(await res.arrayBuffer());
     assert.equal(doc.getForm().getFields().length, 6);
@@ -73,7 +80,7 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
     assert.match((await res.json()).error, /^Check: unknown field "nope"/);
   });
 
-  it('POST /submit (Form 1) in DRY_RUN records the submission, writes the PDF, returns it for download', async () => {
+  it('POST /submit (Form 1) in DRY_RUN attributes userId, serial issuedBy, and audit actorUserId', async () => {
     const res = await s.post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: 'ops@example.com' });
     const out = await res.json();
     assert.equal(res.status, 200);
@@ -86,11 +93,16 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
 
     const sub = await s.repo.getSubmission(out.submissionId);
     assert.equal(sub.status, 'submitted');
+    assert.equal(sub.userId, s.pilot.id);
     assert.equal(sub.tail, 'N123AB');
     assert.equal(sub.data.leg1_origin, 'KTEB');
     assert.equal(sub.pdfSha256, out.pdfSha256);
+
+    const [serial] = await s.repo.listSerials({ scope: 'N123AB' });
+    assert.equal(serial.issuedBy, s.pilot.id);
+
     const audit = await s.repo.listAudit({ entityType: 'submission', entityId: out.submissionId });
-    assert.deepEqual(audit.map((a) => [a.action, a.details.recipients]), [['submission.dry_run', 1]]);
+    assert.deepEqual(audit.map((a) => [a.action, a.actorUserId, a.details.recipients]), [['submission.dry_run', s.pilot.id, 1]]);
     assert.doesNotMatch(JSON.stringify(audit), /@/);
   });
 
@@ -99,16 +111,17 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
     assert.equal(out.filename, 'CDC-Attestation_N123AB_2026-11-03_MYNN_Jane-Testpassenger.pdf');
     const sub = await s.repo.getSubmission(out.submissionId);
     assert.deepEqual(sub.data, {});
+    assert.equal(sub.userId, s.pilot.id);
     assert.equal(sub.tail, 'N123AB');
     assert.doesNotMatch(JSON.stringify(sub), /Jane/);
   });
 
   it('rejects malformed JSON, oversize bodies and unknown routes', async () => {
-    const bad = await fetch(`${s.base}/api/forms/tech-log-form1/render`, { method: 'POST', body: '{nope' });
+    const bad = await s.client.req('POST', '/api/forms/tech-log-form1/render', { body: '{nope' });
     assert.equal(bad.status, 400);
-    const big = await fetch(`${s.base}/api/forms/tech-log-form1/render`, { method: 'POST', body: 'x'.repeat(1_100_000) });
+    const big = await s.client.req('POST', '/api/forms/tech-log-form1/render', { body: 'x'.repeat(1_100_000) });
     assert.equal(big.status, 413);
-    assert.equal((await fetch(`${s.base}/api/nothing`)).status, 404);
+    assert.equal((await s.get('/api/nothing')).status, 404);
   });
 
   it('serves the UI with CSP + no-store, the CDC page, and blocks path traversal', async () => {

@@ -9,8 +9,9 @@ import { parseEmails, validateRecipients, deliver, RECIPIENTS_ERROR } from '../.
 import { loadConfig } from '../../src/config.js';
 import { createServer } from '../../src/app.js';
 import { verifyTemplate } from '../../src/forms/registry.js';
-import { sample, form, toBody, messageFor, PDFDocument } from './fixtures.js';
-import { hexText, pageContent, silentLogger } from '../helpers.js';
+import { createRepository } from '../../src/storage/index.js';
+import { sample, form, registry, toBody, messageFor, PDFDocument } from './fixtures.js';
+import { createAuthClient, hexText, pageContent, seedUser, silentLogger } from '../helpers.js';
 
 const LIVE = { DRY_RUN: '0', MAIL_FROM: 'a@b.co', POSTMARK_SERVER_TOKEN: 'pm-test-token' };
 
@@ -40,8 +41,8 @@ test('email-to validation: one or many, blank allowed, bad rejected', () => {
   assert.deepEqual(validateRecipients('a@b.co, nope').errors, [RECIPIENTS_ERROR]);
   assert.notDeepEqual(validateRecipients(Array(6).fill('a@b.co').join(',')).errors, []);
 });
-test('config: DRY_RUN default on, DEFAULT_TO_EMAIL default/blank, access code optional, mail env required live', () => {
-  const c = loadConfig({}); assert.equal(c.dryRun, true); assert.equal(c.defaultTo, ''); assert.equal(c.accessCode, ''); assert.deepEqual(c.missing, []);
+test('config: DRY_RUN default on, DEFAULT_TO_EMAIL default/blank, mail env required live', () => {
+  const c = loadConfig({}); assert.equal(c.dryRun, true); assert.equal(c.defaultTo, ''); assert.deepEqual(c.missing, []);
   assert.equal(loadConfig({ DEFAULT_TO_EMAIL: 'fltdocs@example.com' }).defaultTo, 'fltdocs@example.com');
   assert.deepEqual(loadConfig({ DRY_RUN: '0' }).missing, ['MAIL_FROM', 'POSTMARK_SERVER_TOKEN']);
   assert.deepEqual(loadConfig(LIVE).missing, []);
@@ -87,33 +88,41 @@ test('live: refuses to send when mail env missing; sends when configured; blank 
 });
 
 async function withServer(config, fn) {
-  const s = createServer({ config, logger: silentLogger }).listen(0);
+  const repo = await createRepository({ dbPath: ':memory:' });
+  await repo.migrate();
+  for (const f of registry.list()) await repo.upsertForm(f);
+  await seedUser(repo, { email: 'crew@example.com', displayName: 'Crew', role: 'pilot' });
+  const s = createServer({ config, registry, repo, logger: silentLogger }).listen(0);
   await new Promise((r) => s.once('listening', r));
-  try { await fn(`http://127.0.0.1:${s.address().port}`); } finally { s.close(); }
+  const base = `http://127.0.0.1:${s.address().port}`;
+  const client = createAuthClient(base);
+  assert.equal((await client.login('crew@example.com', 'long-test-passphrase')).status, 200);
+  try { await fn(base, client); } finally { await new Promise((r) => s.close(r)); await repo.close(); }
 }
-const post = (u, b) => fetch(u + '/api/forms/cdc-attachment-a/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toBody(b)) });
+const SUBMIT = '/api/forms/cdc-attachment-a/submit';
 
-test('server: config endpoint, access gate, rate limit, PDF returned for download', async () => {
+test('server: config endpoint, session gate, PDF returned for download', async () => {
   const outDir = fs.mkdtempSync('/tmp/cdc-');
-  await withServer({ ...loadConfig({ ACCESS_CODE: 'test-code', DEFAULT_TO_EMAIL: 'fltdocs@example.com' }), outDir }, async (u) => {
-    assert.deepEqual(await (await fetch(u + '/api/config')).json(), { defaultTo: 'fltdocs@example.com', accessCodeRequired: true, dryRun: true, mailReady: true });
-    assert.equal((await post(u, { ...sample(), accessCode: 'wrong' })).status, 401);
-    const j = await (await post(u, sample())).json(); assert.ok(j.dryRun); assert.equal(Buffer.from(j.pdfBase64, 'base64').subarray(0, 4).toString(), '%PDF');
+  await withServer({ ...loadConfig({ DEFAULT_TO_EMAIL: 'fltdocs@example.com' }), outDir }, async (u, client) => {
+    assert.deepEqual(await (await fetch(u + '/api/config')).json(), {
+      defaultTo: 'fltdocs@example.com', dryRun: true, mailReady: true, authRequired: true, setupRequired: false,
+    });
+    assert.equal((await fetch(u + SUBMIT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toBody(sample())) })).status, 401);
+    const j = await (await client.post(SUBMIT, toBody(sample()))).json();
+    assert.ok(j.dryRun); assert.equal(Buffer.from(j.pdfBase64, 'base64').subarray(0, 4).toString(), '%PDF');
     assert.equal(j.filename, 'CDC-Attestation_N999ZZ_2026-11-02_EGGW_Test-Pilot.pdf');
-    for (let i = 0; i < 4; i++) await post(u, { ...sample(), accessCode: 'bad' });
-    assert.equal((await post(u, sample())).status, 429);
   });
 });
-test('server: no access code configured = open; live without mail env still returns PDF with error', async () => {
-  await withServer(loadConfig({ DRY_RUN: '0' }), async (u) => {
+test('server: live without mail env still returns PDF with error', async () => {
+  await withServer(loadConfig({ DRY_RUN: '0' }), async (u, client) => {
     assert.equal((await (await fetch(u + '/api/config')).json()).mailReady, false);
-    const r = await post(u, { ...sample(), accessCode: undefined }); const j = await r.json();
+    const r = await client.post(SUBMIT, toBody(sample())); const j = await r.json();
     assert.equal(r.status, 502); assert.match(j.error, /not configured/); assert.ok(j.pdfBase64);
   });
 });
 test('server: invalid submissions are rejected with the cdc-attestation error list', async () => {
-  await withServer({ ...loadConfig({}), outDir: fs.mkdtempSync('/tmp/cdc-') }, async (u) => {
-    const r = await post(u, { ...sample(), option: '', to: 'nope' });
+  await withServer({ ...loadConfig({}), outDir: fs.mkdtempSync('/tmp/cdc-') }, async (u, client) => {
+    const r = await client.post(SUBMIT, toBody({ ...sample(), option: '', to: 'nope' }));
     assert.equal(r.status, 400);
     assert.equal((await r.json()).error, `Check: check exactly one option, ${RECIPIENTS_ERROR}`);
   });

@@ -8,21 +8,12 @@
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
-    <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
-      <form class="card" id="gateForm" autocomplete="off" novalidate>
-        <h2 id="gateTitle">Enter access code</h2>
-        <p class="hint">This form is for authorized crew. Enter the shared access code to continue.</p>
-        <input id="accessCode" type="password" inputmode="numeric" autocomplete="off" autocapitalize="off" aria-label="Access code" />
-        <div class="actions" style="margin-top: 12px"><button type="submit" id="gateBtn">Unlock</button></div>
-        <div id="gateMsg" class="status err" role="alert" aria-live="assertive"></div>
-      </form>
-    </div>
     <header class="top">
       <a class="brand" href="/">Ready 4 Forms</a>
       <span class="spacer"></span>
       <span id="mode" class="badge" hidden>DRY RUN</span>
     </header>
-    <main id="main" inert>
+    <main id="main">
       <div class="title-row">
         <h1 id="title">Loading...</h1>
         <div id="serialStamp" class="serial-stamp draft" aria-live="polite" hidden>

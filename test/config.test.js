@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadConfig } from '../src/config.js';
+import { loadAuthConfig, loadBatchConfig, loadBotConfig, loadConfig } from '../src/config.js';
 
 describe('config', () => {
   it('keeps DRY_RUN on even when a Postmark token is set, unless explicitly off', () => {
@@ -21,5 +21,31 @@ describe('config', () => {
     const c = loadConfig({ DEFAULT_TO_EMAIL: ' fltdocs@example.com ', MAIL_BCC: ' archive@example.com ' });
     assert.equal(c.defaultTo, 'fltdocs@example.com');
     assert.equal(c.mailBcc, 'archive@example.com');
+  });
+
+  it('loads auth session, cookieSecure, and bootstrap admin config', () => {
+    assert.deepEqual(loadAuthConfig({}), {
+      sessionHours: 12,
+      cookieSecure: null,
+      bootstrapAdmin: { email: '', password: '', displayName: 'Admin', pin: '' },
+    });
+    const custom = loadAuthConfig({
+      SESSION_HOURS: '24',
+      COOKIE_SECURE: 'true',
+      ADMIN_EMAIL: ' chief@example.com ',
+      ADMIN_PASSWORD: 'very-long-passphrase',
+      ADMIN_NAME: 'Chief Pilot',
+      ADMIN_PIN: '1234',
+    });
+    assert.deepEqual(custom, {
+      sessionHours: 24,
+      cookieSecure: true,
+      bootstrapAdmin: { email: 'chief@example.com', password: 'very-long-passphrase', displayName: 'Chief Pilot', pin: '1234' },
+    });
+  });
+
+  it('enables batch signing cleanly under unified auth and supports BOT_API_ENABLED', () => {
+    assert.equal(loadBatchConfig({}).enabled, true);
+    assert.deepEqual(loadBotConfig({ BOT_API_ENABLED: '1' }), { enabled: true, tokenSha256: '', port: 3001, invalid: false });
   });
 });

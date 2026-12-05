@@ -1,26 +1,22 @@
-// Ported from AB-Jets/cdc-attestation test/ui.test.js.
+// Ported from AB-Jets/cdc-attestation test/ui.test.js, updated for unified crew sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gateDecision, unlockOutcome, needsNextConfirm, flightHasContent, FLIGHT_FIELDS, PERSON_TEXT_FIELDS, UNLOCK_KEY } from '../../public/logic.js';
+import { safeNextUrl, needsNextConfirm, flightHasContent, FLIGHT_FIELDS, PERSON_TEXT_FIELDS } from '../../public/logic.js';
 import { loadConfig } from '../../src/config.js';
-import { createServer, unlockToken } from '../../src/app.js';
-import { sample, toBody } from './fixtures.js';
-import { silentLogger } from '../helpers.js';
+import { createServer } from '../../src/app.js';
+import { createRepository } from '../../src/storage/index.js';
+import { sample, registry, toBody } from './fixtures.js';
+import { createAuthClient, seedUser, silentLogger } from '../helpers.js';
 
-test('gate: open when no code, overlay when required & not unlocked, open when unlocked, fail closed on error', () => {
-  assert.equal(gateDecision({ config: { accessCodeRequired: false } }), 'open');
-  assert.equal(gateDecision({ config: { accessCodeRequired: true }, stored: null }), 'overlay');
-  assert.equal(gateDecision({ config: { accessCodeRequired: true }, stored: 'tok' }), 'open');
-  assert.equal(gateDecision({ error: true, stored: 'tok' }), 'overlay');
-  assert.equal(gateDecision({ config: {} }), 'overlay');
-  assert.equal(UNLOCK_KEY, 'cdc-att-unlocked');
+test('safeNextUrl allows only relative in-app paths', () => {
+  assert.equal(safeNextUrl('/batch/#/b/1'), '/batch/#/b/1');
+  assert.equal(safeNextUrl('/fill.html?form=tech-log-form1'), '/fill.html?form=tech-log-form1');
+  assert.equal(safeNextUrl('https://evil.com'), '/');
+  assert.equal(safeNextUrl('//evil.com'), '/');
+  assert.equal(safeNextUrl('/\\evil.com'), '/');
+  assert.equal(safeNextUrl(''), '/');
 });
-test('unlock outcomes map to UI messages', () => {
-  assert.deepEqual(unlockOutcome(200, { ok: true, unlockToken: 't' }), { ok: true, token: 't' });
-  assert.equal(unlockOutcome(401).msg, 'Incorrect access code');
-  assert.match(unlockOutcome(429).msg, /Too many attempts/);
-  assert.equal(unlockOutcome(0).ok, false);
-});
+
 test('next person confirm only for unsent ink; flight vs person field sets are disjoint', () => {
   assert.equal(needsNextConfirm({ inked: true, submitted: false }), true);
   assert.equal(needsNextConfirm({ inked: true, submitted: true }), false);
@@ -30,6 +26,7 @@ test('next person confirm only for unsent ink; flight vs person field sets are d
   for (const k of ['printedName', 'behalfOf', 'role']) assert.ok(PERSON_TEXT_FIELDS.includes(k));
   assert.equal(flightHasContent({ tail: '', date: '' }), false); assert.equal(flightHasContent({ depAirport: 'KMSP' }), true);
 });
+
 test('role is per person: shown with flight details but cleared by Next person, never by flight Clear', async () => {
   assert.ok(PERSON_TEXT_FIELDS.includes('role'));
   assert.ok(!FLIGHT_FIELDS.includes('role'));
@@ -40,25 +37,28 @@ test('role is per person: shown with flight details but cleared by Next person, 
 });
 
 async function withServer(config, fn) {
-  const s = createServer({ config, logger: silentLogger }).listen(0);
+  const repo = await createRepository({ dbPath: ':memory:' });
+  await repo.migrate();
+  for (const f of registry.list()) await repo.upsertForm(f);
+  await seedUser(repo, { email: 'crew@example.com', displayName: 'Crew', role: 'pilot' });
+  const s = createServer({ config, registry, repo, logger: silentLogger }).listen(0);
   await new Promise((r) => s.once('listening', r));
-  try { await fn(`http://127.0.0.1:${s.address().port}`); } finally { s.close(); }
+  try { await fn(`http://127.0.0.1:${s.address().port}`); } finally { await new Promise((r) => s.close(r)); await repo.close(); }
 }
-const post = (u, p, b) => fetch(u + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+
 const SUBMIT = '/api/forms/cdc-attachment-a/submit';
 
-test('/api/unlock: correct code returns token (not the code), token works for submit, wrong code 401, throttled 429', async () => {
-  await withServer({ ...loadConfig({ ACCESS_CODE: 's3cret' }), outDir: '/tmp/cdc-ui' }, async (u) => {
-    const cfgBody = await (await fetch(u + '/api/config')).text(); assert.doesNotMatch(cfgBody, /s3cret/);
-    const r = await post(u, '/api/unlock', { accessCode: 's3cret' }); const j = await r.json();
-    assert.equal(r.status, 200); assert.equal(j.unlockToken, unlockToken('s3cret')); assert.notEqual(j.unlockToken, 's3cret');
-    assert.equal((await post(u, SUBMIT, toBody({ ...sample(), accessCode: undefined, unlockToken: j.unlockToken }))).status, 200);
-    const bad = await post(u, '/api/unlock', { accessCode: 'nope' }); assert.equal(bad.status, 401); assert.equal((await bad.json()).error, 'Incorrect access code');
-    for (let i = 0; i < 3; i++) await post(u, '/api/unlock', { accessCode: 'nope' });
-    const fifth = await post(u, '/api/unlock', { accessCode: 'nope' }); assert.equal(fifth.status, 429); assert.ok((await fifth.json()).throttled);
-    assert.equal((await post(u, '/api/unlock', { accessCode: 's3cret' })).status, 429);
+test('/api/auth/login: valid login issues HttpOnly session cookie for submit, bad logins 401 then 429', async () => {
+  await withServer({ ...loadConfig({}), outDir: '/tmp/cdc-ui' }, async (u) => {
+    const client = createAuthClient(u);
+    assert.equal((await client.login('crew@example.com', 'long-test-passphrase')).status, 200);
+    assert.equal((await client.post(SUBMIT, toBody(sample()))).status, 200);
+
+    const bad = createAuthClient(u);
+    for (let i = 0; i < 4; i++) assert.equal((await bad.login('crew@example.com', 'wrong')).status, 401);
+    const fifth = await bad.login('crew@example.com', 'wrong');
+    assert.equal(fifth.status, 429);
+    assert.ok((await fifth.json()).throttled);
+    assert.equal((await bad.login('crew@example.com', 'long-test-passphrase')).status, 429);
   });
-});
-test('/api/unlock when no ACCESS_CODE: open', async () => {
-  await withServer(loadConfig({}), async (u) => assert.equal((await post(u, '/api/unlock', {})).status, 200));
 });

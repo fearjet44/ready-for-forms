@@ -14,28 +14,9 @@
     <link rel="stylesheet" href="/batch/batch.css" />
   </head>
   <body>
-    <div id="gate" class="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
-      <form class="card" id="gateForm" autocomplete="off">
-        <h2 id="gateTitle">Batch signing</h2>
-        <p class="hint">Enter the batch passcode. This is a shared gate until personal logins arrive; it is not a signing PIN.</p>
-        <input id="passcode" type="password" autocomplete="off" autocapitalize="off" aria-label="Batch passcode" />
-        <div class="actions" style="margin-top: 12px"><button type="submit" id="unlock">Unlock</button></div>
-        <div id="gateMsg" class="status err" role="alert"></div>
-      </form>
-    </div>
-
-    <div id="off" class="gate" hidden>
-      <div class="card">
-        <h2>Batch signing is off</h2>
-        <p>Set <code>BATCH_PASSCODE</code> on the server (8 or more characters), then reload. See docs/BATCH-SIGNING.md.</p>
-      </div>
-    </div>
-
     <header class="top">
       <a class="brand" href="/">Ready 4 Forms</a>
       <span class="spacer"></span>
-      <a class="top-link" href="/batch/">Batches</a>
-      <button type="button" class="link light" id="lock">Lock</button>
     </header>
 
     <main id="home" hidden>

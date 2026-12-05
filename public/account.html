@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Account - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <h1>Account</h1>
+      <section class="card">
+        <h2>Profile</h2>
+        <div id="profileInfo" class="fields"></div>
+      </section>
+      <section class="card">
+        <h2>Change password</h2>
+        <form id="pwForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="currentPassword">Current password</label>
+              <input id="currentPassword" type="password" autocomplete="current-password" required />
+            </div>
+            <div class="field">
+              <label for="newPassword">New password (10+ characters)</label>
+              <input id="newPassword" type="password" autocomplete="new-password" required />
+            </div>
+            <div class="field">
+              <label for="confirmPassword">Confirm new password</label>
+              <input id="confirmPassword" type="password" autocomplete="new-password" required />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="pwBtn">Update password</button>
+          </div>
+          <div id="pwMsg" class="status" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+    </main>
+    <script type="module" src="/account.js"></script>
+  </body>
+</html>

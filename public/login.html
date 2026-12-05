@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Sign in - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main class="auth-main">
+      <form class="card auth-card" id="loginForm" autocomplete="on" novalidate>
+        <h1>Sign in</h1>
+        <p class="hint">Sign in with your crew account to access forms and batch signing.</p>
+        <div id="setupNote" class="status show ok" hidden>
+          No users exist yet. Run <code>npm run create-admin</code> on the server or set <code>ADMIN_EMAIL</code> and <code>ADMIN_PASSWORD</code> and restart.
+        </div>
+        <div class="fields single-col" style="margin-top: 12px">
+          <div class="field">
+            <label for="email">Email</label>
+            <input id="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" required />
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input id="password" type="password" autocomplete="current-password" required />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 16px">
+          <button type="submit" id="loginBtn" style="width: 100%">Sign in</button>
+        </div>
+        <div id="loginMsg" class="status err" role="alert" aria-live="assertive"></div>
+      </form>
+    </main>
+    <script type="module" src="/login.js"></script>
+  </body>
+</html>

@@ -1,7 +1,5 @@
+import { authFetch, renderNav, requireAuth } from '/auth.js';
 import {
-  UNLOCK_KEY,
-  gateDecision,
-  unlockOutcome,
   submitLabel,
   toggleChoice,
   choiceSelected,
@@ -14,13 +12,7 @@ const params = new URLSearchParams(location.search);
 const formId = params.get('form');
 const $ = (id) => document.getElementById(id);
 let cfg = { defaultTo: '' };
-let unlockToken = '';
 let lastUrl = null;
-const store = {
-  get: () => { try { return sessionStorage.getItem(UNLOCK_KEY); } catch { return null; } },
-  set: (v) => { try { sessionStorage.setItem(UNLOCK_KEY, v); } catch {} },
-  del: () => { try { sessionStorage.removeItem(UNLOCK_KEY); } catch {} },
-};
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
 
 function appendAll(node, ...children) {
@@ -29,40 +21,6 @@ function appendAll(node, ...children) {
 }
 
 const signaturePads = new Map();
-
-function showGate(msg = '') {
-  $('main').inert = true;
-  $('gate').hidden = false;
-  $('gateMsg').textContent = msg;
-  $('gateMsg').classList.toggle('show', Boolean(msg));
-  $('accessCode').value = '';
-  setTimeout(() => $('accessCode').focus(), 0);
-}
-
-function openApp() {
-  $('gate').hidden = true;
-  $('main').inert = false;
-}
-
-$('gateForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const code = $('accessCode').value;
-  if (!code) return showGate('Enter the access code.');
-  $('gateBtn').disabled = true;
-  let out;
-  try {
-    const r = await fetch('/api/unlock', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accessCode: code }) });
-    out = unlockOutcome(r.status, await r.json().catch(() => null));
-  } catch {
-    out = unlockOutcome(0);
-  }
-  $('gateBtn').disabled = false;
-  if (out.ok) {
-    unlockToken = out.token;
-    store.set(out.token || '1');
-    openApp();
-  } else showGate(out.msg);
-});
 
 function applyConfig(config) {
   $('send').textContent = submitLabel(config);
@@ -81,27 +39,26 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) refreshConfig(); }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshConfig(); });
 
 async function main() {
+  const user = await requireAuth();
+  if (!user) return;
+  renderNav(user);
+
   let config;
-  let error = false;
   try {
     const r = await fetch('/api/config', { cache: 'no-store' });
     if (!r.ok) throw new Error();
     config = await r.json();
   } catch {
-    error = true;
+    return showStatus('err', 'Cannot reach the server – check the connection and try again.');
   }
   applyConfig(config);
   if (config) {
     cfg = config;
     $('to').value = config.defaultTo || '';
   }
-  const stored = store.get();
-  unlockToken = stored && stored !== '1' ? stored : '';
-  if (gateDecision({ config, error, stored }) === 'open') openApp();
-  else showGate(error ? 'Cannot reach the server – check the connection and try again.' : '');
 
   if (!formId) return showStatus('err', 'No form selected.');
-  const def = await fetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
+  const def = await authFetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
     r.ok ? r.json() : Promise.reject(new Error('Form not found')),
   );
 
@@ -308,19 +265,15 @@ async function run(action) {
   buttons.forEach((b) => (b.disabled = true));
   showStatus(null);
   try {
-    const body = { unlockToken, values: collectValues() };
+    const body = { values: collectValues() };
     if (action === 'submit') body.to = $('to').value;
-    const res = await fetch(`/api/forms/${encodeURIComponent(formId)}/${action}`, {
+    const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (res.status === 401 || res.status === 429) {
+    if (res.status === 429) {
       const j = await res.json().catch(() => ({}));
-      if (res.status === 401 || j.throttled) {
-        store.del();
-        return showGate(unlockOutcome(res.status).msg);
-      }
       throw new Error(j.error || 'Too many submissions');
     }
     if (action === 'render') {

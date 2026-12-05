@@ -408,5 +408,92 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         await assert.rejects(repo.appendAudit({ entityType: 'x' }), (e) => e.code === 'invalid_audit');
       });
     });
+
+    describe('auth sessions and api tokens', () => {
+      it('counts users, loads auth hashes only via getUserAuth*, and updates users', async () => {
+        const before = await repo.countUsers();
+        const u = await repo.createUser({
+          email: 'captain@example.com',
+          displayName: 'Captain Test',
+          role: 'pilot',
+          passwordHash: 'scrypt$16384$8$1$aa$bb',
+          pinHash: 'scrypt$16384$8$1$cc$dd',
+        });
+        assert.equal(await repo.countUsers(), before + 1);
+        assert.equal(u.hasPassword, true);
+        assert.equal(u.hasPin, true);
+        assert.equal('passwordHash' in u, false);
+        assert.equal('pinHash' in u, false);
+
+        const authById = await repo.getUserAuth(u.id);
+        const authByEmail = await repo.getUserAuthByEmail('CAPTAIN@EXAMPLE.COM');
+        assert.equal(authById.passwordHash, 'scrypt$16384$8$1$aa$bb');
+        assert.equal(authByEmail.pinHash, 'scrypt$16384$8$1$cc$dd');
+
+        const updated = await repo.updateUser(u.id, { role: 'admin', active: false, lastLoginAt: '2026-12-04T00:00:00.000Z' });
+        assert.equal(updated.role, 'admin');
+        assert.equal(updated.active, false);
+        assert.match(updated.lastLoginAt, /^2026-12-04T00:00:00/);
+      });
+
+      it('manages session lifecycle including expiry and user deletion cascade', async () => {
+        const u = await repo.createUser({ email: 'sess@example.com', displayName: 'Session User', role: 'pilot', passwordHash: 'h' });
+        const s1 = await repo.createSession({
+          tokenSha256: 's'.repeat(64),
+          userId: u.id,
+          expiresAt: '2099-01-01T00:00:00.000Z',
+          userAgent: 'TestAgent',
+          ipAddress: '127.0.0.1',
+        });
+        assert.equal(s1.userId, u.id);
+        assert.equal('tokenSha256' in s1, false);
+        const found = await repo.getSessionByTokenHash('s'.repeat(64));
+        assert.equal(found.user.email, 'sess@example.com');
+        assert.equal(found.session.id, s1.id);
+
+        await repo.touchSession(s1.id, '2026-12-04T12:00:00.000Z');
+        assert.match((await repo.getSessionByTokenHash('s'.repeat(64))).session.lastSeenAt, /^2026-12-04T12:00:00/);
+
+        await repo.createSession({ tokenSha256: 'e'.repeat(64), userId: u.id, expiresAt: '2020-01-01T00:00:00.000Z' });
+        await repo.deleteExpiredSessions('2025-01-01T00:00:00.000Z');
+        assert.equal(await repo.getSessionByTokenHash('e'.repeat(64)), null);
+        assert.ok(await repo.getSessionByTokenHash('s'.repeat(64)));
+
+        await repo.deleteSessionByTokenHash('s'.repeat(64));
+        assert.equal(await repo.getSessionByTokenHash('s'.repeat(64)), null);
+
+        await repo.createSession({ tokenSha256: 'u'.repeat(64), userId: u.id, expiresAt: '2099-01-01T00:00:00.000Z' });
+        await repo.deleteUserSessions(u.id);
+        assert.equal(await repo.getSessionByTokenHash('u'.repeat(64)), null);
+      });
+
+      it('manages api token creation, lookup, touch, listing, and revocation without exposing hashes', async () => {
+        const u = await repo.createUser({ email: 'botuser@example.com', displayName: 'Bot Owner', role: 'pilot' });
+        const t = await repo.createApiToken({
+          userId: u.id,
+          name: 'Pilot Records',
+          tokenPrefix: 'r4f_abcdef12',
+          tokenSha256: 't'.repeat(64),
+          scopes: ['bot:read', 'batch:read'],
+          createdBy: u.id,
+        });
+        assert.equal('tokenSha256' in t, false);
+        assert.deepEqual(t.scopes, ['bot:read', 'batch:read']);
+        assert.equal(t.revokedAt, null);
+
+        const hit = await repo.getApiTokenByHash('t'.repeat(64));
+        assert.equal(hit.user.id, u.id);
+        assert.equal(hit.token.name, 'Pilot Records');
+
+        await repo.touchApiToken(t.id, '2026-12-04T15:00:00.000Z');
+        const list = await repo.listApiTokens({ userId: u.id });
+        assert.equal(list.length, 1);
+        assert.match(list[0].lastUsedAt, /^2026-12-04T15:00:00/);
+        assert.equal('tokenSha256' in list[0], false);
+
+        const revoked = await repo.revokeApiToken(t.id, '2026-12-04T16:00:00.000Z');
+        assert.match(revoked.revokedAt, /^2026-12-04T16:00:00/);
+      });
+    });
   });
 }
