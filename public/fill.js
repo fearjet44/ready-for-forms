@@ -12,6 +12,7 @@ const params = new URLSearchParams(location.search);
 const formId = params.get('form');
 const $ = (id) => document.getElementById(id);
 let cfg = { defaultTo: '' };
+let formDef = null;
 let lastUrl = null;
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
 
@@ -61,6 +62,7 @@ async function main() {
   const def = await authFetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
     r.ok ? r.json() : Promise.reject(new Error('Form not found')),
   );
+  formDef = def;
 
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
@@ -72,6 +74,9 @@ async function main() {
   if (def.signing) {
     $('signHint').hidden = false;
     $('signHint').textContent = 'Creating the PDF signs this page with the Returning signature and issues its serial number. Preview PDF stays a DRAFT.';
+    $('signBlock').hidden = false;
+    $('intentText').textContent = def.signing.intent || 'I intend to execute this electronic signature.';
+    $('pinMissingHint').hidden = Boolean(user.hasPin);
   }
 
   const form = $('form');
@@ -266,7 +271,20 @@ async function run(action) {
   showStatus(null);
   try {
     const body = { values: collectValues() };
-    if (action === 'submit') body.to = $('to').value;
+    if (action === 'submit') {
+      body.to = $('to').value;
+      if (formDef?.signing) {
+        if (formDef.signing.intent && !$('intentConfirm').checked) {
+          throw new Error('Confirm the signature intent statement before signing.');
+        }
+        const pin = $('signPin').value.trim();
+        if (formDef.signing.requirePin && !pin) {
+          throw new Error('Enter your signing PIN.');
+        }
+        body.intentConfirmed = Boolean($('intentConfirm').checked);
+        if (pin) body.pin = pin;
+      }
+    }
     const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -307,6 +325,7 @@ async function run(action) {
     showStatus('err', err.message);
   } finally {
     buttons.forEach((b) => (b.disabled = false));
+    if (action === 'submit' && $('signPin')) $('signPin').value = '';
     // A signed page has its number; signing again would issue a second one.
     if (signedSerial) $('send').disabled = true;
   }

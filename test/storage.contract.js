@@ -64,8 +64,16 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
           templateSha256: 'b'.repeat(64),
           tail: 'N123AB',
           data: { leg1_origin: 'KTEB', nested: { ok: true } },
+          signerName: 'Alex Testpilot',
+          signedAt: '2026-12-04T18:00:00.000Z',
+          signatureIntent: 'I intend to sign this log.',
+          signatureSha256: 'd'.repeat(64),
         });
         assert.equal(s.status, 'submitted');
+        assert.equal(s.signerName, 'Alex Testpilot');
+        assert.match(s.signedAt, /^2026-12-04T18:00:00/);
+        assert.equal(s.signatureIntent, 'I intend to sign this log.');
+        assert.equal(s.signatureSha256, 'd'.repeat(64));
         assert.deepEqual(s.data, { leg1_origin: 'KTEB', nested: { ok: true } });
         assert.deepEqual(await repo.getSubmission(s.id), s);
 
@@ -233,6 +241,7 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
           signedAt: at(1000),
           signerName: 'A. Testpilot',
           signatureSha256: 'f'.repeat(64),
+          signatureIntent: 'I intend to sign.',
           placement: { page: 0, anchor: 'end', x: 0.1, y: 0.8, w: 0.3, h: 0.06 },
         });
       let batch;
@@ -304,7 +313,7 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal(first.document.status, 'signing');
         assert.equal((await claim(docs[0].id, 10)).state, 'busy');
         const signed = await complete(docs[0], first.serial);
-        assert.deepEqual([signed.status, signed.serial, signed.signerName], ['signed', 'DA-0001', 'A. Testpilot']);
+        assert.deepEqual([signed.status, signed.serial, signed.signerName, signed.signatureIntent], ['signed', 'DA-0001', 'A. Testpilot', 'I intend to sign.']);
         assert.deepEqual(await repo.getBatchDocumentPdf(docs[0].id, 'signed'), pdfBytes('signed'));
         assert.equal((await claim(docs[0].id, 20)).state, 'signed');
         assert.deepEqual((await repo.listSerials({ scope: 'DA' })).map((s) => s.formatted), ['DA-0001']);
@@ -453,6 +462,12 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
 
         await repo.touchSession(s1.id, '2026-12-04T12:00:00.000Z');
         assert.match((await repo.getSessionByTokenHash('s'.repeat(64))).session.lastSeenAt, /^2026-12-04T12:00:00/);
+
+        const verified = await repo.setSessionBatchPinVerified(s1.id, '2026-12-04T12:05:00.000Z');
+        assert.match(verified.batchPinVerifiedAt, /^2026-12-04T12:05:00/);
+        assert.match((await repo.getSessionByTokenHash('s'.repeat(64))).session.batchPinVerifiedAt, /^2026-12-04T12:05:00/);
+        await repo.clearUserBatchPinSessions(u.id);
+        assert.equal((await repo.getSessionByTokenHash('s'.repeat(64))).session.batchPinVerifiedAt, null);
 
         await repo.createSession({ tokenSha256: 'e'.repeat(64), userId: u.id, expiresAt: '2020-01-01T00:00:00.000Z' });
         await repo.deleteExpiredSessions('2025-01-01T00:00:00.000Z');

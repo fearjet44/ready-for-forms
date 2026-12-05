@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from './mail/deliver.js';
 import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './forms/serial.js';
+import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -9,17 +10,18 @@ function check(form, body) {
   const v = form.handler.validate(form, body.values);
   const r = validateRecipients(body.to);
   const errors = [...v.errors, ...r.errors];
-  if (v.ok) errors.push(...signErrors(form.def, v.data));
+  if (v.ok) errors.push(...signErrors(form.def, v.data, body));
   if (errors.length) {
     throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
   }
   return { data: v.data, to: r.to };
 }
 
-/** Submitting is the sign action: forms with a signing stage need its signature, and serials need their scope. */
-function signErrors(def, data) {
+/** Submitting is the sign action: forms with a signing stage need its signature, intent, and serial scope. */
+function signErrors(def, data, body) {
   const errors = [];
   if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
+  if (def.signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
   return [...errors, ...serialDataErrors(def, data)];
 }
 
@@ -34,17 +36,41 @@ export async function renderForm(form, body, submittedAt = new Date()) {
 }
 
 /**
- * Validate -> render -> record -> (issue serial + stamp) -> deliver. The PDF is always returned for
- * download, including when mail fails or isn't configured (HTTP 502 with an error message). The
- * submission row is written before sending so a mail failure still leaves a record; it never holds
- * email addresses. The serial is issued only here, after validation and rendering succeed, so
- * previews and rejected submissions never consume a number.
+ * Validate -> verify PIN -> render -> record -> (issue serial + stamp) -> deliver. The PDF is always
+ * returned for download, including when mail fails or isn't configured (HTTP 502 with an error
+ * message). The submission row is written before sending so a mail failure still leaves a record;
+ * it never holds email addresses. The serial is issued only here, after validation, PIN verification,
+ * and rendering succeed, so previews and rejected submissions never consume a number.
  */
-export async function submitForm({ form, body, config, repo = null, send, actorUserId = null, submittedAt = new Date() }) {
+export async function submitForm({
+  form,
+  body,
+  config,
+  repo = null,
+  send,
+  actorUserId = null,
+  signerName = null,
+  authService = null,
+  submittedAt = new Date(),
+}) {
   const { data, to } = check(form, body);
+  const signing = form.def.signing || null;
+  if (signing?.requirePin && authService) {
+    await authService.verifyUserPin(actorUserId, body.pin, {
+      context: 'form.submit',
+      entityType: 'form',
+      entityId: form.def.id,
+    });
+  }
   const serialDef = form.def.serial;
   if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
   let pdf = await form.handler.buildPdf(form, data, submittedAt);
+
+  const signaturePng = signing && data[signing.field] ? decodePngDataUrl(data[signing.field]) : null;
+  const signatureSha256 = signaturePng ? sha256(signaturePng) : null;
+  const signedAtIso = signing ? submittedAt.toISOString() : null;
+  const effectiveSignerName = signing ? signerName || null : null;
+  const signatureIntent = signing?.intent || null;
 
   let submission = null;
   if (repo) {
@@ -58,6 +84,10 @@ export async function submitForm({ form, body, config, repo = null, send, actorU
       status: 'submitted',
       data: stored,
       pdfSha256: serialDef ? null : sha256(pdf),
+      signerName: effectiveSignerName,
+      signedAt: signedAtIso,
+      signatureIntent,
+      signatureSha256,
     });
   }
 
@@ -94,7 +124,20 @@ export async function submitForm({ form, body, config, repo = null, send, actorU
       action,
       entityType: 'submission',
       entityId: submission.id,
-      details: { formId: form.def.id, recipients: to.length, pdfSha256, ...(serial ? { serial: serial.formatted } : {}) },
+      details: {
+        formId: form.def.id,
+        recipients: to.length,
+        pdfSha256,
+        ...(serial ? { serial: serial.formatted } : {}),
+        ...(signing
+          ? {
+              signerName: effectiveSignerName,
+              signedAt: signedAtIso,
+              signatureIntent,
+              signatureSha256,
+            }
+          : {}),
+      },
     });
   }
 
@@ -105,6 +148,7 @@ export async function submitForm({ form, body, config, repo = null, send, actorU
       pdfSha256,
       serial: serial?.formatted ?? null,
       submissionId: submission?.id ?? null,
+      ...(signing ? { signerName: effectiveSignerName, signedAt: signedAtIso, signatureSha256 } : {}),
       pdfBase64: pdf.toString('base64'),
     },
   };

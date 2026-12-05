@@ -13,6 +13,7 @@ import {
   PASSWORD_MIN_LENGTH,
   validatePin,
   verifyPassword,
+  verifyPin,
 } from './crypto.js';
 
 export const SESSION_COOKIE = 'r4f_session';
@@ -21,13 +22,28 @@ const BEARER_RE = /^Bearer\s+(\S+)$/i;
 const SESSION_TOUCH_MS = 300_000;
 const TOKEN_TOUCH_MS = 60_000;
 
-const httpError = (status, message, code) => Object.assign(new Error(message), { status, expose: true, ...(code ? { code } : {}) });
+const httpError = (status, message, code, extra = {}) =>
+  Object.assign(new Error(message), { status, expose: true, ...(code ? { code } : {}), ...extra });
 
 /**
  * Core authentication, user lifecycle, session management, and scoped API token service.
  */
 export function createAuthService({ repo, config, clock = () => new Date() }) {
   const sessionHours = () => config.auth?.sessionHours || 12;
+  const pinMaxAttempts = () => config.auth?.pinMaxAttempts || 5;
+  const pinLockoutMs = () => (config.auth?.pinLockoutMinutes || 15) * 60_000;
+  const batchPinMs = () => (config.auth?.batchPinMinutes || 60) * 60_000;
+
+  const isPinLocked = (user, now = clock()) =>
+    Boolean(user?.pinLockedUntil && new Date(user.pinLockedUntil).getTime() > now.getTime());
+
+  const isBatchPinValid = (session, user, now = clock()) =>
+    Boolean(
+      session?.batchPinVerifiedAt &&
+        user?.hasPin &&
+        !isPinLocked(user, now) &&
+        now.getTime() - new Date(session.batchPinVerifiedAt).getTime() < batchPinMs(),
+    );
 
   async function authenticateRequest(req) {
     const authHeader = String(req.headers.authorization || '');
@@ -288,6 +304,161 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     return (await repo.countUsers()) === 0;
   }
 
+  async function setPin(userId, { currentPassword, pin } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user) throw httpError(404, 'User not found', 'not_found');
+    if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
+      throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
+    }
+    const cleanPin = String(pin ?? '').trim();
+    if (!validatePin(cleanPin)) {
+      throw httpError(400, 'Signing PIN must be 4–8 digits', 'invalid_pin');
+    }
+    const pinHash = await hashPin(cleanPin);
+    const updated = await repo.updateUser(user.id, { pinHash, pinFailedAttempts: 0, pinLockedUntil: null });
+    await repo.clearUserBatchPinSessions(user.id);
+    await repo.appendAudit({
+      actorUserId: user.id,
+      action: user.hasPin ? 'user.pin_change' : 'user.pin_set',
+      entityType: 'user',
+      entityId: String(user.id),
+      details: {},
+    });
+    return updated;
+  }
+
+  async function verifyUserPin(userId, pin, { context = 'sign', entityType = null, entityId = null } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (!user.pinHash) {
+      throw httpError(403, 'Set a signing PIN on your Account page before signing', 'pin_not_set');
+    }
+    const now = clock();
+    if (isPinLocked(user, now)) {
+      await repo.appendAudit({
+        actorUserId: user.id,
+        action: 'auth.pin_blocked',
+        entityType: 'user',
+        entityId: String(user.id),
+        details: { context, lockedUntil: user.pinLockedUntil },
+      });
+      throw httpError(423, `Signing PIN is locked until ${user.pinLockedUntil} after too many failed attempts`, 'pin_locked', {
+        lockedUntil: user.pinLockedUntil,
+        attemptsRemaining: 0,
+      });
+    }
+    const cleanPin = pin === undefined || pin === null ? '' : String(pin).trim();
+    if (!cleanPin) {
+      throw httpError(400, 'Enter your signing PIN', 'pin_required');
+    }
+
+    const expiredLock = Boolean(user.pinLockedUntil && new Date(user.pinLockedUntil).getTime() <= now.getTime());
+    const baseAttempts = expiredLock ? 0 : user.pinFailedAttempts;
+    const ok = await verifyPin(cleanPin, user.pinHash);
+    if (!ok) {
+      const attempts = baseAttempts + 1;
+      const max = pinMaxAttempts();
+      if (attempts >= max) {
+        const lockedUntil = new Date(now.getTime() + pinLockoutMs()).toISOString();
+        await repo.updateUser(user.id, { pinFailedAttempts: attempts, pinLockedUntil: lockedUntil });
+        await repo.clearUserBatchPinSessions(user.id);
+        await repo.appendAudit({
+          actorUserId: user.id,
+          action: 'auth.pin_locked',
+          entityType: 'user',
+          entityId: String(user.id),
+          details: { context, attempts, lockedUntil },
+        });
+        throw httpError(
+          423,
+          `Signing PIN locked for ${config.auth?.pinLockoutMinutes || 15} minutes after ${max} failed attempts`,
+          'pin_locked',
+          { lockedUntil, attemptsRemaining: 0 },
+        );
+      }
+      await repo.updateUser(user.id, { pinFailedAttempts: attempts, pinLockedUntil: null });
+      const remaining = max - attempts;
+      await repo.appendAudit({
+        actorUserId: user.id,
+        action: 'auth.pin_failed',
+        entityType: 'user',
+        entityId: String(user.id),
+        details: { context, attempts, attemptsRemaining: remaining },
+      });
+      throw httpError(401, `Incorrect signing PIN (${remaining} attempt${remaining === 1 ? '' : 's'} remaining)`, 'invalid_pin', {
+        attemptsRemaining: remaining,
+      });
+    }
+
+    if (user.pinFailedAttempts !== 0 || user.pinLockedUntil !== null) {
+      await repo.updateUser(user.id, { pinFailedAttempts: 0, pinLockedUntil: null });
+    }
+    await repo.appendAudit({
+      actorUserId: user.id,
+      action: 'auth.pin_verified',
+      entityType: 'user',
+      entityId: String(user.id),
+      details: {
+        context,
+        ...(entityType ? { entityType } : {}),
+        ...(entityId != null ? { entityId: String(entityId) } : {}),
+      },
+    });
+    return { verifiedAt: now.toISOString() };
+  }
+
+  async function verifyBatchPin(session, user, { pin, intentConfirmed } = {}) {
+    if (intentConfirmed !== true) {
+      throw httpError(400, 'Confirm the signature intent statement before unlocking batch signing', 'intent_required');
+    }
+    const { verifiedAt } = await verifyUserPin(user.id, pin, { context: 'batch.sitting' });
+    const updatedSession = await repo.setSessionBatchPinVerified(session.id, verifiedAt);
+    return {
+      verifiedAt,
+      expiresAt: new Date(new Date(verifiedAt).getTime() + batchPinMs()).toISOString(),
+      session: updatedSession,
+    };
+  }
+
+  async function refreshBatchPin(session) {
+    await repo.setSessionBatchPinVerified(session.id, clock().toISOString());
+  }
+
+  async function unlockUserPin(id, { actorUserId = null } = {}) {
+    const existing = await repo.getUser(id);
+    if (!existing) throw httpError(404, 'User not found', 'not_found');
+    const user = await repo.updateUser(id, { pinFailedAttempts: 0, pinLockedUntil: null });
+    await repo.appendAudit({
+      actorUserId,
+      action: 'user.pin_unlock',
+      entityType: 'user',
+      entityId: String(id),
+      details: {},
+    });
+    return user;
+  }
+
+  async function resetUserPin(id, { pin = null, actorUserId = null } = {}) {
+    const existing = await repo.getUser(id);
+    if (!existing) throw httpError(404, 'User not found', 'not_found');
+    let pinHash = null;
+    if (pin !== undefined && pin !== null && String(pin).trim() !== '') {
+      const cleanPin = String(pin).trim();
+      if (!validatePin(cleanPin)) throw httpError(400, 'Signing PIN must be 4–8 digits', 'invalid_pin');
+      pinHash = await hashPin(cleanPin);
+    }
+    const user = await repo.updateUser(id, { pinHash, pinFailedAttempts: 0, pinLockedUntil: null });
+    await repo.clearUserBatchPinSessions(id);
+    await repo.appendAudit({
+      actorUserId,
+      action: 'user.pin_reset',
+      entityType: 'user',
+      entityId: String(id),
+      details: { cleared: pinHash === null },
+    });
+    return user;
+  }
+
   return {
     authenticateRequest,
     verifyBotToken,
@@ -299,5 +470,13 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     createApiToken,
     revokeApiToken,
     setupRequired,
+    isPinLocked,
+    isBatchPinValid,
+    setPin,
+    verifyUserPin,
+    verifyBatchPin,
+    refreshBatchPin,
+    unlockUserPin,
+    resetUserPin,
   };
 }

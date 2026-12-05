@@ -113,6 +113,8 @@ export const REPOSITORY_METHODS = [
   'createSession',
   'getSessionByTokenHash',
   'touchSession',
+  'setSessionBatchPinVerified',
+  'clearUserBatchPinSessions',
   'deleteSession',
   'deleteSessionByTokenHash',
   'deleteUserSessions',
@@ -130,7 +132,7 @@ export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped
 
 /** Batch document columns without the PDF blobs, joined with the document's issued serial (if any). */
 export const DOC_SELECT = `SELECT d.id, d.batch_id, d.position, d.filename, d.original_sha256, d.original_size, d.page_count,
-    d.status, d.placement, d.claimed_at, d.signed_at, d.signer_name, d.signature_sha256, d.signed_sha256, d.last_error,
+    d.status, d.placement, d.claimed_at, d.signed_at, d.signer_name, d.signature_sha256, d.signature_intent, d.signed_sha256, d.last_error,
     d.created_at, d.updated_at, s.id AS serial_id, s.formatted AS serial, s.number AS serial_number, s.scope AS serial_scope
   FROM batch_documents d LEFT JOIN serials s ON s.batch_document_id = d.id AND s.status = 'issued'`;
 
@@ -229,6 +231,7 @@ export const mapBatchDocument = (r) =>
     signedAt: toIso(r.signed_at),
     signerName: r.signer_name ?? null,
     signatureSha256: r.signature_sha256 ?? null,
+    signatureIntent: r.signature_intent ?? null,
     signedSha256: r.signed_sha256 ?? null,
     lastError: r.last_error ?? null,
     serialId: toNum(r.serial_id),
@@ -327,6 +330,10 @@ export const mapSubmission = (r) =>
     status: r.status,
     data: toJson(r.data),
     pdfSha256: r.pdf_sha256 ?? null,
+    signerName: r.signer_name ?? null,
+    signedAt: toIso(r.signed_at),
+    signatureIntent: r.signature_intent ?? null,
+    signatureSha256: r.signature_sha256 ?? null,
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
   };

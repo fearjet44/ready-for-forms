@@ -203,6 +203,16 @@ export class PostgresRepository {
     await this.run('UPDATE sessions SET last_seen_at = $2 WHERE id = $1', [id, lastSeenAt]);
   }
 
+  async setSessionBatchPinVerified(id, verifiedAt = new Date().toISOString()) {
+    const { rows } = await this.run('UPDATE sessions SET batch_pin_verified_at = $2 WHERE id = $1 RETURNING *', [id, verifiedAt]);
+    if (!rows.length) throw notFound('Session', id);
+    return mapSession(rows[0]);
+  }
+
+  async clearUserBatchPinSessions(userId) {
+    await this.run('UPDATE sessions SET batch_pin_verified_at = NULL WHERE user_id = $1', [userId]);
+  }
+
   async deleteSession(id) {
     await this.run('DELETE FROM sessions WHERE id = $1', [id]);
   }
@@ -280,12 +290,25 @@ export class PostgresRepository {
     return mapForm(rows[0]) || null;
   }
 
-  async createSubmission({ formId, formVersion, templateSha256, userId = null, tail = null, status = 'submitted', data = {}, pdfSha256 = null }) {
+  async createSubmission({
+    formId,
+    formVersion,
+    templateSha256,
+    userId = null,
+    tail = null,
+    status = 'submitted',
+    data = {},
+    pdfSha256 = null,
+    signerName = null,
+    signedAt = null,
+    signatureIntent = null,
+    signatureSha256 = null,
+  }) {
     assertStatus(status);
     const { rows } = await this.run(
-      `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-      [formId, formVersion, templateSha256, userId, tail, status, JSON.stringify(data), pdfSha256],
+      `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signer_name, signed_at, signature_intent, signature_sha256)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+      [formId, formVersion, templateSha256, userId, tail, status, JSON.stringify(data), pdfSha256, signerName, signedAt, signatureIntent, signatureSha256],
     );
     return mapSubmission(rows[0]);
   }
@@ -608,15 +631,36 @@ export class PostgresRepository {
     });
   }
 
-  async completeDocumentSigning({ documentId, serialId, signedPdf, signedSha256, signedAt, signerName, signatureSha256, placement, actorUserId = null }) {
+  async completeDocumentSigning({
+    documentId,
+    serialId,
+    signedPdf,
+    signedSha256,
+    signedAt,
+    signerName,
+    signatureSha256,
+    signatureIntent = null,
+    placement,
+    actorUserId = null,
+  }) {
     return this.tx(async (c) => {
       // Bound to the serial this request was issued: if a stale claim was recovered meanwhile, this fails.
       const { rowCount } = await c.query(
         `UPDATE batch_documents SET status = 'signed', signed_pdf = $3, signed_sha256 = $4, signed_at = $5, signer_name = $6,
-           signature_sha256 = $7, placement = $8, claimed_at = NULL, last_error = NULL, updated_at = now()
+           signature_sha256 = $7, signature_intent = $8, placement = $9, claimed_at = NULL, last_error = NULL, updated_at = now()
          WHERE id = $1 AND status = 'signing'
            AND EXISTS (SELECT 1 FROM serials WHERE id = $2 AND batch_document_id = $1 AND status = 'issued')`,
-        [documentId, serialId, Buffer.from(signedPdf), signedSha256, signedAt, signerName, signatureSha256, JSON.stringify(placement)],
+        [
+          documentId,
+          serialId,
+          Buffer.from(signedPdf),
+          signedSha256,
+          signedAt,
+          signerName,
+          signatureSha256,
+          signatureIntent,
+          JSON.stringify(placement),
+        ],
       );
       if (!rowCount) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
       const doc = await docIn(c, documentId);
@@ -625,7 +669,15 @@ export class PostgresRepository {
         action: 'batch.document.sign',
         entityType: 'batch_document',
         entityId: documentId,
-        details: { batchId: doc.batchId, serial: doc.serial, originalSha256: doc.originalSha256, signedSha256, signatureSha256, placement },
+        details: {
+          batchId: doc.batchId,
+          serial: doc.serial,
+          originalSha256: doc.originalSha256,
+          signedSha256,
+          signatureSha256,
+          ...(signatureIntent ? { signatureIntent } : {}),
+          placement,
+        },
       });
       return doc;
     });

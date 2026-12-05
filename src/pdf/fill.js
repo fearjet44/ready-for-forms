@@ -1,5 +1,6 @@
-import { PDFDocument, StandardFonts, rgb, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFRef, PDFName } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, PDFTextField, PDFCheckBox, PDFRadioGroup } from 'pdf-lib';
 import { acroNamesOf, decodePngDataUrl } from '../forms/values.js';
+import { flattenPdfDocument } from './flatten.js';
 
 const INK = rgb(0.05, 0.1, 0.45);
 const PADDING = 1.5;
@@ -51,13 +52,8 @@ export async function fillPdf(form, values, { now = new Date() } = {}) {
     else drawFitted(page, field, value, opts);
   }
 
-  if (acro) {
-    acro.updateFieldAppearances(font);
-    if (def.flatten !== false) {
-      acro.flatten();
-      pruneDanglingAnnots(doc);
-    }
-  }
+  if (acro) acro.updateFieldAppearances(font);
+  if (def.flatten !== false) flattenPdfDocument(doc, { font });
 
   // Drawn last so flattened field appearances (opaque backgrounds) can't cover them.
   for (const { at, value } of signatures) await drawSignature(doc, at, value);
@@ -68,19 +64,6 @@ export async function fillPdf(form, values, { now = new Date() } = {}) {
   doc.setModificationDate(now);
   const bytes = await doc.save();
   return { bytes, warnings };
-}
-
-/** pdf-lib's flatten() can delete widget objects while leaving them in /Annots. */
-function pruneDanglingAnnots(doc) {
-  for (const page of doc.getPages()) {
-    const annots = page.node.Annots();
-    if (!annots) continue;
-    for (let i = annots.size() - 1; i >= 0; i--) {
-      const ref = annots.get(i);
-      if (ref instanceof PDFRef && !doc.context.lookup(ref)) annots.remove(i);
-    }
-    if (annots.size() === 0) page.node.delete(PDFName.of('Annots'));
-  }
 }
 
 function fillAcroField(target, field, value, sanitize) {

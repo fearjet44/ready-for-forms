@@ -96,6 +96,7 @@
         <span id="pageLabel">Page 1 of 1</span>
         <button type="button" class="secondary" id="pageNext">Next page</button>
         <span class="spacer"></span>
+        <label class="per-letter-toggle"><input type="checkbox" id="perLetterPin" /><span>PIN every letter</span></label>
         <button type="button" class="secondary" id="applyAll" aria-pressed="true">Every letter</button>
         <button type="button" class="secondary" id="onlyThis" aria-pressed="false">Only this letter</button>
       </div>
@@ -106,6 +107,28 @@
         <button type="button" id="sign">Sign</button>
       </footer>
       <div id="qMsg" class="status" role="status"></div>
+    </div>
+
+    <div id="pinGate" class="gate" hidden>
+      <div class="card">
+        <h2 id="pinGateTitle">Confirm signing PIN</h2>
+        <p id="batchPinHint" class="hint" hidden>No signing PIN configured yet. <a href="/account.html">Set your PIN on Account</a> before signing.</p>
+        <form id="pinGateForm" autocomplete="off" novalidate>
+          <label class="check" style="margin-bottom: 12px">
+            <input id="batchIntentConfirm" type="checkbox" />
+            <span id="batchIntentText"></span>
+          </label>
+          <div class="field">
+            <label for="batchPinInput">Signing PIN (4–8 digits)</label>
+            <input id="batchPinInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter PIN" />
+          </div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="button" class="secondary" id="batchPinCancel">Cancel</button>
+            <button type="submit" id="batchPinSubmit">Verify &amp; sign</button>
+          </div>
+          <div id="batchPinMsg" class="status" role="status" aria-live="polite"></div>
+        </form>
+      </div>
     </div>
 
     <script type="module" src="/batch/batch.js"></script>

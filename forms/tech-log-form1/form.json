@@ -5,7 +5,8 @@
   "version": 2,
   "template": "template.pdf",
   "templateSha256": "c19eaa71e52a513e3f3c7e66c0a7451849220999d7de7175b4f00b89e1062e1e",
-  "flatten": false,
+  "flatten": true,
+  "retainPdf": true,
   "acroForm": {
     "fieldCount": 0,
     "note": "Template has an /AcroForm dictionary with an empty /Fields array and no widget annotations; all fields are overlays measured from the printed grid."
@@ -16,7 +17,9 @@
     "filename": "tech-log-form1-{tail}-{serial}-{leg1_date}.pdf"
   },
   "signing": {
-    "field": "return_signature"
+    "field": "return_signature",
+    "requirePin": true,
+    "intent": "I certify that the flight and aircraft times, cycles, and entries on this Tech Log Form 1 are accurate and complete, and I intend to execute this electronic signature."
   },
   "serial": {
     "scheme": "per-tail",

@@ -19,6 +19,10 @@ pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/legacy/build/pdf.worker.min
 const $ = (id) => document.getElementById(id);
 const state = {
   limits: { maxFileBytes: 5 * 1048576 },
+  user: null,
+  batchPinVerified: false,
+  signingIntent: '',
+  perLetterPin: false,
   batch: null,
   documents: [],
   index: 0,
@@ -50,8 +54,11 @@ async function api(method, path, { json, body, headers } = {}) {
   }
   const res = await fetch(path, { method, headers: h, body: payload, cache: 'no-store' });
   if (res.status === 401) {
-    redirectToLogin();
-    throw Object.assign(new Error('Sign in required'), { locked: true });
+    const data = await res.clone().json().catch(() => ({}));
+    if (data.locked) {
+      redirectToLogin();
+      throw Object.assign(new Error('Sign in required'), { locked: true });
+    }
   }
   return res;
 }
@@ -59,7 +66,14 @@ async function api(method, path, { json, body, headers } = {}) {
 async function apiJson(method, path, options) {
   const res = await api(method, path, options);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
+  if (!res.ok) {
+    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), {
+      status: res.status,
+      code: data.code,
+      lockedUntil: data.lockedUntil,
+      attemptsRemaining: data.attemptsRemaining,
+    });
+  }
   return data;
 }
 
@@ -584,7 +598,30 @@ async function sign() {
   msg($('qMsg'), '');
   try {
     await persistBox();
-    const out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/sign`, { json: { placement: state.box } });
+    let payload = { placement: state.box };
+    if (state.perLetterPin) {
+      const creds = await promptPinGate({ mode: 'per-letter' });
+      if (!creds) return;
+      payload = { ...payload, pin: creds.pin, requirePin: true, intentConfirmed: creds.intentConfirmed };
+    } else if (!state.batchPinVerified) {
+      const ok = await promptPinGate({ mode: 'sitting' });
+      if (!ok) return;
+    }
+
+    let out;
+    try {
+      out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/sign`, { json: payload });
+    } catch (err) {
+      if (!state.perLetterPin && (err.code === 'pin_required' || err.code === 'pin_locked' || err.code === 'pin_not_set')) {
+        state.batchPinVerified = false;
+        const ok = await promptPinGate({ mode: 'sitting', initialError: err.message });
+        if (!ok) return;
+        out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/sign`, { json: payload });
+      } else {
+        throw err;
+      }
+    }
+
     state.documents[state.index] = out.document;
     state.batch.counts.signed += out.alreadySigned ? 0 : 1;
     pdfKey = '';
@@ -603,6 +640,70 @@ async function sign() {
   }
 }
 $('sign').addEventListener('click', sign);
+
+if ($('perLetterPin')) {
+  $('perLetterPin').addEventListener('change', (e) => {
+    state.perLetterPin = Boolean(e.target.checked);
+  });
+}
+
+let pinGateResolve = null;
+let pinGateMode = 'sitting';
+
+function closePinGate(result = null) {
+  $('pinGate').hidden = true;
+  $('batchPinInput').value = '';
+  msg($('batchPinMsg'), '');
+  const resolve = pinGateResolve;
+  pinGateResolve = null;
+  if (resolve) resolve(result);
+}
+
+function promptPinGate({ mode = 'sitting', initialError = '' } = {}) {
+  pinGateMode = mode;
+  $('pinGateTitle').textContent = mode === 'per-letter' ? 'Confirm PIN for this letter' : 'Unlock batch signing sitting';
+  $('batchPinSubmit').textContent = mode === 'per-letter' ? 'Verify & sign' : 'Unlock & sign';
+  $('batchIntentText').textContent =
+    state.signingIntent || 'I intend to sign these duty assignment letters and attest that my signature is authentic.';
+  $('batchIntentConfirm').checked = false;
+  $('batchPinInput').value = '';
+  $('batchPinHint').hidden = Boolean(state.user?.hasPin);
+  msg($('batchPinMsg'), initialError);
+  $('pinGate').hidden = false;
+  $('batchPinInput').focus();
+  return new Promise((resolve) => {
+    pinGateResolve = resolve;
+  });
+}
+
+$('batchPinCancel').addEventListener('click', () => closePinGate(null));
+
+$('pinGateForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  msg($('batchPinMsg'), '');
+  const intentConfirmed = $('batchIntentConfirm').checked;
+  const pin = $('batchPinInput').value.trim();
+  if (!intentConfirmed) return msg($('batchPinMsg'), 'Confirm the signature intent statement first.');
+  if (!pin) return msg($('batchPinMsg'), 'Enter your signing PIN.');
+
+  if (pinGateMode === 'per-letter') {
+    return closePinGate({ pin, intentConfirmed });
+  }
+
+  $('batchPinSubmit').disabled = true;
+  try {
+    await apiJson('POST', '/api/auth/verify-batch-pin', { json: { pin, intentConfirmed } });
+    state.batchPinVerified = true;
+    closePinGate(true);
+  } catch (err) {
+    if (err.locked) return closePinGate(null);
+    msg($('batchPinMsg'), err.message);
+    $('batchPinInput').value = '';
+    $('batchPinInput').focus();
+  } finally {
+    $('batchPinSubmit').disabled = false;
+  }
+});
 
 $('skip').addEventListener('click', async () => {
   if (state.busy || state.doc.status !== 'pending') return;
@@ -652,6 +753,9 @@ window.addEventListener('resize', () => {
   try {
     const session = await apiJson('GET', '/api/batch/session');
     state.limits = session.limits;
+    state.user = session.user || user;
+    state.batchPinVerified = Boolean(session.batchPinVerified);
+    state.signingIntent = session.signingIntent || '';
     route();
   } catch (err) {
     if (!err.locked) msg($('setupMsg'), 'Cannot reach the server – check the connection and try again.');

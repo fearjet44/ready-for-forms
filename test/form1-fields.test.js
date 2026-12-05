@@ -103,7 +103,9 @@ describe('tech-log-form1 field map', () => {
   });
 
   it('signs with the Returning signature only; the Accepting block is left unwired', () => {
-    assert.deepEqual(def.signing, { field: 'return_signature' });
+    assert.equal(def.signing.field, 'return_signature');
+    assert.equal(def.signing.requirePin, true);
+    assert.equal(typeof def.signing.intent, 'string');
     assert.equal(def.fields.find((f) => f.name === 'return_signature').widget, 'signature');
     assert.ok(!def.fields.some((f) => f.name.startsWith('accept_')));
   });

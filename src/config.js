@@ -21,6 +21,9 @@ export function loadAuthConfig(env = process.env) {
   return {
     sessionHours: positive(env.SESSION_HOURS || env.BATCH_SESSION_HOURS, 12),
     cookieSecure: cookieSecure ? parseBool(cookieSecure, null) : null,
+    pinMaxAttempts: Math.floor(positive(env.PIN_MAX_ATTEMPTS, 5)),
+    pinLockoutMinutes: positive(env.PIN_LOCKOUT_MINUTES, 15),
+    batchPinMinutes: positive(env.BATCH_PIN_MINUTES, 60),
     bootstrapAdmin: {
       email: String(env.ADMIN_EMAIL || '').trim(),
       password: String(env.ADMIN_PASSWORD || ''),

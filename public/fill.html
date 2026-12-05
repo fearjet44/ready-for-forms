@@ -31,6 +31,17 @@
           </div>
         </div>
         <p id="signHint" class="hint" hidden></p>
+        <div id="signBlock" class="sign-block" hidden>
+          <p id="pinMissingHint" class="hint" hidden>No signing PIN configured yet. <a href="/account.html">Set your PIN on Account</a> before signing.</p>
+          <label class="check">
+            <input id="intentConfirm" type="checkbox" />
+            <span id="intentText"></span>
+          </label>
+          <div class="field" style="margin-top: 10px; max-width: 240px">
+            <label for="signPin">Signing PIN (4–8 digits)</label>
+            <input id="signPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter PIN" />
+          </div>
+        </div>
         <div class="actions" style="margin-top: 14px">
           <button type="button" class="secondary" id="preview">Preview PDF</button>
           <button type="button" id="send">Create PDF (dry run)</button>

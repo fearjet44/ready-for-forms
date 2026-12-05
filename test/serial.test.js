@@ -66,7 +66,7 @@ describe('serials over HTTP (Form 1)', () => {
     repo = await createRepository({ dbPath: ':memory:' });
     await repo.migrate();
     for (const f of registry.list()) await repo.upsertForm(f);
-    await seedUser(repo, { email: 'pilot@example.com', displayName: 'Test Pilot', role: 'pilot' });
+    await seedUser(repo, { email: 'pilot@example.com', displayName: 'Test Pilot', role: 'pilot', pin: '1234' });
     server = createServer({ config, registry, repo, logger: silentLogger });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${server.address().port}`;
@@ -92,11 +92,11 @@ describe('serials over HTTP (Form 1)', () => {
 
   it('a rejected sign attempt (no Returning signature, no tail) burns no number', async () => {
     const { return_signature: _sig, ...unsigned } = form1Values();
-    const r1 = await post('/api/forms/tech-log-form1/submit', { values: unsigned });
+    const r1 = await post('/api/forms/tech-log-form1/submit', { values: unsigned, pin: '1234', intentConfirmed: true });
     assert.equal(r1.status, 400);
     assert.match((await r1.json()).error, /return_signature is required to sign/);
     const { tail: _tail, ...noTail } = form1Values();
-    const r2 = await post('/api/forms/tech-log-form1/submit', { values: noTail });
+    const r2 = await post('/api/forms/tech-log-form1/submit', { values: noTail, pin: '1234', intentConfirmed: true });
     assert.equal(r2.status, 400);
     assert.match((await r2.json()).error, /tail is required to issue a serial number/);
     assert.deepEqual(await serials(), []);
@@ -104,7 +104,7 @@ describe('serials over HTTP (Form 1)', () => {
   });
 
   it('signing issues the next serial, stamps it, and links it to the submission', async () => {
-    const out = await (await post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: '' })).json();
+    const out = await (await post('/api/forms/tech-log-form1/submit', { values: form1Values(), to: '', pin: '1234', intentConfirmed: true })).json();
     assert.equal(out.serial, '3AB 000001');
     assert.equal(out.subject, 'Tech Log Form 1 - N123AB - 3AB 000001 - 2026-11-03');
     assert.equal(out.filename, 'tech-log-form1-N123AB-3AB-000001-2026-11-03.pdf');
@@ -126,14 +126,14 @@ describe('serials over HTTP (Form 1)', () => {
   it('drafts after a signed page still burn nothing; the next signature gets the next number', async () => {
     await post('/api/forms/tech-log-form1/render', { values: form1Values() });
     assert.equal((await serials()).length, 1);
-    const out = await (await post('/api/forms/tech-log-form1/submit', { values: form1Values() })).json();
+    const out = await (await post('/api/forms/tech-log-form1/submit', { values: form1Values(), pin: '1234', intentConfirmed: true })).json();
     assert.equal(out.serial, '3AB 000002');
     assert.deepEqual((await serials()).map((s) => s.number), [1, 2]);
   });
 
   it('uses the per-tail START and prefix when the tail was configured first', async () => {
     await repo.configureSerialScope({ scope: 'N999ZZ', prefix: '9ZZ ', padding: 4, startNumber: 500 });
-    const out = await (await post('/api/forms/tech-log-form1/submit', { values: { ...form1Values(), tail: 'n999zz' } })).json();
+    const out = await (await post('/api/forms/tech-log-form1/submit', { values: { ...form1Values(), tail: 'n999zz' }, pin: '1234', intentConfirmed: true })).json();
     assert.equal(out.serial, '9ZZ 0500');
     assert.equal((await repo.getSerialScope('N999ZZ')).nextNumber, 501);
   });
@@ -141,7 +141,7 @@ describe('serials over HTTP (Form 1)', () => {
   it('voids (never reuses) a number whose stamp fails after it was issued', async () => {
     const broken = { ...form1, def: { ...form1.def, serial: { ...form1.def.serial, stamp: { page: 9, rect: [0, 0, 10, 10] } } } };
     const values = { ...form1Values(), tail: 'N321CD' };
-    await assert.rejects(submitForm({ form: broken, body: { values }, config: loadConfig({}), repo }));
+    await assert.rejects(submitForm({ form: broken, body: { values, intentConfirmed: true }, config: loadConfig({}), repo }));
     const [serial] = await repo.listSerials({ scope: 'N321CD' });
     assert.equal(serial.status, 'void');
     assert.equal(serial.voidReason, 'PDF stamp failed after issue');
