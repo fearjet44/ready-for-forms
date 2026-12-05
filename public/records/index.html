@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Records - Ready 4 Forms</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <h1>Records</h1>
+
+      <section class="card">
+        <h2>Filter Submissions</h2>
+        <form id="filterForm" autocomplete="off">
+          <div class="fields">
+            <div class="field">
+              <label for="fForm">Form</label>
+              <select id="fForm">
+                <option value="">All forms</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="fTail">Tail</label>
+              <input id="fTail" type="text" placeholder="e.g. N602AB" />
+            </div>
+            <div class="field">
+              <label for="fSerial">Serial</label>
+              <input id="fSerial" type="text" placeholder="e.g. 2AB 000001" />
+            </div>
+            <div class="field">
+              <label for="fStatus">Status</label>
+              <select id="fStatus">
+                <option value="">All statuses</option>
+                <option value="submitted">submitted</option>
+                <option value="emailed">emailed</option>
+                <option value="void">void</option>
+                <option value="draft">draft</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="fFrom">From date</label>
+              <input id="fFrom" type="date" />
+            </div>
+            <div class="field">
+              <label for="fTo">To date</label>
+              <input id="fTo" type="date" />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="searchBtn">Search</button>
+            <button type="button" id="clearBtn" class="secondary">Clear</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="title-row" style="margin-bottom: 10px">
+          <h2 style="margin: 0">Signed Records</h2>
+          <span id="resultsMeta" class="hint"></span>
+        </div>
+        <div id="recordsMsg" class="status" role="status"></div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Submitted</th>
+                <th>Form</th>
+                <th>Tail</th>
+                <th>Serial</th>
+                <th>Signer</th>
+                <th>Status</th>
+                <th>PDF SHA-256</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="recordsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="detailCard" class="card" hidden>
+        <div class="title-row" style="margin-bottom: 10px">
+          <h2 id="detailTitle" style="margin: 0">Record Details</h2>
+          <div class="actions">
+            <button type="button" id="detailDownloadBtn" class="small" hidden>Download PDF</button>
+            <button type="button" id="closeDetailBtn" class="secondary small">Close</button>
+          </div>
+        </div>
+        <div id="detailMeta" class="fields" style="margin-bottom: 14px"></div>
+        <h3 style="margin-top: 12px; margin-bottom: 8px">Audit Trail</h3>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Occurred</th>
+                <th>Action</th>
+                <th>Actor ID</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody id="detailAuditBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="/records/records.js"></script>
+  </body>
+</html>

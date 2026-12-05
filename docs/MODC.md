@@ -9,17 +9,17 @@ public MODC App Store first.
 This repository is itself a valid MODC app store:
 
 - `omarchy-app-store.yml` — store metadata at the repo root.
-- `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, generated password enabled, extra open port `3412` for the read-only bot API).
-- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.2`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
+- `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, extra open port `3412` for the bot API).
+- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.6`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
 - `ready-for-forms/icon.svg` — plain-text SVG app icon matching the iPad tile.
 - `Dockerfile` and `.github/workflows/container.yml` — builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io`).
 
 Key MODC details:
 
 - **Rootless & zero extra permissions:** both containers run under rootless Podman with no host network, device, or extra folder permissions required.
-- **Behind MODC sign-in:** MODC removes the host port mapping for `web` and puts its own sign-in gateway (HTTP + HTTPS) on port `3410`. Only browsers signed in to your MODC server can reach the app.
+- **Behind MODC sign-in:** MODC removes the host port mapping for `web` and puts its own sign-in gateway (HTTP + HTTPS) on port `3410`. Inside the app, users authenticate with their Ready 4 Forms accounts (`/login.html`), sign with their personal PINs, and retrieve retained PDFs on `/records/`.
 - **Persistent storage & backups:** PostgreSQL data (`data/db`) and dry-run PDFs (`data/out`) live under `${APP_DATA_DIR}` (`~/.local/share/omarchy-server/apps/installed/ready-for-forms/data/`), which survives app updates and is included in MODC's restic backups.
-- **Safe defaults:** boots with `DRY_RUN=1` (no email sent) and wires `BATCH_PASSCODE` to MODC's generated `${APP_PASSWORD}` (shown on the app's card in MODC) so `/batch/` works right away.
+- **Safe defaults:** boots with `DRY_RUN=1` (no email sent). Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` on first boot (or run `npm run create-admin` in the container shell) to create the initial administrator account, then manage users and API tokens on `/admin/`.
 
 ---
 
@@ -28,7 +28,7 @@ Key MODC details:
 MODC's **Add by link** clones a public HTTPS Git repository and pulls the container image from GHCR.
 
 1. Make sure this GitHub repository is **public**.
-2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.2`.
+2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.6`.
 3. After the first build, make the GHCR package public if GitHub created it as private:
    **GitHub → Packages → `ready-for-forms` → Package settings → Change visibility → Public**.
 
@@ -53,10 +53,10 @@ MODC's **Add by link** clones a public HTTPS Git repository and pulls the contai
 2. On your iPad (or laptop), connect to the same Tailscale tailnet and open MODC at your server's Tailscale address (`https://<server-tailscale-name>:7780` or `http://<tailscale-ip>:7780`).
 3. Sign in to MODC and open **Ready 4 Forms** (either inside MODC or directly at `https://<server-tailscale-name>:3410`).
 4. For the best iPad experience:
-   - Trust your MODC server's certificate authority (**Settings → Security** in MODC) so Safari loads the app over `https://` without warnings (and marks the `/batch/` session cookie `Secure`).
-   - Open `/` or `/batch/` in Safari and tap **Share → Add to Home Screen**.
+   - Trust your MODC server's certificate authority (**Settings → Security** in MODC) so Safari loads the app over `https://` without warnings (and marks the `r4f_session` cookie `Secure`).
+   - Open `/`, `/batch/`, or `/records/` in Safari and tap **Share → Add to Home Screen**.
 
-Because MODC's gateway already requires your MODC sign-in on the tailnet, `ACCESS_CODE` can stay unset unless you want an extra shared crew PIN on top of MODC sign-in.
+App accounts and roles (`admin`, `pilot`, `mechanic`, `viewer`) are managed on `/admin/` after signing in.
 
 ---
 
@@ -99,14 +99,12 @@ SMTP_PASS=
 # Set to false only if your internal mail server uses a self-signed certificate
 SMTP_TLS_REJECT_UNAUTHORIZED=true
 
-# Optional extra crew PIN on form pages (leave blank to rely on MODC sign-in alone)
-ACCESS_CODE=
-
-# Batch signing (/batch/):
-# - Leave commented out to use MODC's generated Password (shown on the app card).
-# - Set a custom 8+ character passcode to override it.
-# - Set empty (BATCH_PASSCODE=) to turn batch signing off.
-# BATCH_PASSCODE=
+# First-boot admin bootstrap (ignored once any user exists; remove password after boot)
+ADMIN_EMAIL=admin@yourdomain.com
+ADMIN_PASSWORD=replace-with-long-passphrase
+ADMIN_NAME=Chief Pilot
+# Optional 4-8 digit signing PIN
+ADMIN_PIN=
 ```
 
 ### Option B: Postmark transactional email
@@ -129,13 +127,16 @@ After saving `.env`:
 
 ---
 
-## 5. Managing serial numbers
+## 5. Managing serial numbers and audit integrity
 
-To view or configure per-tail serial settings (such as a starting number before the first Tech Log submission), open **Apps → Ready 4 Forms → Shell** in MODC and run:
+To view or configure per-tail serial settings (such as a starting number before the first Tech Log submission), or verify the SHA-256 hash chain across `audit_log`, open **Apps → Ready 4 Forms → Shell** in MODC and run:
 
 ```bash
 npm run serial-scope -- N602AB --start 123
+npm run verify-audit
 ```
+
+Admins can also trigger hash-chain verification from the **Audit Chain Integrity** card on `/admin/`, and crews/auditors can inspect retained PDFs and submission histories at `/records/`.
 
 ---
 
@@ -258,7 +259,6 @@ When you want to roll out a new release to your MODC server:
 
 ```bash
 APP_SEED_32=$(openssl rand -hex 16) \
-APP_PASSWORD=$(openssl rand -hex 16) \
 docker compose up -d
 ```
 

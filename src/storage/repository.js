@@ -10,7 +10,7 @@ import { StorageError } from './serials.js';
  *
  * @typedef {{ id: number, email: string, displayName: string, role: string, active: boolean, createdAt: string, updatedAt: string }} User
  * @typedef {{ id: string, title: string, version: number, templateSha256: string }} FormRecord
- * @typedef {{ id: number, formId: string, formVersion: number, templateSha256: string, userId: number|null, tail: string|null, status: string, data: object, pdfSha256: string|null, createdAt: string, updatedAt: string }} Submission
+ * @typedef {{ id: number, formId: string, formVersion: number, templateSha256: string, userId: number|null, tail: string|null, status: string, data: object, pdfSha256: string|null, hasPdf: boolean, serial: string|null, serialStatus: string|null, signerName: string|null, signedAt: string|null, signatureIntent: string|null, signatureSha256: string|null, createdAt: string, updatedAt: string }} Submission
  * @typedef {{ scope: string, prefix: string, padding: number, startNumber: number, nextNumber: number }} SerialScope
  * @typedef {{ id: number, scope: string, number: number, formatted: string, status: 'issued'|'void', submissionId: number|null, issuedBy: number|null, issuedAt: string, voidedAt: string|null, voidedBy: number|null, voidReason: string|null }} Serial
  * @typedef {{ id: number, occurredAt: string, actorUserId: number|null, action: string, entityType: string, entityId: string|null, details: object, prevHash: string|null, entryHash: string|null }} AuditEntry
@@ -24,11 +24,12 @@ import { StorageError } from './serials.js';
  *   listUsers(): Promise<User[]>
  *   upsertForm({ id, title, version, templateSha256 }): Promise<FormRecord>
  *   getForm(id): Promise<FormRecord|null>
- *   createSubmission({ formId, formVersion, templateSha256, userId?, tail?, status?, data, pdfSha256? }): Promise<Submission>
+ *   createSubmission({ formId, formVersion, templateSha256, userId?, tail?, status?, data, pdfSha256?, signedPdf? }): Promise<Submission>
  *   getSubmission(id): Promise<Submission|null>
- *   listSubmissions({ formId?, tail?, limit? }): Promise<Submission[]>
+ *   listSubmissions({ formId?, tail?, status?, serial?, from?, to?, limit?, offset? }): Promise<Submission[]>
  *   setSubmissionStatus(id, status): Promise<Submission>
- *   setSubmissionPdf(id, pdfSha256): Promise<Submission>         records the final (stamped) PDF hash
+ *   setSubmissionPdf(id, pdfSha256, signedPdf?): Promise<Submission> records the final (stamped) PDF hash and optional retained PDF bytes
+ *   getSubmissionPdf(id): Promise<Buffer|null>                  returns the retained signed PDF bytes, if stored
  *   configureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
  *   ensureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
  *                                                               creates the scope only if missing; never changes an existing one
@@ -80,6 +81,7 @@ export const REPOSITORY_METHODS = [
   'listSubmissions',
   'setSubmissionStatus',
   'setSubmissionPdf',
+  'getSubmissionPdf',
   'configureSerialScope',
   'ensureSerialScope',
   'getSerialScope',
@@ -150,6 +152,18 @@ export const BATCH_SELECT = `SELECT b.id, b.kind, b.serial_scope, b.timezone, b.
   FROM batches b`;
 
 export const SIGNER_SELECT = `SELECT id, user_id, name, signature_sha256, created_at, updated_at FROM signer_profiles`;
+
+/** Submission columns returned by INSERT ... RETURNING without the PDF blob. */
+export const SUBMISSION_RETURNING = `id, form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256,
+  (signed_pdf IS NOT NULL) AS has_pdf, signer_name, signed_at, signature_intent, signature_sha256, created_at, updated_at`;
+
+/** Submission metadata query (never selects signed_pdf bytes), joined with the latest serial. */
+export const SUBMISSION_SELECT = `SELECT s.id, s.form_id, s.form_version, s.template_sha256, s.user_id, s.tail, s.status, s.data,
+    s.pdf_sha256, (s.signed_pdf IS NOT NULL) AS has_pdf,
+    s.signer_name, s.signed_at, s.signature_intent, s.signature_sha256, s.created_at, s.updated_at,
+    (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial,
+    (SELECT ser.status FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_status
+  FROM submissions s`;
 
 /** Read migrations/<dialect>/NNN_name.sql in order. */
 export function loadMigrations(dialect) {
@@ -333,6 +347,9 @@ export const mapSubmission = (r) =>
     status: r.status,
     data: toJson(r.data),
     pdfSha256: r.pdf_sha256 ?? null,
+    hasPdf: Boolean(r.has_pdf),
+    serial: r.serial ?? null,
+    serialStatus: r.serial_status ?? null,
     signerName: r.signer_name ?? null,
     signedAt: toIso(r.signed_at),
     signatureIntent: r.signature_intent ?? null,

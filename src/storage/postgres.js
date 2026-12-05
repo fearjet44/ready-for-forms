@@ -23,6 +23,8 @@ import {
   SESSION_USER_JOIN_COLUMNS,
   sha256,
   SIGNER_SELECT,
+  SUBMISSION_RETURNING,
+  SUBMISSION_SELECT,
   SUBMISSION_STATUSES,
   toBuffer,
   TOKEN_USER_JOIN_COLUMNS,
@@ -310,31 +312,49 @@ export class PostgresRepository {
     status = 'submitted',
     data = {},
     pdfSha256 = null,
+    signedPdf = null,
     signerName = null,
     signedAt = null,
     signatureIntent = null,
     signatureSha256 = null,
   }) {
     assertStatus(status);
+    const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
     const { rows } = await this.run(
-      `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signer_name, signed_at, signature_intent, signature_sha256)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
-      [formId, formVersion, templateSha256, userId, tail, status, JSON.stringify(data), pdfSha256, signerName, signedAt, signatureIntent, signatureSha256],
+      `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING ${SUBMISSION_RETURNING}`,
+      [formId, formVersion, templateSha256, userId, tail, status, JSON.stringify(data), pdfSha256, pdfBytes, signerName, signedAt, signatureIntent, signatureSha256],
     );
     return mapSubmission(rows[0]);
   }
 
   async getSubmission(id) {
-    const { rows } = await this.run('SELECT * FROM submissions WHERE id = $1', [id]);
+    const { rows } = await this.run(`${SUBMISSION_SELECT} WHERE s.id = $1`, [id]);
     return mapSubmission(rows[0]) || null;
   }
 
-  async listSubmissions({ formId = null, tail = null, limit = 100 } = {}) {
+  async listSubmissions({ formId = null, tail = null, status = null, serial = null, from = null, to = null, limit = 100, offset = 0 } = {}) {
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
+    const safeOffset = Math.max(0, Number(offset) || 0);
     const { rows } = await this.run(
-      `SELECT * FROM submissions
-       WHERE ($1::text IS NULL OR form_id = $1) AND ($2::text IS NULL OR tail = $2)
-       ORDER BY created_at DESC, id DESC LIMIT $3`,
-      [formId, tail, limit],
+      `${SUBMISSION_SELECT}
+       WHERE ($1::text IS NULL OR s.form_id = $1)
+         AND ($2::text IS NULL OR upper(s.tail) = upper($2))
+         AND ($3::text IS NULL OR s.status = $3)
+         AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = s.id AND upper(ser.formatted) LIKE '%' || upper($4) || '%'))
+         AND ($5::timestamptz IS NULL OR s.created_at >= $5::timestamptz)
+         AND ($6::timestamptz IS NULL OR s.created_at <= $6::timestamptz)
+       ORDER BY s.created_at DESC, s.id DESC LIMIT $7 OFFSET $8`,
+      [
+        formId || null,
+        tail ? String(tail).trim() : null,
+        status || null,
+        serial ? String(serial).trim() : null,
+        from || null,
+        to || null,
+        safeLimit,
+        safeOffset,
+      ],
     );
     return rows.map(mapSubmission);
   }
@@ -342,20 +362,26 @@ export class PostgresRepository {
   async setSubmissionStatus(id, status) {
     assertStatus(status);
     const { rows } = await this.run(
-      'UPDATE submissions SET status = $2, updated_at = now() WHERE id = $1 RETURNING *',
+      'UPDATE submissions SET status = $2, updated_at = now() WHERE id = $1 RETURNING id',
       [id, status],
     );
     if (!rows.length) throw new StorageError(`Submission ${id} not found`, { code: 'not_found', status: 404 });
-    return mapSubmission(rows[0]);
+    return this.getSubmission(id);
   }
 
-  async setSubmissionPdf(id, pdfSha256) {
+  async setSubmissionPdf(id, pdfSha256, signedPdf = null) {
+    const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
     const { rows } = await this.run(
-      'UPDATE submissions SET pdf_sha256 = $2, updated_at = now() WHERE id = $1 RETURNING *',
-      [id, pdfSha256],
+      'UPDATE submissions SET pdf_sha256 = $2, signed_pdf = $3, updated_at = now() WHERE id = $1 RETURNING id',
+      [id, pdfSha256, pdfBytes],
     );
     if (!rows.length) throw new StorageError(`Submission ${id} not found`, { code: 'not_found', status: 404 });
-    return mapSubmission(rows[0]);
+    return this.getSubmission(id);
+  }
+
+  async getSubmissionPdf(id) {
+    const { rows } = await this.run('SELECT signed_pdf FROM submissions WHERE id = $1', [id]);
+    return toBuffer(rows[0]?.signed_pdf);
   }
 
   // Serials

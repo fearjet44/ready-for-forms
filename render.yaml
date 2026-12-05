@@ -19,17 +19,26 @@ services:
       # falls back to SQLite on the instance's ephemeral filesystem.
       - key: DATABASE_URL
         sync: false
-      # On unless explicitly 0/false/no/off. Set to 0 only after a verified Postmark test send.
+      # On unless explicitly 0/false/no/off. Set to 0 only after a verified mail test send.
       - key: DRY_RUN
         value: "1"
-      # Optional shared crew PIN for the form pages; the blocking overlay appears only when set.
-      - key: ACCESS_CODE
+      # Optional first-boot admin bootstrap (ignored once any user exists in the database).
+      - key: ADMIN_EMAIL
         sync: false
-      # Batch signing (/batch/) stays off until this is set (8+ characters). Not the forms PIN.
-      - key: BATCH_PASSCODE
+      - key: ADMIN_PASSWORD
         sync: false
-      - key: BATCH_SESSION_HOURS
+      - key: ADMIN_NAME
+        sync: false
+      - key: ADMIN_PIN
+        sync: false
+      - key: SESSION_HOURS
         value: "12"
+      - key: PIN_MAX_ATTEMPTS
+        value: "5"
+      - key: PIN_LOCKOUT_MINUTES
+        value: "15"
+      - key: BATCH_PIN_MINUTES
+        value: "60"
       - key: BATCH_MAX_FILES
         value: "50"
       - key: BATCH_MAX_FILE_MB
