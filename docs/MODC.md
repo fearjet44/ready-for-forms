@@ -47,6 +47,29 @@ MODC's **Add by link** clones a public HTTPS Git repository and pulls the contai
 
 ---
 
+## 2b. Post-Install / Post-Update: Configure `MFA_KEY` and Admin TOTP (Required Once)
+
+Ready 4 Forms encrypts TOTP secrets at rest with `MFA_KEY` (AES-256-GCM bound to user ID). Because the MODC App Store listing does not ship a `.env` file, this is a **one-time post-install step** (and a one-time post-update step when upgrading from `< 0.1.8`). Until `MFA_KEY` is configured, the app still starts and runs migrations cleanly, while TOTP enrollment and `/admin/` stay locked (`503`). Once added to `.env`, MODC preserves it across all future updates.
+
+1. Open **Terminal** in MODC (or SSH into your MODC server) and generate + append a 32-byte canonical base64 `MFA_KEY`:
+   ```bash
+   ENV_FILE="$HOME/.local/share/omarchy-server/apps/installed/ready-for-forms/.env"
+   touch "$ENV_FILE" && chmod 600 "$ENV_FILE"
+   grep -q '^MFA_KEY=' "$ENV_FILE" || echo "MFA_KEY=$(openssl rand -base64 32)" >> "$ENV_FILE"
+   grep '^MFA_KEY=' "$ENV_FILE"
+   ```
+   Save a backup copy of the printed `MFA_KEY=...` line in your password manager (losing it makes stored TOTP secrets undecryptable and requires `npm run operator -- reset-mfa`).
+
+   *(Optional on fresh public/shared installs)*: to gate the zero-user `/login.html` admin claim with a one-time startup token printed to container logs, also add `ADMIN_CLAIM_TOKEN=auto` to the same `.env` file.
+
+2. In MODC, open **Apps → Ready 4 Forms → Restart** so the container recreates with the new `.env` settings.
+
+3. Open **Ready 4 Forms** and complete TOTP enrollment:
+   - **Fresh install (0 users):** open `/login.html`, fill out **Claim administrator seat**, and click submit. You are redirected automatically to `/account.html#mfa`. Confirm your password to reveal the QR code, scan it with your authenticator app, verify a 6-digit code, and copy/download your 8 single-use recovery codes to unlock `/admin/`.
+   - **Existing install (upgrading from `< 0.1.8`):** sign in with your existing administrator account on `/login.html`, open `/account.html#mfa`, enter your current password to display the QR code, confirm a 6-digit code, and copy/download your 8 single-use recovery codes to unlock `/admin/`.
+
+---
+
 ## 3. Reach it over your Tailnet (including from an iPad)
 
 1. Install **Tailscale** from MODC's built-in App Store (if you haven't already) and log in to your tailnet.
@@ -254,6 +277,7 @@ When you want to roll out a new release to your MODC server:
 1. Bump `"version"` in `package.json`, `version:` in `ready-for-forms/omarchy-app.yml`, and the `ghcr.io/fearjet44/ready-for-forms:<version>` tag in `ready-for-forms/docker-compose.yml`.
 2. Push to `main` and wait for the **container** workflow to finish publishing the new image tag.
 3. In MODC, open **App Store → Check for new apps** and update **Ready 4 Forms**. Your PostgreSQL database (`data/db`), dry-run output (`data/out`), and `.env` file are preserved.
+4. If upgrading from `< 0.1.8` for the first time, complete the one-time **Section 2b** step above to add `MFA_KEY` to `.env`, restart the app, and enroll TOTP MFA on `/account.html#mfa`.
 
 ---
 
