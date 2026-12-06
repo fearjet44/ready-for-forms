@@ -15,10 +15,13 @@ M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), stora
 
 ```bash
 npm install
+export MFA_KEY="$(openssl rand -base64 32)"   # required locally for TOTP MFA enrollment & /admin
 npm run dev          # http://localhost:3000, DRY_RUN on, SQLite at ./data/dev.sqlite
 npm test             # unit + HTTP tests (SQLite); Postgres tests skip without TEST_DATABASE_URL
 TEST_DATABASE_URL=postgres://user:pass@localhost:5432/r4f_test npm test   # also run the Postgres contract
 ```
+
+For MODC App Store deployments, see [docs/MODC.md (Section 2b)](docs/MODC.md#2b-post-install--post-update-configure-mfa_key-and-admin-totp-required-once) for the one-time post-install/post-update `MFA_KEY` setup and `/account.html#mfa` TOTP enrollment steps.
 
 Requires Node 22.13 or newer (uses the built-in `node:sqlite` for local dev and tests).
 
