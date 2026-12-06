@@ -1,3 +1,5 @@
+import { parseMfaKey } from './auth/mfa.js';
+
 // Postmark Broadcast streams are for bulk/marketing mail; form PDFs are transactional. Default broadcast stream id is 'broadcast'.
 export const isBroadcastStream = (id) => /broadcast/i.test(String(id || ''));
 
@@ -18,12 +20,20 @@ const parseBool = (v, fallback) => {
 
 export function loadAuthConfig(env = process.env) {
   const cookieSecure = String(env.COOKIE_SECURE ?? '').trim();
+  const rawMfaKey = String(env.MFA_KEY ?? '').trim();
+  const mfaKey = parseMfaKey(rawMfaKey);
   return {
     sessionHours: positive(env.SESSION_HOURS || env.BATCH_SESSION_HOURS, 12),
     cookieSecure: cookieSecure ? parseBool(cookieSecure, null) : null,
     pinMaxAttempts: Math.floor(positive(env.PIN_MAX_ATTEMPTS, 5)),
     pinLockoutMinutes: positive(env.PIN_LOCKOUT_MINUTES, 15),
     batchPinMinutes: positive(env.BATCH_PIN_MINUTES, 60),
+    mfaKey,
+    mfaConfigured: mfaKey !== null,
+    mfaKeyInvalid: Boolean(rawMfaKey && !mfaKey),
+    mfaIssuer: String(env.MFA_ISSUER || '').trim() || 'Ready 4 Forms',
+    mfaPendingMinutes: positive(env.MFA_PENDING_MINUTES, 10),
+    claimToken: String(env.ADMIN_CLAIM_TOKEN ?? '').trim(),
     bootstrapAdmin: {
       email: String(env.ADMIN_EMAIL || '').trim(),
       password: String(env.ADMIN_PASSWORD || ''),

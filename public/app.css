@@ -764,3 +764,63 @@ table.admin-table select {
   font-size: 13px;
   word-break: break-all;
 }
+
+.warn-banner {
+  padding: 12px 14px;
+  border-radius: 9px;
+  margin-top: 12px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  border: 1px solid var(--amber);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.mfa-setup-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  align-items: start;
+  margin-top: 14px;
+}
+
+@media (max-width: 680px) {
+  .mfa-setup-grid { grid-template-columns: 1fr; }
+}
+
+.qr-frame {
+  display: inline-block;
+  padding: 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+}
+
+.qr-frame img {
+  display: block;
+  width: 196px;
+  height: 196px;
+  image-rendering: pixelated;
+}
+
+.recovery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.recovery-code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  letter-spacing: 0.05em;
+}

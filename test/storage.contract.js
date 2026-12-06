@@ -2,6 +2,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { REPOSITORY_METHODS } from '../src/storage/repository.js';
+import { StorageError } from '../src/storage/serials.js';
 
 /**
  * @param {string} name
@@ -565,6 +566,113 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         await repo.createSession({ tokenSha256: 'u'.repeat(64), userId: u.id, expiresAt: '2099-01-01T00:00:00.000Z' });
         await repo.deleteUserSessions(u.id);
         assert.equal(await repo.getSessionByTokenHash('u'.repeat(64)), null);
+      });
+
+      it('claims initial admin, manages MFA enrollment, recovery codes, and operator recovery', async () => {
+        // Fresh repository to exercise zero-user atomic claim
+        const fresh = await open();
+        await fresh.migrate();
+        try {
+          const claimed = await fresh.claimInitialAdmin({
+            email: 'first@example.com',
+            displayName: 'First Admin',
+            passwordHash: 'scrypt$16384$8$1$aa$bb',
+          });
+          assert.equal(claimed.role, 'admin');
+          assert.equal(claimed.mfaEnabled, false);
+          await assert.rejects(
+            () =>
+              fresh.claimInitialAdmin({
+                email: 'second@example.com',
+                displayName: 'Second',
+                passwordHash: 'scrypt$16384$8$1$cc$dd',
+              }),
+            (e) => e instanceof StorageError && e.code === 'already_claimed' && e.status === 409,
+          );
+
+          const s0 = await fresh.createSession({
+            tokenSha256: 'a'.repeat(64),
+            userId: claimed.id,
+            expiresAt: '2099-01-01T00:00:00.000Z',
+          });
+          assert.equal(s0.mfaVerified, false);
+
+          await fresh.setSessionMfaPending(s0.id, { encryptedSecret: 'v1:iv:tag:ct', expiresAt: '2099-01-01T00:10:00.000Z' });
+          const pending = await fresh.getSessionMfaPending(s0.id);
+          assert.equal(pending.mfaPending, 'v1:iv:tag:ct');
+
+          const enrolled = await fresh.completeMfaEnrollment({
+            userId: claimed.id,
+            sessionId: s0.id,
+            encryptedSecret: 'v1:iv:tag:ct2',
+            counter: 100,
+            recoveryCodeHashes: ['h1', 'h2'],
+            newTokenSha256: 'b'.repeat(64),
+            newExpiresAt: '2099-01-01T01:00:00.000Z',
+          });
+          assert.equal(enrolled.user.mfaEnabled, true);
+          assert.equal(enrolled.session.mfaVerified, true);
+          assert.equal(await fresh.getSessionByTokenHash('a'.repeat(64)), null);
+          assert.equal(await fresh.countRemainingRecoveryCodes(claimed.id), 2);
+
+          // TOTP replay rejected at <= 100
+          await assert.rejects(
+            () =>
+              fresh.rotateSessionMfaVerified({
+                sessionId: enrolled.session.id,
+                userId: claimed.id,
+                newTokenSha256: 'c'.repeat(64),
+                newExpiresAt: '2099-01-01T02:00:00.000Z',
+                counter: 100,
+              }),
+            (e) => e instanceof StorageError && e.code === 'totp_replay' && e.status === 401,
+          );
+
+          // Recovery code works once and rejects reuse
+          const recUsed = await fresh.rotateSessionMfaVerified({
+            sessionId: enrolled.session.id,
+            userId: claimed.id,
+            newTokenSha256: 'd'.repeat(64),
+            newExpiresAt: '2099-01-01T02:00:00.000Z',
+            recoveryCodeHash: 'h1',
+          });
+          assert.equal(recUsed.remainingRecoveryCodes, 1);
+          assert.equal(await fresh.countRemainingRecoveryCodes(claimed.id), 1);
+          await assert.rejects(
+            () =>
+              fresh.rotateSessionMfaVerified({
+                sessionId: recUsed.session.id,
+                userId: claimed.id,
+                newTokenSha256: 'e'.repeat(64),
+                newExpiresAt: '2099-01-01T02:00:00.000Z',
+                recoveryCodeHash: 'h1',
+              }),
+            (e) => e instanceof StorageError && e.code === 'invalid_recovery_code' && e.status === 401,
+          );
+
+          // API token + operatorResetMfa revokes sessions, tokens, MFA, and demotes admin
+          await fresh.createApiToken({
+            userId: claimed.id,
+            name: 'Admin Tok',
+            tokenPrefix: 'r4f_12345678',
+            tokenSha256: 'f'.repeat(64),
+            scopes: ['forms:read'],
+          });
+          const afterReset = await fresh.operatorResetMfa({ userId: claimed.id, reason: 'Lost hardware token on trip' });
+          assert.equal(afterReset.role, 'pilot');
+          assert.equal(afterReset.mfaEnabled, false);
+          assert.equal(await fresh.countRemainingRecoveryCodes(claimed.id), 0);
+          assert.equal(await fresh.getSessionByTokenHash('d'.repeat(64)), null);
+          const toks = await fresh.listApiTokens({ userId: claimed.id });
+          assert.ok(toks[0].revokedAt);
+
+          const promoted = await fresh.operatorPromoteAdmin({ userId: claimed.id, reason: 'Promoted after MFA recovery' });
+          assert.equal(promoted.role, 'admin');
+          const demoted = await fresh.operatorDemoteAdmin({ userId: claimed.id, reason: 'Stepping down from admin duty' });
+          assert.equal(demoted.role, 'pilot');
+        } finally {
+          await dispose(fresh);
+        }
       });
 
       it('manages api token creation, lookup, touch, listing, and revocation without exposing hashes', async () => {

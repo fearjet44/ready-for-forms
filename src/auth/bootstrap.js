@@ -1,6 +1,9 @@
+import crypto from 'node:crypto';
+
 /**
  * Create the initial admin user on boot when no users exist yet and ADMIN_EMAIL + ADMIN_PASSWORD
  * are provided in environment config. Once any user exists, these variables are ignored.
+ * If no bootstrap credentials are set and ADMIN_CLAIM_TOKEN=auto, generate a one-time claim token.
  */
 export async function bootstrapAdminIfEmpty({ repo, authService, config, logger = console }) {
   if ((await repo.countUsers()) > 0) return null;
@@ -24,6 +27,13 @@ export async function bootstrapAdminIfEmpty({ repo, authService, config, logger 
     return user;
   }
 
-  logger.warn?.('[ready-for-forms] no users exist yet — run "npm run create-admin" or set ADMIN_EMAIL and ADMIN_PASSWORD');
+  if (String(config.auth?.claimToken || '').toLowerCase() === 'auto') {
+    const claimToken = crypto.randomBytes(24).toString('base64url');
+    authService?.setClaimToken?.(claimToken);
+    logger.warn?.(`[ready-for-forms] fresh install: visit /login.html to claim admin seat (claim token: ${claimToken})`);
+    return { claimToken };
+  }
+
+  logger.warn?.('[ready-for-forms] no users exist yet — open /login.html to claim the admin seat (or run "npm run create-admin")');
   return null;
 }

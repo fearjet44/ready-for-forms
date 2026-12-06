@@ -22,6 +22,11 @@ services:
       # On unless explicitly 0/false/no/off. Set to 0 only after a verified mail test send.
       - key: DRY_RUN
         value: "1"
+      # Required for TOTP MFA and /admin (32-byte base64 via `openssl rand -base64 32`).
+      - key: MFA_KEY
+        sync: false
+      - key: ADMIN_CLAIM_TOKEN
+        sync: false
       # Optional first-boot admin bootstrap (ignored once any user exists in the database).
       - key: ADMIN_EMAIL
         sync: false

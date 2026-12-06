@@ -4,7 +4,7 @@ name: "Ready 4 Forms"
 tagline: "iPad form filling, e-signature, and serialized PDFs for flight departments"
 icon: https://raw.githubusercontent.com/fearjet44/ready-for-forms/main/ready-for-forms/icon.svg
 category: files
-version: "0.1.7"
+version: "0.1.8"
 port: 3410
 # Bot API (bearer tokens: reads, upload into pending batches, signed-PDF download; never signs), reachable directly on your LAN / Tailnet, not behind MODC sign-in.
 openPorts: [3412]
@@ -20,11 +20,11 @@ description: >-
   Includes batch signing (/batch/) for duty-assignment letters.
 
   Starts in safe dry-run mode (DRY_RUN=1) so PDFs download without sending
-  email. Create the initial administrator account via ADMIN_EMAIL /
-  ADMIN_PASSWORD in .env on first boot or `npm run create-admin` in the app
-  shell, then manage crew users and scoped API tokens from /admin/. To enable
-  live email delivery via SMTP or Postmark, set your mail settings in .env and
-  restart the app.
+  email. Set MFA_KEY (32-byte canonical base64 via `openssl rand -base64 32`)
+  in .env, open /login.html to claim the initial administrator seat (or use
+  ADMIN_CLAIM_TOKEN / ADMIN_EMAIL), and enroll TOTP MFA + recovery codes to
+  unlock /admin/. Use `npm run operator` for audited MFA recovery, and
+  configure SMTP or Postmark settings in .env when ready to send live email.
 developer: "fearjet44"
 website: https://github.com/fearjet44/ready-for-forms
 repo: https://github.com/fearjet44/ready-for-forms

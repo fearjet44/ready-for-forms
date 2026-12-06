@@ -19,9 +19,6 @@
         <div class="micro">Crew Authentication</div>
         <h1>Sign in</h1>
         <p class="hint">Sign in with your crew account to access forms and batch signing.</p>
-        <div id="setupNote" class="status show ok" hidden>
-          No users exist yet. Run <code>npm run create-admin</code> on the server or set <code>ADMIN_EMAIL</code> and <code>ADMIN_PASSWORD</code> and restart.
-        </div>
         <div class="fields single-col">
           <div class="field">
             <label for="email">Email</label>
@@ -36,6 +33,45 @@
           <button type="submit" id="loginBtn" style="width: 100%">Sign in</button>
         </div>
         <div id="loginMsg" class="status err" role="alert" aria-live="assertive"></div>
+      </form>
+
+      <form class="card auth-card" id="claimForm" autocomplete="off" novalidate hidden>
+        <div class="micro">First-Install Setup</div>
+        <h1>Claim administrator seat</h1>
+        <p class="hint">No user accounts exist yet. Claim the initial administrator seat, then enroll two-factor authentication (TOTP) to unlock Administration.</p>
+        <div id="claimMfaWarn" class="warn-banner" hidden>
+          <code>MFA_KEY</code> is not configured on the server yet. You can claim the admin seat now, and <code>/admin</code> will unlock once <code>MFA_KEY</code> is configured and you enroll TOTP MFA.
+        </div>
+        <div class="fields single-col" style="margin-top: 14px">
+          <div class="field" id="claimTokenField" hidden>
+            <label for="claimToken">Bootstrap claim token (from startup logs)</label>
+            <input id="claimToken" type="password" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="claimEmail">Administrator email</label>
+            <input id="claimEmail" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" required />
+          </div>
+          <div class="field">
+            <label for="claimName">Display name</label>
+            <input id="claimName" type="text" placeholder="Chief Pilot" required />
+          </div>
+          <div class="field">
+            <label for="claimPassword">Password (10+ characters)</label>
+            <input id="claimPassword" type="password" autocomplete="new-password" required />
+          </div>
+          <div class="field">
+            <label for="claimPasswordConfirm">Confirm password</label>
+            <input id="claimPasswordConfirm" type="password" autocomplete="new-password" required />
+          </div>
+          <div class="field">
+            <label for="claimPin">Signing PIN (4–8 digits, optional)</label>
+            <input id="claimPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 16px">
+          <button type="submit" id="claimBtn" style="width: 100%">Claim administrator seat</button>
+        </div>
+        <div id="claimMsg" class="status err" role="alert" aria-live="assertive"></div>
       </form>
     </main>
     <script type="module" src="/login.js"></script>

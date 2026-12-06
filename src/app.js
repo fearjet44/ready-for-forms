@@ -53,7 +53,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
   const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch }) : null);
 
   const requireAuth =
-    ({ roles = null, tokenScopes = null, allowToken = false, allowLegacyBatch = false } = {}) =>
+    ({ roles = null, tokenScopes = null, allowToken = false, allowLegacyBatch = false, requireAdminMfa = false } = {}) =>
     (fn) =>
     async (ctx, params) => {
       if (!auth) return json(503, { error: 'Authentication requires a database' });
@@ -74,6 +74,18 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       }
       if (roles && !roles.includes(sessionAuth.user.role)) {
         return json(403, { error: 'Forbidden' });
+      }
+      if (requireAdminMfa) {
+        if (!auth.isMfaConfigured()) {
+          return json(503, { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' });
+        }
+        if (!(sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified)) {
+          return json(403, {
+            error: 'Administrator accounts must enroll and verify TOTP MFA before accessing admin controls',
+            code: 'mfa_enrollment_required',
+            mfaEnrollmentRequired: true,
+          });
+        }
       }
       return fn({ ...ctx, auth: sessionAuth }, params);
     };

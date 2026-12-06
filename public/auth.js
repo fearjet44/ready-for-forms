@@ -7,19 +7,33 @@ export function redirectToLogin() {
   location.replace(`/login.html?next=${encodeURIComponent(next)}`);
 }
 
-export async function requireAuth({ redirect = true } = {}) {
+export function redirectToMfa() {
+  const next = location.pathname + location.search + location.hash;
+  location.replace(`/mfa.html?next=${encodeURIComponent(next)}`);
+}
+
+export async function fetchAuthState() {
   try {
     const res = await fetch('/api/auth/me', { cache: 'no-store' });
     if (!res.ok) return null;
-    const data = await res.json();
-    if (!data.authenticated || !data.user) {
-      if (redirect) redirectToLogin();
-      return null;
-    }
-    return data.user;
+    return await res.json();
   } catch {
     return null;
   }
+}
+
+export async function requireAuth({ redirect = true } = {}) {
+  const data = await fetchAuthState();
+  if (!data) return null;
+  if (!data.authenticated && data.mfaRequired) {
+    if (redirect) redirectToMfa();
+    return null;
+  }
+  if (!data.authenticated || !data.user) {
+    if (redirect) redirectToLogin();
+    return null;
+  }
+  return data.user;
 }
 
 export async function signOut() {

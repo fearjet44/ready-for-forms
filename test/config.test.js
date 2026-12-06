@@ -23,21 +23,33 @@ describe('config', () => {
     assert.equal(c.mailBcc, 'archive@example.com');
   });
 
-  it('loads auth session, PIN, cookieSecure, and bootstrap admin config', () => {
+  it('loads auth session, PIN, MFA_KEY, ADMIN_CLAIM_TOKEN, cookieSecure, and bootstrap admin config', () => {
     assert.deepEqual(loadAuthConfig({}), {
       sessionHours: 12,
       cookieSecure: null,
       pinMaxAttempts: 5,
       pinLockoutMinutes: 15,
       batchPinMinutes: 60,
+      mfaKey: null,
+      mfaConfigured: false,
+      mfaKeyInvalid: false,
+      mfaIssuer: 'Ready 4 Forms',
+      mfaPendingMinutes: 10,
+      claimToken: '',
       bootstrapAdmin: { email: '', password: '', displayName: 'Admin', pin: '' },
     });
+
+    const validKey = Buffer.alloc(32, 7).toString('base64');
     const custom = loadAuthConfig({
       SESSION_HOURS: '24',
       COOKIE_SECURE: 'true',
       PIN_MAX_ATTEMPTS: '3',
       PIN_LOCKOUT_MINUTES: '30',
       BATCH_PIN_MINUTES: '45',
+      MFA_KEY: ` ${validKey} `,
+      MFA_ISSUER: 'AB Jets Ops',
+      MFA_PENDING_MINUTES: '15',
+      ADMIN_CLAIM_TOKEN: 'auto',
       ADMIN_EMAIL: ' chief@example.com ',
       ADMIN_PASSWORD: 'very-long-passphrase',
       ADMIN_NAME: 'Chief Pilot',
@@ -49,8 +61,19 @@ describe('config', () => {
       pinMaxAttempts: 3,
       pinLockoutMinutes: 30,
       batchPinMinutes: 45,
+      mfaKey: Buffer.alloc(32, 7),
+      mfaConfigured: true,
+      mfaKeyInvalid: false,
+      mfaIssuer: 'AB Jets Ops',
+      mfaPendingMinutes: 15,
+      claimToken: 'auto',
       bootstrapAdmin: { email: 'chief@example.com', password: 'very-long-passphrase', displayName: 'Chief Pilot', pin: '1234' },
     });
+
+    const badMfa = loadAuthConfig({ MFA_KEY: 'too-short' });
+    assert.equal(badMfa.mfaKey, null);
+    assert.equal(badMfa.mfaConfigured, false);
+    assert.equal(badMfa.mfaKeyInvalid, true);
   });
 
   it('enables batch signing cleanly under unified auth and supports BOT_API_ENABLED', () => {
