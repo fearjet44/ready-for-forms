@@ -10,7 +10,7 @@ This repository is itself a valid MODC app store:
 
 - `omarchy-app-store.yml` — store metadata at the repo root.
 - `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, extra open port `3412` for the bot API).
-- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.6`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
+- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.8`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
 - `ready-for-forms/icon.svg` — plain-text SVG app icon matching the iPad tile.
 - `Dockerfile` and `.github/workflows/container.yml` — builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io`).
 
@@ -19,7 +19,7 @@ Key MODC details:
 - **Rootless & zero extra permissions:** both containers run under rootless Podman with no host network, device, or extra folder permissions required.
 - **Behind MODC sign-in:** MODC removes the host port mapping for `web` and puts its own sign-in gateway (HTTP + HTTPS) on port `3410`. Inside the app, users authenticate with their Ready 4 Forms accounts (`/login.html`), sign with their personal PINs, and retrieve retained PDFs on `/records/`.
 - **Persistent storage & backups:** PostgreSQL data (`data/db`) and dry-run PDFs (`data/out`) live under `${APP_DATA_DIR}` (`~/.local/share/omarchy-server/apps/installed/ready-for-forms/data/`), which survives app updates and is included in MODC's restic backups.
-- **Safe defaults:** boots with `DRY_RUN=1` (no email sent). Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` on first boot (or run `npm run create-admin` in the container shell) to create the initial administrator account, then manage users and API tokens on `/admin/`.
+- **Safe defaults & first-install admin claim:** boots with `DRY_RUN=1` (no email sent). Set `MFA_KEY` (`openssl rand -base64 32`) in `.env`, then open `/login.html` on first launch to claim the initial administrator seat cleanly (optionally gated by `ADMIN_CLAIM_TOKEN=auto`), enroll TOTP MFA + save your 8 single-use recovery codes, and unlock `/admin/`. (Headless `ADMIN_EMAIL`/`ADMIN_PASSWORD` or `npm run create-admin` still work when needed.)
 
 ---
 
@@ -28,7 +28,7 @@ Key MODC details:
 MODC's **Add by link** clones a public HTTPS Git repository and pulls the container image from GHCR.
 
 1. Make sure this GitHub repository is **public**.
-2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.6`.
+2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.8`.
 3. After the first build, make the GHCR package public if GitHub created it as private:
    **GitHub → Packages → `ready-for-forms` → Package settings → Change visibility → Public**.
 
@@ -99,13 +99,13 @@ SMTP_PASS=
 # Set to false only if your internal mail server uses a self-signed certificate
 SMTP_TLS_REJECT_UNAUTHORIZED=true
 
-# First-boot admin bootstrap (ignored once any user exists; remove password after boot)
-ADMIN_EMAIL=admin@yourdomain.com
-ADMIN_PASSWORD=replace-with-long-passphrase
-ADMIN_NAME=Chief Pilot
-# Optional 4-8 digit signing PIN
-ADMIN_PIN=
+# TOTP MFA encryption key (generate with: openssl rand -base64 32)
+MFA_KEY=replace-with-32-byte-base64-key
+# Optional: set to 'auto' (prints one-time token on first startup) or a shared secret for zero-user /login.html admin claim
+ADMIN_CLAIM_TOKEN=auto
 ```
+
+Open `/login.html` after restarting to claim the initial administrator seat (no `ADMIN_PASSWORD` needed in `.env`), enroll an authenticator app on `/account.html#mfa`, and download your 8 single-use recovery codes to unlock `/admin/`.
 
 ### Option B: Postmark transactional email
 
@@ -127,13 +127,16 @@ After saving `.env`:
 
 ---
 
-## 5. Managing serial numbers and audit integrity
+## 5. Managing serial numbers, audit integrity, and operator recovery
 
-To view or configure per-tail serial settings (such as a starting number before the first Tech Log submission), or verify the SHA-256 hash chain across `audit_log`, open **Apps → Ready 4 Forms → Shell** in MODC and run:
+To view or configure per-tail serial settings (such as a starting number before the first Tech Log submission), verify the SHA-256 hash chain across `audit_log`, or perform audited MFA/admin emergency recovery, open **Apps → Ready 4 Forms → Shell** in MODC and run:
 
 ```bash
 npm run serial-scope -- N602AB --start 123
 npm run verify-audit
+npm run operator -- reset-mfa chief@yourdomain.com "Lost phone on layover"
+npm run operator -- promote chief@yourdomain.com "Re-enrolled TOTP MFA"
+npm run operator -- demote backup@yourdomain.com "Rotate backup admin"
 ```
 
 Admins can also trigger hash-chain verification from the **Audit Chain Integrity** card on `/admin/`, and crews/auditors can inspect retained PDFs and submission histories at `/records/`.
@@ -211,9 +214,10 @@ failed upload leaves the batch untouched.
 
 ### Setting it up
 
-1. Make sure an admin exists. Since login arrived, the first boot creates one from `ADMIN_EMAIL` and
-   `ADMIN_PASSWORD` (optionally `ADMIN_NAME`, `ADMIN_PIN`) in the app's `.env`, only while no users exist; or run
-   `npm run create-admin` in the container. Remove the password from `.env` afterwards.
+1. Make sure an admin exists with TOTP MFA enrolled: set `MFA_KEY` (`openssl rand -base64 32`) in `.env`, claim the
+   initial administrator seat on `/login.html`, and enroll TOTP MFA + save recovery codes on `/account.html#mfa` to
+   unlock `/admin/`. (Headless `ADMIN_EMAIL` / `ADMIN_PASSWORD` or `npm run create-admin` also remain supported while zero
+   users exist.)
 2. As that admin, create the bot's user (Admin page, role `mechanic` is enough for uploads) and issue it tokens with
    `POST /api/admin/tokens` (`{ userId, name, scopes, expiresInDays? }`). The raw token (`r4f_...`) is shown once:
    write it to a `0600` file and never paste it into a chat, issue, PR or log:

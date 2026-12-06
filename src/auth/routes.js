@@ -2,7 +2,8 @@ import { json } from '../http.js';
 import { API_TOKEN_SCOPES } from './crypto.js';
 import { SESSION_COOKIE } from './service.js';
 
-const MAX_BAD_LOGINS = 5; // per IP per window
+const MAX_BAD_ATTEMPTS = 5; // per IP (or IP+user) per window
+
 const ID = '(\\d{1,12})';
 
 export function hasCsrfHeader(req, { allowLegacyBatch = false } = {}) {
@@ -17,9 +18,12 @@ export function sessionCookieHeader(req, config, value, maxAge) {
 }
 
 export function authRoutes({ config, authService, repo, limited, recentCount, requireAuth }) {
-  const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false })(fn);
+  const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
   const authedHuman = (fn) => requireAuth({ allowToken: false })(fn);
   const signCapableHuman = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
+
+  const throttled = (msg = 'Too many attempts – try again in 10 minutes') =>
+    json(429, { error: msg, throttled: true });
 
   return [
     [
@@ -27,12 +31,37 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
       /^\/api\/auth\/me$/,
       async ({ req }) => {
         if (!authService) return json(503, { error: 'Authentication requires a database' });
-        const auth = await authService.authenticateRequest(req);
-        if (!auth) return json(200, { authenticated: false, setupRequired: await authService.setupRequired() });
+        const mfaConfigured = authService.isMfaConfigured();
+        const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
+        if (!auth) {
+          return json(200, {
+            authenticated: false,
+            setupRequired: await authService.setupRequired(),
+            mfaConfigured,
+            claimTokenRequired: authService.isClaimTokenRequired(),
+          });
+        }
+        if (auth.mfaPending) {
+          return json(200, {
+            authenticated: false,
+            setupRequired: false,
+            mfaRequired: true,
+            mfaVerified: false,
+            mfaConfigured,
+            user: auth.user,
+          });
+        }
+        const remainingRecoveryCodes =
+          auth.type === 'session' && auth.user.mfaEnabled ? await repo.countRemainingRecoveryCodes(auth.user.id) : 0;
+        const mfaVerified = auth.type === 'session' ? auth.session.mfaVerified : false;
         return json(200, {
           authenticated: true,
           user: auth.user,
           authType: auth.type,
+          mfaConfigured,
+          mfaVerified,
+          mfaEnrollmentRequired: auth.type === 'session' && auth.user.role === 'admin' && !(auth.user.mfaEnabled && mfaVerified),
+          remainingRecoveryCodes,
           batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
           batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
         });
@@ -44,8 +73,7 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
       async ({ body, ip, req }) => {
         if (!authService) return json(503, { error: 'Authentication requires a database' });
         if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
-        const throttled = () => json(429, { error: 'Too many attempts – try again in 10 minutes', throttled: true });
-        if (recentCount('loginbad:' + ip) >= MAX_BAD_LOGINS) return throttled();
+        if (recentCount('loginbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
         try {
           const out = await authService.login({
             email: body.email,
@@ -53,15 +81,176 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
             userAgent: req.headers['user-agent'],
             ipAddress: ip,
           });
-          return json(200, { ok: true, user: out.user }, { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) });
+          return json(
+            200,
+            { ok: true, user: out.user, mfaRequired: out.mfaRequired },
+            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+          );
         } catch (err) {
           if (err.status === 401) {
-            limited('loginbad:' + ip, MAX_BAD_LOGINS);
-            return recentCount('loginbad:' + ip) >= MAX_BAD_LOGINS ? throttled() : json(401, { error: err.message });
+            limited('loginbad:' + ip, MAX_BAD_ATTEMPTS);
+            return recentCount('loginbad:' + ip) >= MAX_BAD_ATTEMPTS ? throttled() : json(401, { error: err.message });
           }
           throw err;
         }
       },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/claim-admin$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.claimInitialAdmin({
+            email: body.email,
+            displayName: body.displayName,
+            password: body.password,
+            pin: body.pin,
+            claimToken: body.claimToken,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          return json(
+            201,
+            {
+              ok: true,
+              user: out.user,
+              mfaEnrollmentRequired: out.mfaEnrollmentRequired,
+              mfaConfigured: authService.isMfaConfigured(),
+            },
+            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+          );
+        } catch (err) {
+          if (err.code === 'invalid_claim_token') {
+            limited('claimbad:' + ip, MAX_BAD_ATTEMPTS);
+            if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/verify$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
+        if (!auth || auth.type !== 'session') return json(401, { error: 'Sign in required', locked: true });
+        const rlKey = `mfabad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.verifyMfaChallenge(auth.session, auth.user.id, {
+            code: body.code,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          return json(
+            200,
+            {
+              ok: true,
+              user: out.user,
+              usedRecoveryCode: out.usedRecoveryCode,
+              remainingRecoveryCodes: out.remainingRecoveryCodes,
+            },
+            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+          );
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            return recentCount(rlKey) >= MAX_BAD_ATTEMPTS ? throttled() : json(401, { error: err.message, code: err.code });
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/enroll\/start$/,
+      authedHuman(async ({ auth, body, ip }) => {
+        const rlKey = `mfastartbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.startMfaEnrollment(auth.session, auth.user.id, body);
+          return json(200, out);
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/enroll\/confirm$/,
+      authedHuman(async ({ auth, body, ip, req }) => {
+        const rlKey = `mfaenrollbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.confirmMfaEnrollment(auth.session, auth.user.id, {
+            code: body.code,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          return json(
+            200,
+            { ok: true, user: out.user, recoveryCodes: out.recoveryCodes },
+            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+          );
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/recovery\/regenerate$/,
+      authedHuman(async ({ auth, body, ip }) => {
+        if (!(auth.user.mfaEnabled && auth.session.mfaVerified)) {
+          return json(403, { error: 'MFA verification required', code: 'mfa_required' });
+        }
+        const rlKey = `mfaregenbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.regenerateRecoveryCodes(auth.user.id, body);
+          return json(200, { ok: true, recoveryCodes: out.recoveryCodes });
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/disable$/,
+      authedHuman(async ({ auth, body, ip, req }) => {
+        if (!(auth.user.mfaEnabled && auth.session.mfaVerified)) {
+          return json(403, { error: 'MFA verification required', code: 'mfa_required' });
+        }
+        const rlKey = `mfadisablebad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          await authService.disableMfa(auth.user.id, body);
+          return json(200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, config, '', 0) });
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
     ],
     [
       'POST',
@@ -97,7 +286,7 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
       }),
     ],
 
-    // Admin routes (human admin session only; Bearer tokens always refused)
+    // Admin routes (human admin session with enrolled + verified TOTP MFA only; Bearer tokens always refused)
     ['GET', /^\/api\/admin\/users$/, adminHuman(async () => json(200, { users: await repo.listUsers() }))],
     [
       'POST',

@@ -29,6 +29,7 @@ Other scripts:
 | `npm start` | Production start (`src/server.js`). Runs pending migrations on boot and optional first-boot admin bootstrap. |
 | `npm run migrate` | Apply pending SQL migrations to `DATABASE_URL` (or `DB_PATH`). |
 | `npm run create-admin` | Create an initial user/admin via CLI without starting the web server (`--email`, `--password`, `--name`, `--pin`, `--role`). |
+| `npm run operator` | Audited emergency operator recovery CLI (`reset-mfa`, `demote`, `promote` with documented reason `>= 10` chars). |
 | `npm run verify-audit` | Read-only verification of the SHA-256 hash chain across all `audit_log` entries (exits `0` if valid, `1` on tamper/gap). |
 | `npm run extract-fields -- <pdf>` | List a PDF's AcroForm field names, types and rects. |
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
@@ -52,7 +53,10 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `PIN_MAX_ATTEMPTS` | `5` | Consecutive failed signing PIN entries before lockout. |
 | `PIN_LOCKOUT_MINUTES` | `15` | Duration of a signing PIN lockout (admins can unlock earlier on `/admin/`). |
 | `BATCH_PIN_MINUTES` | `60` | How long a verified batch signing PIN session remains unlocked before re-prompting. |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` / `ADMIN_PIN` | — | Optional first-boot admin bootstrap. Ignored once any user exists in the database. Remove `ADMIN_PASSWORD` / `ADMIN_PIN` from `.env` after bootstrap. |
+| `MFA_KEY` | — | **Required for TOTP MFA & `/admin`:** 32-byte canonical base64 key (`openssl rand -base64 32`) used with AES-256-GCM + user-ID AAD to encrypt TOTP secrets at rest. Missing/invalid values fail closed (`503`). |
+| `MFA_ISSUER` / `MFA_PENDING_MINUTES` | `Ready 4 Forms` / `10` | Issuer label in `otpauth://` URIs and expiry window (minutes) for pending MFA challenges/setups. |
+| `ADMIN_CLAIM_TOKEN` | — | Optional bootstrap guard for zero-user `/login.html` admin claim (`auto` prints a one-time startup token; or supply a shared secret). |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` / `ADMIN_PIN` | — | Optional headless first-boot admin bootstrap. Ignored once any user exists in the database. Remove `ADMIN_PASSWORD` / `ADMIN_PIN` from `.env` after bootstrap. |
 | `DEFAULT_TO_EMAIL` | — | Optional. Pre-fills **Email to** (e.g. `fltdocs@yourdomain`). Users can edit or clear it, and a blank Email to means download only. |
 | `MAIL_PROVIDER` | `postmark` | `postmark` or `smtp`. Any other value is reported as missing config in live mode. |
 | `MAIL_FROM` | — | Required live. Confirmed Postmark Sender Signature or SMTP sender address. |
@@ -329,7 +333,7 @@ letters exported from Word. The flow, the iPad steps, and the Render and Neon ch
 `autoDeployTrigger: off` is the current name for the deprecated `autoDeploy: false`.
 
 Secrets and site-specific values are declared `sync: false`, so they are entered in the
-Render Dashboard and never committed: `DATABASE_URL`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
+Render Dashboard and never committed: `DATABASE_URL`, `MFA_KEY`, `ADMIN_CLAIM_TOKEN`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
 `ADMIN_NAME`, `ADMIN_PIN`, `DEFAULT_TO_EMAIL`, `MAIL_FROM`, `MAIL_BCC` and
 `POSTMARK_SERVER_TOKEN`.
 

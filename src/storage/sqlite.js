@@ -173,6 +173,8 @@ export class SqliteRepository {
       pinHash: 'pin_hash',
       pinFailedAttempts: 'pin_failed_attempts',
       pinLockedUntil: 'pin_locked_until',
+      mfaSecret: 'mfa_secret',
+      mfaCounter: 'mfa_counter',
       lastLoginAt: 'last_login_at',
     };
     const sets = [];
@@ -192,17 +194,18 @@ export class SqliteRepository {
     return mapUser(row);
   }
 
-  async createSession({ tokenSha256, userId, expiresAt, userAgent = null, ipAddress = null }) {
+  async createSession({ tokenSha256, userId, expiresAt, userAgent = null, ipAddress = null, mfaVerified = false }) {
     return this.wrap(() =>
       mapSession(
         this.get(
-          `INSERT INTO sessions (token_sha256, user_id, expires_at, user_agent, ip_address)
-           VALUES (?, ?, ?, ?, ?) RETURNING *`,
+          `INSERT INTO sessions (token_sha256, user_id, expires_at, user_agent, ip_address, mfa_verified)
+           VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
           tokenSha256,
           userId,
           expiresAt,
           userAgent,
           ipAddress,
+          mfaVerified ? 1 : 0,
         ),
       ),
     );
@@ -295,6 +298,312 @@ export class SqliteRepository {
 
   async touchApiToken(id, lastUsedAt = new Date().toISOString()) {
     this.db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(lastUsedAt, id);
+  }
+
+  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null }) {
+    const cleanEmail = String(email ?? '').trim();
+    return this.tx(() => {
+      const existing = Number(this.get('SELECT count(*) AS n FROM users').n);
+      if (existing > 0) {
+        throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      const user = mapUser(
+        this.get(
+          `INSERT INTO users (email, display_name, role, password_hash, pin_hash, active)
+           VALUES (?, ?, 'admin', ?, ?, 1) RETURNING *`,
+          cleanEmail,
+          displayName,
+          passwordHash,
+          pinHash,
+        ),
+      );
+      this.insertAudit({
+        actorUserId: user.id,
+        action: 'admin.claim',
+        entityType: 'user',
+        entityId: String(user.id),
+        details: { role: 'admin', hasPin: user.hasPin },
+      });
+      return user;
+    });
+  }
+
+  async setSessionMfaPending(sessionId, { encryptedSecret, expiresAt }) {
+    const { changes } = this.db
+      .prepare('UPDATE sessions SET mfa_pending = ?, mfa_pending_expires = ? WHERE id = ?')
+      .run(encryptedSecret, expiresAt, sessionId);
+    if (!changes) throw notFound('Session', sessionId);
+  }
+
+  async getSessionMfaPending(sessionId) {
+    const row = this.get('SELECT mfa_pending, mfa_pending_expires FROM sessions WHERE id = ?', sessionId);
+    if (!row) return null;
+    return {
+      mfaPending: row.mfa_pending ?? null,
+      mfaPendingExpires: row.mfa_pending_expires ?? null,
+    };
+  }
+
+  async completeMfaEnrollment({
+    userId,
+    sessionId,
+    encryptedSecret,
+    counter,
+    recoveryCodeHashes,
+    newTokenSha256,
+    newExpiresAt,
+    userAgent = null,
+    ipAddress = null,
+  }) {
+    return this.tx(() => {
+      const updated = this.get(
+        `UPDATE users SET mfa_secret = ?, mfa_counter = ?, updated_at = ${NOW}
+         WHERE id = ? AND mfa_secret IS NULL RETURNING *`,
+        encryptedSecret,
+        counter,
+        userId,
+      );
+      if (!updated) {
+        const exists = this.get('SELECT id, mfa_secret FROM users WHERE id = ?', userId);
+        if (!exists) throw notFound('User', userId);
+        throw new StorageError('MFA is already enrolled for this user', { code: 'already_enrolled', status: 409 });
+      }
+
+      this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+      const insCode = this.db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+      for (const h of recoveryCodeHashes) insCode.run(userId, h);
+
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      const session = mapSession(
+        this.get(
+          `INSERT INTO sessions (token_sha256, user_id, mfa_verified, expires_at, user_agent, ip_address)
+           VALUES (?, ?, 1, ?, ?, ?) RETURNING *`,
+          newTokenSha256,
+          userId,
+          newExpiresAt,
+          userAgent,
+          ipAddress,
+        ),
+      );
+      this.insertAudit({
+        actorUserId: userId,
+        action: 'mfa.enroll',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: recoveryCodeHashes.length },
+      });
+      return { user: mapUser(updated), session };
+    });
+  }
+
+  async rotateSessionMfaVerified({
+    sessionId,
+    userId,
+    newTokenSha256,
+    newExpiresAt,
+    userAgent = null,
+    ipAddress = null,
+    counter = null,
+    recoveryCodeHash = null,
+    usedAt = new Date().toISOString(),
+    lastLoginAt = null,
+  }) {
+    return this.tx(() => {
+      if (counter !== null) {
+        const cRes = this.db
+          .prepare(`UPDATE users SET mfa_counter = ?, updated_at = ${NOW} WHERE id = ? AND mfa_counter < ?`)
+          .run(counter, userId, counter);
+        if (!cRes.changes) {
+          throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+        }
+      }
+      if (recoveryCodeHash !== null) {
+        const rRes = this.db
+          .prepare('UPDATE mfa_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL')
+          .run(usedAt, userId, recoveryCodeHash);
+        if (!rRes.changes) {
+          throw new StorageError('Invalid or already-used recovery code', { code: 'invalid_recovery_code', status: 401 });
+        }
+      }
+
+      const del = this.db.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?').run(sessionId, userId);
+      if (!del.changes) {
+        throw new StorageError('Session expired or invalidated', { code: 'session_invalid', status: 401 });
+      }
+
+      if (lastLoginAt !== null) {
+        this.db.prepare(`UPDATE users SET last_login_at = ?, updated_at = ${NOW} WHERE id = ?`).run(lastLoginAt, userId);
+      }
+
+      const userRow = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!userRow) throw notFound('User', userId);
+
+      const session = mapSession(
+        this.get(
+          `INSERT INTO sessions (token_sha256, user_id, mfa_verified, expires_at, user_agent, ip_address)
+           VALUES (?, ?, 1, ?, ?, ?) RETURNING *`,
+          newTokenSha256,
+          userId,
+          newExpiresAt,
+          userAgent,
+          ipAddress,
+        ),
+      );
+      const remainingRecoveryCodes = Number(
+        this.get('SELECT count(*) AS n FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL', userId).n,
+      );
+      this.insertAudit({
+        actorUserId: userId,
+        action: recoveryCodeHash !== null ? 'mfa.recovery_use' : 'mfa.verify',
+        entityType: 'user',
+        entityId: String(userId),
+        details: {
+          sessionId: session.id,
+          ...(recoveryCodeHash !== null ? { remainingRecoveryCodes } : {}),
+        },
+      });
+      return { user: mapUser(userRow), session, remainingRecoveryCodes };
+    });
+  }
+
+  async replaceRecoveryCodes({ userId, counter, recoveryCodeHashes, actorUserId = userId }) {
+    return this.tx(() => {
+      const cRes = this.db
+        .prepare(`UPDATE users SET mfa_counter = ?, updated_at = ${NOW} WHERE id = ? AND mfa_secret IS NOT NULL AND mfa_counter < ?`)
+        .run(counter, userId, counter);
+      if (!cRes.changes) {
+        throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+      }
+      this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+      const ins = this.db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+      for (const h of recoveryCodeHashes) ins.run(userId, h);
+      this.insertAudit({
+        actorUserId,
+        action: 'mfa.recovery_regenerate',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { count: recoveryCodeHashes.length },
+      });
+      return { count: recoveryCodeHashes.length };
+    });
+  }
+
+  async countRemainingRecoveryCodes(userId) {
+    return Number(this.get('SELECT count(*) AS n FROM mfa_recovery_codes WHERE user_id = ? AND used_at IS NULL', userId).n);
+  }
+
+  async revokeUserApiTokens(userId, revokedAt = new Date().toISOString()) {
+    const res = this.db
+      .prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?')
+      .run(revokedAt, userId);
+    return Number(res.changes || 0);
+  }
+
+  async disableUserMfa({ userId, counter = null, actorUserId = userId, revokedAt = new Date().toISOString() }) {
+    return this.tx(() => {
+      if (counter !== null) {
+        const cRes = this.db
+          .prepare(
+            `UPDATE users SET mfa_counter = ?, mfa_secret = NULL, updated_at = ${NOW}
+             WHERE id = ? AND mfa_secret IS NOT NULL AND mfa_counter < ?`,
+          )
+          .run(counter, userId, counter);
+        if (!cRes.changes) {
+          throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+        }
+      }
+      const row = this.get(
+        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, updated_at = ${NOW} WHERE id = ? RETURNING *`,
+        userId,
+      );
+      if (!row) throw notFound('User', userId);
+      this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      this.db.prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(revokedAt, userId);
+      this.insertAudit({
+        actorUserId,
+        action: 'mfa.disable',
+        entityType: 'user',
+        entityId: String(userId),
+        details: {},
+      });
+      return mapUser(row);
+    });
+  }
+
+  async operatorResetMfa({ userId, reason, demoteRole = 'pilot', revokedAt = new Date().toISOString() }) {
+    if (!USER_ROLES.includes(demoteRole) || demoteRole === 'admin') {
+      throw new StorageError(`Invalid demote role "${demoteRole}"`, { code: 'invalid_role' });
+    }
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      const nextRole = existing.role === 'admin' ? demoteRole : existing.role;
+      const row = this.get(
+        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, role = ?, updated_at = ${NOW}
+         WHERE id = ? RETURNING *`,
+        nextRole,
+        userId,
+      );
+      this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      this.db.prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(revokedAt, userId);
+      this.insertAudit({
+        actorUserId: null,
+        action: 'operator.reset_mfa',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: nextRole },
+      });
+      return mapUser(row);
+    });
+  }
+
+  async operatorDemoteAdmin({ userId, reason, demoteRole = 'pilot', revokedAt = new Date().toISOString() }) {
+    if (!USER_ROLES.includes(demoteRole) || demoteRole === 'admin') {
+      throw new StorageError(`Invalid demote role "${demoteRole}"`, { code: 'invalid_role' });
+    }
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      if (existing.role !== 'admin') {
+        throw new StorageError(`User ${existing.email} is not an admin`, { code: 'not_admin', status: 409 });
+      }
+      const row = this.get(
+        `UPDATE users SET role = ?, updated_at = ${NOW} WHERE id = ? RETURNING *`,
+        demoteRole,
+        userId,
+      );
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+      this.db.prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(revokedAt, userId);
+      this.insertAudit({
+        actorUserId: null,
+        action: 'operator.demote',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: demoteRole },
+      });
+      return mapUser(row);
+    });
+  }
+
+  async operatorPromoteAdmin({ userId, reason }) {
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      const row = this.get(
+        `UPDATE users SET role = 'admin', active = 1, updated_at = ${NOW} WHERE id = ? RETURNING *`,
+        userId,
+      );
+      this.insertAudit({
+        actorUserId: null,
+        action: 'operator.promote',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: 'admin' },
+      });
+      return mapUser(row);
+    });
   }
 
   // Forms and submissions

@@ -16,7 +16,7 @@ import { safeNextUrl } from '../public/logic.js';
 import { batchBackends } from './batch/backends.js';
 import { fakeLetterPdf } from './batch/fixtures.js';
 import { fakeSignaturePng, form1Values } from './fixtures/values.js';
-import { createAuthClient, seedUser, silentLogger } from './helpers.js';
+import { createAuthClient, loginAdminWithMfa, seedMfaAdmin, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
@@ -35,9 +35,9 @@ for (const backend of batchBackends()) {
       store = backend.create();
       repo = await store.open();
       for (const f of registry.list()) await repo.upsertForm(f);
-      const config = loadConfig({});
+      const config = loadConfig({ MFA_KEY: TEST_MFA_KEY });
       authService = createAuthService({ repo, config });
-      admin = await seedUser(repo, { email: 'admin@example.com', displayName: 'Chief Pilot', role: 'admin', password: 'admin-long-passphrase', pin: '1234' });
+      admin = await seedMfaAdmin(repo, { email: 'admin@example.com', displayName: 'Chief Pilot', password: 'admin-long-passphrase', pin: '1234' });
       pilot = await seedUser(repo, { email: 'pilot@example.com', displayName: 'Line Pilot', role: 'pilot', password: 'pilot-long-passphrase' });
       viewer = await seedUser(repo, { email: 'viewer@example.com', displayName: 'Auditor', role: 'viewer', password: 'viewer-long-passphrase' });
       server = createServer({ config, registry, repo, authService, logger: silentLogger });
@@ -61,7 +61,12 @@ for (const backend of batchBackends()) {
 
     it('enforces login, CSRF header, cookie attributes, logout session deletion, and rate limit', async () => {
       const anon = createAuthClient(base);
-      assert.deepEqual(await (await anon.get('/api/auth/me')).json(), { authenticated: false, setupRequired: false });
+      assert.deepEqual(await (await anon.get('/api/auth/me')).json(), {
+        authenticated: false,
+        setupRequired: false,
+        mfaConfigured: true,
+        claimTokenRequired: false,
+      });
 
       assert.equal((await anon.login('nobody@example.com', 'wrong')).status, 401);
       assert.equal((await anon.login('pilot@example.com', 'wrong')).status, 401);
@@ -119,7 +124,7 @@ for (const backend of batchBackends()) {
 
     it('supports admin user CRUD, last-active-admin protection, and immediate session revocation on deactivate', async () => {
       const cAdmin = createAuthClient(base);
-      assert.equal((await cAdmin.login(admin.email, 'admin-long-passphrase')).status, 200);
+      await loginAdminWithMfa(cAdmin, admin.email, 'admin-long-passphrase', admin.mfaSecret);
 
       // Last active admin cannot be demoted or deactivated
       assert.equal((await cAdmin.patch(`/api/admin/users/${admin.id}`, { role: 'pilot' })).status, 409);
@@ -147,7 +152,7 @@ for (const backend of batchBackends()) {
 
     it('issues scoped API tokens that stage batches without CSRF header, block signing/admin, and fail once revoked or expired', async () => {
       const cAdmin = createAuthClient(base);
-      assert.equal((await cAdmin.login(admin.email, 'admin-long-passphrase')).status, 200);
+      await loginAdminWithMfa(cAdmin, admin.email, 'admin-long-passphrase', admin.mfaSecret, Date.now() + 30_000);
 
       const tokRes = await cAdmin.post('/api/admin/tokens', {
         userId: pilot.id,

@@ -1,7 +1,11 @@
+import assert from 'node:assert/strict';
 import { inflateSync } from 'node:zlib';
 import { PDFDocument, PDFName, PDFRawStream, PDFArray, PDFDict } from 'pdf-lib';
+import { encryptMfaSecret, generateTotpSecret, totpAt } from '../src/auth/mfa.js';
 import { createAuthService } from '../src/auth/service.js';
 import { loadConfig } from '../src/config.js';
+
+export const TEST_MFA_KEY = Buffer.alloc(32, 0x42).toString('base64');
 
 /** Decoded content-stream text of page `index` (all streams concatenated). */
 export async function pageContent(bytes, index = 0) {
@@ -48,6 +52,29 @@ export const silentLogger = { info() {}, warn() {}, error() {}, log() {} };
 export async function seedUser(repo, { email = 'pilot@example.com', displayName = 'Test Pilot', role = 'pilot', password = 'long-test-passphrase', pin } = {}) {
   const authService = createAuthService({ repo, config: loadConfig({}) });
   return authService.createUser({ email, displayName, role, password, pin });
+}
+
+export async function seedMfaAdmin(
+  repo,
+  { email = 'admin@example.com', displayName = 'Chief Pilot', password = 'admin-long-passphrase', pin, mfaKey = TEST_MFA_KEY } = {},
+) {
+  const user = await seedUser(repo, { email, displayName, role: 'admin', password, pin });
+  const mfaSecret = generateTotpSecret();
+  const encrypted = encryptMfaSecret(mfaSecret, user.id, mfaKey);
+  const updated = await repo.updateUser(user.id, { mfaSecret: encrypted });
+  return { ...updated, mfaSecret };
+}
+
+export async function loginAdminWithMfa(client, email, password, mfaSecret, nowMs = Date.now()) {
+  const loginRes = await client.login(email, password);
+  assert.equal(loginRes.status, 200);
+  const loginBody = await loginRes.json();
+  assert.equal(loginBody.mfaRequired, true);
+  const step = Math.floor(nowMs / 1000 / 30);
+  const code = totpAt(mfaSecret, step);
+  const verifyRes = await client.post('/api/auth/mfa/verify', { code });
+  assert.equal(verifyRes.status, 200);
+  return { res: verifyRes, body: await verifyRes.json() };
 }
 
 export function createAuthClient(base) {

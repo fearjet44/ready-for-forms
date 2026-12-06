@@ -1,6 +1,6 @@
 services:
   web:
-    image: ghcr.io/fearjet44/ready-for-forms:0.1.7
+    image: ghcr.io/fearjet44/ready-for-forms:0.1.8
     restart: unless-stopped
     environment:
       PORT: "3000"
@@ -32,6 +32,9 @@ services:
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       ADMIN_NAME: "${ADMIN_NAME:-}"
       ADMIN_PIN: "${ADMIN_PIN:-}"
+      ADMIN_CLAIM_TOKEN: "${ADMIN_CLAIM_TOKEN:-}"
+      MFA_KEY: "${MFA_KEY:-}"
+      MFA_ISSUER: "${MFA_ISSUER:-Ready 4 Forms}"
       SESSION_HOURS: "${SESSION_HOURS:-12}"
       COOKIE_SECURE: "${COOKIE_SECURE:-}"
       PIN_MAX_ATTEMPTS: "${PIN_MAX_ATTEMPTS:-5}"

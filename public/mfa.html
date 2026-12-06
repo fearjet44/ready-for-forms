@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Two-Factor Verification - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main class="auth-main">
+      <form class="card auth-card" id="mfaForm" autocomplete="off" novalidate>
+        <div class="micro">Multi-Factor Challenge</div>
+        <h1>Verify identity</h1>
+        <p class="hint" id="mfaWho">Enter the 6-digit code from your authenticator app or a single-use recovery code.</p>
+        <div class="fields single-col" style="margin-top: 12px">
+          <div class="field">
+            <label for="mfaCode">Authenticator or recovery code</label>
+            <input
+              id="mfaCode"
+              type="text"
+              autocomplete="one-time-code"
+              autocapitalize="characters"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="123456 or XXXXX-XXXXX"
+              required
+            />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 16px">
+          <button type="submit" id="mfaVerifyBtn" style="flex: 2">Verify &amp; sign in</button>
+          <button type="button" class="secondary" id="mfaCancelBtn" style="flex: 1">Cancel</button>
+        </div>
+        <div id="mfaMsg" class="status err" role="alert" aria-live="assertive"></div>
+      </form>
+    </main>
+    <script type="module" src="/mfa.js"></script>
+  </body>
+</html>

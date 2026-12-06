@@ -6,6 +6,7 @@ import net from 'node:net';
 import { once } from 'node:events';
 import { createServer } from '../src/app.js';
 import { API_TOKEN_SCOPES, BOT_LISTENER_SCOPES } from '../src/auth/crypto.js';
+import { totpAt } from '../src/auth/mfa.js';
 import { createAuthService } from '../src/auth/service.js';
 import { createBotActions } from '../src/bot/actions.js';
 import { createBotApp, tokenSha256 } from '../src/bot/routes.js';
@@ -15,7 +16,7 @@ import { loadRegistry } from '../src/forms/registry.js';
 import { fakeSignaturePng } from './fixtures/values.js';
 import { batchBackends } from './batch/backends.js';
 import { FAKE_PILOTS, fakeDocx, fakeLetterPdf } from './batch/fixtures.js';
-import { createAuthClient, seedUser, silentLogger } from './helpers.js';
+import { createAuthClient, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 
 const LEGACY = 'unit-test-legacy-static-token-not-a-real-secret';
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
@@ -446,10 +447,22 @@ describe('bot upload/download wiring', () => {
     it('end to end: an admin issues scoped tokens on the main port, the bot uses them on the bot port, nothing signs', async () => {
       const [port, botPort] = [await freePort(), await freePort()];
       const adminPassword = 'bootstrap-long-passphrase-not-real';
-      const srv = await run({ PORT: String(port), BOT_PORT: String(botPort), BOT_API_ENABLED: '1', ADMIN_EMAIL: 'chief@example.com', ADMIN_PASSWORD: adminPassword });
+      const srv = await run({
+        PORT: String(port),
+        BOT_PORT: String(botPort),
+        BOT_API_ENABLED: '1',
+        ADMIN_EMAIL: 'chief@example.com',
+        ADMIN_PASSWORD: adminPassword,
+        MFA_KEY: TEST_MFA_KEY,
+      });
       try {
         const main = createAuthClient(`http://127.0.0.1:${port}`);
         assert.equal((await main.login('chief@example.com', adminPassword)).status, 200);
+        const startRes = await main.post('/api/auth/mfa/enroll/start', { currentPassword: adminPassword });
+        assert.equal(startRes.status, 200);
+        const { secret } = await startRes.json();
+        const code = totpAt(secret, Math.floor(Date.now() / 1000 / 30));
+        assert.equal((await main.post('/api/auth/mfa/enroll/confirm', { code })).status, 200);
         const me = await (await main.get('/api/auth/me')).json();
         const issue = async (name, scopes) => (await (await main.post('/api/admin/tokens', { userId: me.user.id, name, scopes })).json()).token;
         const prep = await issue('Pilot Records upload', ['batch:prepare']);

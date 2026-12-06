@@ -10,7 +10,7 @@ import { loadRegistry, validateFormDefinition } from '../src/forms/registry.js';
 import { batchBackends } from './batch/backends.js';
 import { fakeLetterPdf } from './batch/fixtures.js';
 import { cdcValues, fakeSignaturePng, form1Values } from './fixtures/values.js';
-import { createAuthClient, seedUser, silentLogger } from './helpers.js';
+import { createAuthClient, loginAdminWithMfa, seedMfaAdmin, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
@@ -49,10 +49,10 @@ for (const backend of batchBackends()) {
       store = backend.create();
       repo = await store.open();
       for (const f of registry.list()) await repo.upsertForm(f);
-      const config = loadConfig({ PIN_MAX_ATTEMPTS: '5', PIN_LOCKOUT_MINUTES: '15', BATCH_PIN_MINUTES: '60' });
+      const config = loadConfig({ PIN_MAX_ATTEMPTS: '5', PIN_LOCKOUT_MINUTES: '15', BATCH_PIN_MINUTES: '60', MFA_KEY: TEST_MFA_KEY });
       authService = createAuthService({ repo, config, clock });
       batchService = createBatchService({ repo, limits: config.batch, clock });
-      admin = await seedUser(repo, { email: 'chief@example.com', displayName: 'Chief Pilot', role: 'admin', password: 'admin-long-passphrase', pin: '4321' });
+      admin = await seedMfaAdmin(repo, { email: 'chief@example.com', displayName: 'Chief Pilot', password: 'admin-long-passphrase', pin: '4321' });
       pilot = await seedUser(repo, { email: 'pilot@example.com', displayName: 'Alex Testpilot', role: 'pilot', password: 'pilot-long-passphrase', pin: '1234' });
       noPinPilot = await seedUser(repo, { email: 'nopin@example.com', displayName: 'NoPin Crew', role: 'pilot', password: 'nopin-long-passphrase' });
       server = createServer({ config, registry, repo, authService, batchService, logger: silentLogger });
@@ -195,7 +195,7 @@ for (const backend of batchBackends()) {
       const c = createAuthClient(base);
       const cAdmin = createAuthClient(base);
       assert.equal((await c.login(victim.email, 'victim-long-passphrase')).status, 200);
-      assert.equal((await cAdmin.login(admin.email, 'admin-long-passphrase')).status, 200);
+      await loginAdminWithMfa(cAdmin, admin.email, 'admin-long-passphrase', admin.mfaSecret, nowMs);
 
       // Unlock batch sitting first; lockout must clear it
       assert.equal((await c.post('/api/auth/verify-batch-pin', { pin: '1357', intentConfirmed: true })).status, 200);
@@ -309,7 +309,7 @@ for (const backend of batchBackends()) {
 
       // Valid Bearer tokens still cannot bypass human PIN or sign endpoints (403)
       const cAdmin = createAuthClient(base);
-      assert.equal((await cAdmin.login(admin.email, 'admin-long-passphrase')).status, 200);
+      await loginAdminWithMfa(cAdmin, admin.email, 'admin-long-passphrase', admin.mfaSecret, nowMs);
       const { token: apiTok } = await (
         await cAdmin.post('/api/admin/tokens', { userId: pilot.id, name: 'Batch Prepare', scopes: ['batch:prepare'] })
       ).json();

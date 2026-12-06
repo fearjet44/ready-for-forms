@@ -22,6 +22,125 @@
         <h2>Profile</h2>
         <div id="profileInfo" class="fields"></div>
       </section>
+
+      <section class="card" id="mfa">
+        <div class="title-row" style="margin-bottom: 10px">
+          <div>
+            <div class="micro">RFC 6238 Authenticator &amp; Recovery</div>
+            <h2 style="margin: 0">Two-Factor Authentication (TOTP)</h2>
+          </div>
+          <span id="mfaStatusPill" class="pill">CHECKING</span>
+        </div>
+
+        <div id="mfaKeyMissingNote" class="warn-banner" hidden>
+          <code>MFA_KEY</code> is not configured on the server. TOTP enrollment and Administration remain locked until a 32-byte canonical base64 <code>MFA_KEY</code> is configured.
+        </div>
+
+        <div id="mfaEnrollSection" hidden>
+          <div id="mfaAdminNotice" class="warn-banner" hidden>
+            Administrator accounts must enroll an authenticator app (TOTP) and save their recovery codes before <code>/admin</code> unlocks.
+          </div>
+          <p class="hint" style="margin-top: 12px">Confirm your current password to generate a new 160-bit authenticator secret and QR code.</p>
+          <form id="mfaStartForm" autocomplete="off" novalidate>
+            <div class="fields">
+              <div class="field">
+                <label for="mfaStartPassword">Current password</label>
+                <input id="mfaStartPassword" type="password" autocomplete="current-password" required />
+              </div>
+            </div>
+            <div class="actions" style="margin-top: 12px">
+              <button type="submit" id="mfaStartBtn">Set up authenticator app</button>
+            </div>
+            <div id="mfaStartMsg" class="status" role="status" aria-live="polite"></div>
+          </form>
+
+          <div id="mfaSetupBox" class="sign-block" hidden>
+            <div class="mfa-setup-grid">
+              <div class="qr-frame">
+                <img id="mfaQrImg" alt="Authenticator QR code" />
+              </div>
+              <div>
+                <p class="hint" style="margin-top: 0">Scan this QR code with your authenticator app, or enter the manual setup key below:</p>
+                <div class="token-row">
+                  <code id="mfaSecretCode"></code>
+                  <button type="button" class="secondary small" id="mfaCopySecretBtn">Copy key</button>
+                </div>
+                <p class="hint" style="margin-top: 10px">URI: <code id="mfaUriCode"></code></p>
+                <form id="mfaConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
+                  <div class="fields">
+                    <div class="field">
+                      <label for="mfaConfirmCode">6-digit verification code</label>
+                      <input id="mfaConfirmCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+                    </div>
+                  </div>
+                  <div class="actions" style="margin-top: 12px">
+                    <button type="submit" id="mfaConfirmBtn">Verify &amp; enable MFA</button>
+                  </div>
+                  <div id="mfaConfirmMsg" class="status" role="status" aria-live="polite"></div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="recoveryReveal" class="token-reveal" style="margin-top: 14px" hidden>
+          <strong>Save these 8 single-use recovery codes now — they will not be shown again:</strong>
+          <div id="recoveryCodesGrid" class="recovery-grid"></div>
+          <div class="actions" style="margin-top: 10px">
+            <button type="button" class="secondary small" id="copyRecoveryBtn">Copy all</button>
+            <button type="button" class="secondary small" id="dlRecoveryBtn">Download .txt</button>
+            <a id="adminUnlockLink" class="button-link" href="/admin/" hidden>Open Administration →</a>
+          </div>
+        </div>
+
+        <div id="mfaManageSection" hidden>
+          <p class="hint" id="recoveryCountText"></p>
+          <h3 style="margin-top: 16px">Regenerate recovery codes</h3>
+          <p class="hint">Requires your current password and a fresh 6-digit authenticator code (recovery codes are not accepted here). Replaces all existing recovery codes.</p>
+          <form id="mfaRegenForm" autocomplete="off" novalidate>
+            <div class="fields">
+              <div class="field">
+                <label for="regenPassword">Current password</label>
+                <input id="regenPassword" type="password" autocomplete="current-password" required />
+              </div>
+              <div class="field">
+                <label for="regenCode">6-digit authenticator code</label>
+                <input id="regenCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+              </div>
+            </div>
+            <div class="actions" style="margin-top: 12px">
+              <button type="submit" id="mfaRegenBtn">Regenerate recovery codes</button>
+            </div>
+            <div id="mfaRegenMsg" class="status" role="status" aria-live="polite"></div>
+          </form>
+
+          <div id="mfaAdminLockNote" class="warn-banner" style="margin-top: 16px" hidden>
+            Administrator accounts cannot disable MFA from the web UI. For emergency recovery, run <code>npm run operator -- reset-mfa &lt;email&gt; "&lt;reason&gt;"</code> on the server.
+          </div>
+
+          <div id="mfaDisableSection" style="margin-top: 18px" hidden>
+            <h3>Disable two-factor authentication</h3>
+            <p class="hint">Disabling MFA immediately revokes all active sessions and API tokens and requires signing in again.</p>
+            <form id="mfaDisableForm" autocomplete="off" novalidate>
+              <div class="fields">
+                <div class="field">
+                  <label for="disablePassword">Current password</label>
+                  <input id="disablePassword" type="password" autocomplete="current-password" required />
+                </div>
+                <div class="field">
+                  <label for="disableCode">6-digit authenticator code</label>
+                  <input id="disableCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+                </div>
+              </div>
+              <div class="actions" style="margin-top: 12px">
+                <button type="submit" class="secondary" id="mfaDisableBtn">Disable MFA</button>
+              </div>
+              <div id="mfaDisableMsg" class="status" role="status" aria-live="polite"></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
       <section class="card">
         <div class="micro">Account Access</div>
         <h2>Change password</h2>

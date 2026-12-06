@@ -1,6 +1,6 @@
 {
   "name": "ready-for-forms",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "license": "Apache-2.0",
   "private": true,
   "description": "Ready 4 Forms: iPad form filling, e-signature, serialized PDFs for small flight departments",
@@ -14,6 +14,7 @@
     "dev": "DRY_RUN=1 node --disable-warning=ExperimentalWarning --watch src/server.js",
     "migrate": "node scripts/migrate.mjs",
     "create-admin": "node --disable-warning=ExperimentalWarning scripts/create-admin.mjs",
+    "operator": "node --disable-warning=ExperimentalWarning scripts/operator.mjs",
     "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec \"test/**/*.test.js\"",
     "extract-fields": "node scripts/extract-fields.mjs",
     "build:form1-fields": "node scripts/build-form1-fields.mjs",

@@ -1,4 +1,4 @@
-import { authFetch, renderNav, requireAuth } from '/auth.js';
+import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -7,14 +7,28 @@ function setMsg(el, kind, text) {
   el.textContent = text;
 }
 
-const currentUser = await requireAuth();
-if (currentUser) {
-  renderNav(currentUser);
-  if (currentUser.role !== 'admin') {
-    setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
-  } else {
-    await refreshAll();
-    await verifyAuditChain();
+const authState = await fetchAuthState();
+if (authState) {
+  if (!authState.authenticated && authState.mfaRequired) redirectToMfa();
+  else if (!authState.authenticated || !authState.user) redirectToLogin();
+  else {
+    const currentUser = authState.user;
+    renderNav(currentUser);
+    if (currentUser.role !== 'admin') {
+      setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
+    } else if (!authState.mfaConfigured) {
+      setMsg($('adminErr'), 'err', 'MFA_KEY is not configured on the server; Administration stays locked until MFA is configured.');
+    } else if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+      const errEl = $('adminErr');
+      errEl.className = 'status show err';
+      errEl.replaceChildren(
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing admin controls. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+      );
+    } else {
+      await refreshAll();
+      await verifyAuditChain();
+    }
   }
 }
 
@@ -91,6 +105,7 @@ function renderUsers(users) {
       cell(u.email, 'mono'),
       roleTd,
       pillCell(u.active ? 'Active' : 'Inactive', u.active ? 'green' : 'red'),
+      pillCell(u.mfaEnabled ? 'Enabled' : 'Not set', u.mfaEnabled ? 'green' : 'amber'),
       pillCell(pinLabel, pinKind),
       cell(u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Never', 'mono'),
       actTd,

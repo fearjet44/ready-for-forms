@@ -11,7 +11,7 @@ import { loadRegistry } from '../src/forms/registry.js';
 import { canonicalJson, computeAuditEntryHash, verifyAuditEntries } from '../src/storage/audit-chain.js';
 import { createRepository } from '../src/storage/index.js';
 import { batchBackends } from './batch/backends.js';
-import { createAuthClient, seedUser, silentLogger } from './helpers.js';
+import { createAuthClient, loginAdminWithMfa, seedMfaAdmin, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 
 const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
@@ -261,14 +261,15 @@ for (const backend of batchBackends()) {
       let repo;
       let server;
       let base;
+      let admin;
       let adminToken;
 
       before(async () => {
         store = backend.create();
         repo = await store.open();
-        const config = loadConfig({});
+        const config = loadConfig({ MFA_KEY: TEST_MFA_KEY });
         const authService = createAuthService({ repo, config });
-        const admin = await seedUser(repo, { email: 'admin@example.com', displayName: 'Admin', role: 'admin', password: 'admin-long-passphrase' });
+        admin = await seedMfaAdmin(repo, { email: 'admin@example.com', displayName: 'Admin', password: 'admin-long-passphrase' });
         await seedUser(repo, { email: 'pilot@example.com', displayName: 'Pilot', role: 'pilot', password: 'pilot-long-passphrase' });
         await seedUser(repo, { email: 'viewer@example.com', displayName: 'Viewer', role: 'viewer', password: 'viewer-long-passphrase' });
         const tok = await authService.createApiToken({ userId: admin.id, name: 'Admin Bot', scopes: ['bot:read'], actorUserId: admin.id });
@@ -299,7 +300,7 @@ for (const backend of batchBackends()) {
         assert.equal((await anon.get('/api/audit/verify', { bearer: adminToken })).status, 403);
 
         const adminClient = createAuthClient(base);
-        await adminClient.login('admin@example.com', 'admin-long-passphrase');
+        await loginAdminWithMfa(adminClient, 'admin@example.com', 'admin-long-passphrase', admin.mfaSecret);
         const okRes = await adminClient.get('/api/audit/verify');
         assert.equal(okRes.status, 200);
         const okBody = await okRes.json();
