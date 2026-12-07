@@ -9,7 +9,7 @@ by files, records go to Postgres, and serial numbers are allocated transactional
 number is never issued twice.
 
 **Status: M0, Form 1 test-drive fixes, Batch Signing, and M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention) are complete.**
-M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [ROADMAP.md](ROADMAP.md).
+M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones).
 
 ## Quick start
 
@@ -237,7 +237,7 @@ template stops the server instead of producing a bad PDF later.
     rejected rather than silently overwritten.
   - **Signature.** The sign action is the **Returning** signature (`return_signature`, drawn
     with a finger or Apple Pencil). The printed Accepting block is left blank and is not
-    wired: aircraft acceptance becomes a separate Release form (see [ROADMAP.md](ROADMAP.md)).
+    wired: aircraft acceptance becomes a separate Release form (see [#29](https://github.com/fearjet44/ready-for-forms/issues/29)).
   - **Serial stamp.** Per-tail serials, stamped at the top right above the grid (see
     [Serial numbers](#serial-numbers)). Previews show `DRAFT`.
   - Version 2 of the definition: `pax_cargo_count`/`pax_cargo_type` became
@@ -292,8 +292,8 @@ get it too.
   shows the same stamp: `DRAFT` until signing, then the issued serial. After that the sign
   button is disabled so a second tap can't issue another number.
 - **Scheme.** `per-tail` uses one counter per aircraft (scope = the `tail` value); `global` uses
-  one counter for everything. Choosing the scheme per organization is on the
-  [roadmap](ROADMAP.md).
+  one counter for everything. Choosing the scheme per organization is tracked in
+  [#26](https://github.com/fearjet44/ready-for-forms/issues/26).
 - **Format.** `prefix` + zero-padded number. `{tail}` expands to the tail and `{tail:3}` to its
   last 3 characters, so `N602AB` gets `2AB 000001`. The prefix, padding and START only seed a
   scope on its first issue (`ensureSerialScope`, insert-if-missing). After that the stored
@@ -373,7 +373,7 @@ GHCR image build workflow) so you can deploy it privately on your own Tailscale 
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). In short:
+Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones) and [GitHub Issues](https://github.com/fearjet44/ready-for-forms/issues). In short:
 
 - **Done:** M0 foundation; Form 1 test-drive fixes (single-select circled options, pax/cargo,
   Returning signature, and the DRAFT/serial stamp); Batch Signing; and M1 logins, signing PINs
@@ -381,8 +381,8 @@ See [ROADMAP.md](ROADMAP.md). In short:
   and immutable PDF retention with `/records/`.
 - **Next:** M2 (org-level serial scheme and per-tail START on a configure page, void UI);
   multi-step / multi-signature forms with a linked Release form that shares the page's serial;
-  M3 form setup and formulas; M4 full Tech Log and CSV export. Dropbox auto-filing of signed
-  batches is a later item.
+  M3 form setup and formulas; M4 full Tech Log and CSV export. Pluggable delivery destinations
+  (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the Later milestone.
 
 ## Data rules
 

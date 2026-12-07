@@ -93,7 +93,7 @@ const HEADER = [
   ['apu_total', 'APU - Total', 'apu', 496.8, 549.0, 145.8, 159.3],
   ['remarks', 'Remarks', 'remarks', 552.0, 745.5, 176.4, 388.8, { widget: 'multiline', lines: 14, fontSize: 8 }],
   // The printed Accepting block (signature 596-745 x 434-463, date 608-746 x 467-481) is left
-  // blank on purpose: aircraft acceptance becomes its own Release form (see ROADMAP.md).
+  // blank on purpose: aircraft acceptance becomes its own Release form (see issue #29).
   ['return_signature', 'Returning - Signature', 'signoff', 596.0, 745.0, 525.0, 556.0, { widget: 'signature' }],
   ['return_date', 'Returning - Date', 'signoff', 608.0, 746.0, 558.9, 572.4],
   ['entered_by', 'Flight & Duty Info entered into computer by', 'signoff', 707.0, 746.0, 574.2, 589.5],
