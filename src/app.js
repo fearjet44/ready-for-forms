@@ -52,39 +52,84 @@ export function createApp({ config, registry, repo = null, send, logger = consol
   const auth = authService || (repo ? createAuthService({ repo, config }) : null);
   const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch }) : null);
 
+  const recordAdminCreateRejection = async ({ req, url, status, code, actorUserId = null, writeAudit = false }) => {
+    if (req.method !== 'POST' || url.pathname !== '/api/admin/users') return;
+    logger.warn?.(
+      JSON.stringify({
+        event: 'admin.user_create_rejected',
+        method: req.method,
+        path: url.pathname,
+        status,
+        code: code || null,
+        actorUserId,
+      }),
+    );
+    if (writeAudit && repo) {
+      try {
+        await repo.appendAudit({
+          actorUserId,
+          action: 'user.create_rejected',
+          entityType: 'user',
+          entityId: null,
+          details: { reason: code || 'unknown', status },
+        });
+      } catch {
+        // Never let audit logging failures mask the HTTP rejection response.
+      }
+    }
+  };
+
   const requireAuth =
     ({ roles = null, tokenScopes = null, allowToken = false, allowLegacyBatch = false, requireAdminMfa = false } = {}) =>
     (fn) =>
     async (ctx, params) => {
-      if (!auth) return json(503, { error: 'Authentication requires a database' });
+      const deny = async (status, code, payload, actorUserId = null) => {
+        await recordAdminCreateRejection({
+          req: ctx.req,
+          url: ctx.url,
+          status,
+          code,
+          actorUserId,
+          writeAudit: actorUserId != null,
+        });
+        return json(status, payload);
+      };
+      if (!auth) return deny(503, 'auth_unavailable', { error: 'Authentication requires a database' });
       const sessionAuth = await auth.authenticateRequest(ctx.req);
-      if (!sessionAuth) return json(401, { error: 'Sign in required', locked: true });
+      if (!sessionAuth) return deny(401, 'locked', { error: 'Sign in required', locked: true });
+      const actorId = sessionAuth.user.id;
+      ctx.setActorUserId?.(actorId);
       if (
         sessionAuth.type === 'session' &&
         ctx.req.method !== 'GET' &&
         ctx.req.method !== 'HEAD' &&
         !hasCsrfHeader(ctx.req, { allowLegacyBatch })
       ) {
-        return json(403, { error: 'Missing X-R4F-CSRF header' });
+        return deny(403, 'csrf_missing', { error: 'Missing X-R4F-CSRF header' }, actorId);
       }
       if (sessionAuth.type === 'token') {
         if (!allowToken || !tokenScopes?.some((s) => sessionAuth.scopes.includes(s))) {
-          return json(403, { error: 'Insufficient token scope' });
+          return deny(403, 'insufficient_scope', { error: 'Insufficient token scope' }, actorId);
         }
       }
       if (roles && !roles.includes(sessionAuth.user.role)) {
-        return json(403, { error: 'Forbidden' });
+        return deny(403, 'forbidden', { error: 'Forbidden' }, actorId);
       }
       if (requireAdminMfa) {
         if (!auth.isMfaConfigured()) {
-          return json(503, { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' });
+          return deny(503, 'mfa_unconfigured', { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' }, actorId);
         }
         if (!(sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified)) {
-          return json(403, {
-            error: 'Administrator accounts must enroll and verify TOTP MFA before accessing admin controls',
-            code: 'mfa_enrollment_required',
-            mfaEnrollmentRequired: true,
-          });
+          return deny(
+            403,
+            'mfa_enrollment_required',
+            {
+              error: 'Administrator accounts must enroll and verify TOTP MFA before accessing admin controls',
+              code: 'mfa_enrollment_required',
+              mfaEnrollmentRequired: true,
+            },
+            actorId,
+          );
         }
       }
       return fn({ ...ctx, auth: sessionAuth }, params);
@@ -158,12 +203,13 @@ export function createApp({ config, registry, repo = null, send, logger = consol
   return async function handler(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    let actorUserId = null;
     try {
       for (const [method, re, fn, opts = {}] of routes) {
         const m = re.exec(url.pathname);
         if (!m || req.method !== method) continue;
         const body = (method === 'POST' || method === 'PUT' || method === 'PATCH') && !opts.raw ? await readJson(req) : null;
-        const out = await fn({ body, ip, req, url }, m.slice(1));
+        const out = await fn({ body, ip, req, url, setActorUserId: (id) => { actorUserId = id; } }, m.slice(1));
         if (out) return await respond(res, out);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
@@ -173,6 +219,16 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       return respond(res, json(404, { error: 'Not found' }));
     } catch (err) {
       const status = err.status && err.status < 600 ? err.status : 500;
+      if (status >= 400) {
+        await recordAdminCreateRejection({
+          req,
+          url,
+          status,
+          code: err.code || (status === 413 ? 'body_too_large' : status === 400 ? 'bad_json' : 'error'),
+          actorUserId,
+          writeAudit: false,
+        });
+      }
       // Message only: never log form values, names or addresses.
       if (status >= 500) logger.error?.(`[${req.method} ${url.pathname}] ${err.message}`);
       if (res.headersSent) return res.destroy();

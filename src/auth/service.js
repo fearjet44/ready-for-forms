@@ -222,21 +222,52 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
   }
 
   async function createUser({ email, displayName, role = 'pilot', password, pin, actorUserId = null } = {}) {
+    const hasPinProvided = pin !== undefined && pin !== null && String(pin) !== '';
+    const rejectCreate = async (err) => {
+      if (actorUserId != null) {
+        try {
+          await repo.appendAudit({
+            actorUserId,
+            action: 'user.create_rejected',
+            entityType: 'user',
+            entityId: null,
+            details: {
+              reason: err.code || 'unknown',
+              status: err.status || 400,
+              role: USER_ROLES.includes(role) ? role : 'invalid',
+              hasPinProvided,
+            },
+          });
+        } catch {
+          // Never mask the primary validation/conflict error if audit append fails.
+        }
+      }
+      throw err;
+    };
+
     const cleanEmail = String(email ?? '').trim();
-    if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
+    if (!EMAIL_RE.test(cleanEmail)) return rejectCreate(httpError(400, 'Enter a valid email address', 'invalid_email'));
     const cleanName = String(displayName ?? '').trim();
-    if (!cleanName || cleanName.length > 80) throw httpError(400, 'Display name must be 1–80 characters', 'invalid_name');
-    if (!USER_ROLES.includes(role)) throw httpError(400, `Role must be one of: ${USER_ROLES.join(', ')}`, 'invalid_role');
+    if (!cleanName || cleanName.length > 80) return rejectCreate(httpError(400, 'Display name must be 1–80 characters', 'invalid_name'));
+    if (!USER_ROLES.includes(role)) return rejectCreate(httpError(400, `Role must be one of: ${USER_ROLES.join(', ')}`, 'invalid_role'));
     if (typeof password !== 'string' || password.length < PASSWORD_MIN_LENGTH) {
-      throw httpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`, 'invalid_password');
+      return rejectCreate(httpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`, 'invalid_password'));
     }
     let pinHash = null;
-    if (pin !== undefined && pin !== null && String(pin) !== '') {
-      if (!validatePin(pin)) throw httpError(400, 'Signing PIN must be 4–8 digits', 'invalid_pin');
+    if (hasPinProvided) {
+      if (!validatePin(pin)) return rejectCreate(httpError(400, 'Signing PIN must be 4–8 digits', 'invalid_pin'));
       pinHash = await hashPin(pin);
     }
     const passwordHash = await hashPassword(password);
-    const user = await repo.createUser({ email: cleanEmail, displayName: cleanName, role, passwordHash, pinHash });
+    let user;
+    try {
+      user = await repo.createUser({ email: cleanEmail, displayName: cleanName, role, passwordHash, pinHash });
+    } catch (err) {
+      if (err?.code === 'unique_violation') {
+        return rejectCreate(httpError(409, 'A user with that email already exists', 'unique_violation'));
+      }
+      throw err;
+    }
     await repo.appendAudit({
       actorUserId,
       action: 'user.create',

@@ -123,14 +123,14 @@ for (const backend of batchBackends()) {
         assert.equal(noHeader.status, 403);
       });
 
-      it('sets an HttpOnly, SameSite=Strict cookie (Secure behind HTTPS) and logout clears it', async () => {
+      it('sets an HttpOnly, SameSite=Lax cookie (Secure behind HTTPS) and logout clears it', async () => {
         const res = await fetch(`${s.base}/api/auth/login`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-R4F-CSRF': '1', 'X-Forwarded-Proto': 'https' },
           body: JSON.stringify({ email: CREW_EMAIL, password: CREW_PASSWORD }),
         });
         const set = res.headers.get('set-cookie');
-        assert.match(set, /^r4f_session=[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=43200; Secure$/);
+        assert.match(set, /^r4f_session=[\w-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
         const plain = client(s.base);
         await plain.unlock();
         assert.equal((await plain.get('/api/batch/batches')).status, 200);

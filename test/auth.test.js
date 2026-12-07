@@ -80,7 +80,7 @@ for (const backend of batchBackends()) {
 
       const okRes = await anon.login('pilot@example.com', 'pilot-long-passphrase', { headers: { 'X-Forwarded-Proto': 'https' } });
       assert.equal(okRes.status, 200);
-      assert.match(okRes.headers.get('set-cookie'), /^r4f_session=[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=43200; Secure$/);
+      assert.match(okRes.headers.get('set-cookie'), /^r4f_session=[\w-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=43200; Secure$/);
 
       const me = await (await anon.get('/api/auth/me')).json();
       assert.equal(me.authenticated, true);
