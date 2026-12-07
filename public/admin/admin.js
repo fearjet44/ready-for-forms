@@ -5,6 +5,7 @@ import {
   validateCreateUserInput,
   validateResetPasswordInput,
   validateResetPinInput,
+  validateSelfRegistrationSettingsInput,
 } from '/admin/admin-logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +27,9 @@ function setMsg(el, kind, text, { scroll = false } = {}) {
 
 function setAdminControlsEnabled(enabled) {
   $('createUserBtn').disabled = !enabled;
+  $('selfRegEnabled').disabled = !enabled;
+  $('selfRegDefaultRole').disabled = !enabled;
+  $('saveSelfRegBtn').disabled = !enabled;
   $('createTokenBtn').disabled = !enabled;
   $('verifyAuditBtn').disabled = !enabled;
 }
@@ -81,8 +85,16 @@ function closeAdminModal({ restoreFocus = true } = {}) {
 
 async function refreshAll() {
   try {
-    const [uRes, tRes] = await Promise.all([authFetch('/api/admin/users'), authFetch('/api/admin/tokens')]);
-    const [uParsed, tParsed] = await Promise.all([parseApiResponse(uRes), parseApiResponse(tRes)]);
+    const [uRes, tRes, sRes] = await Promise.all([
+      authFetch('/api/admin/users'),
+      authFetch('/api/admin/tokens'),
+      authFetch('/api/admin/settings'),
+    ]);
+    const [uParsed, tParsed, sParsed] = await Promise.all([
+      parseApiResponse(uRes),
+      parseApiResponse(tRes),
+      parseApiResponse(sRes),
+    ]);
 
     const errors = [];
     const usersOk = uParsed.ok && uParsed.isJson && Array.isArray(uParsed.data?.users);
@@ -105,6 +117,17 @@ async function refreshAll() {
       errors.push(`API tokens: ${formatAdminApiError(tParsed, 'Could not load API tokens')}`);
     }
 
+    const settingsOk =
+      sParsed.ok &&
+      sParsed.isJson &&
+      sParsed.data?.selfRegistration &&
+      typeof sParsed.data.selfRegistration.enabled === 'boolean';
+    if (settingsOk) {
+      renderSelfRegSettings(sParsed.data.selfRegistration);
+    } else {
+      errors.push(`Settings: ${formatAdminApiError(sParsed, 'Could not load registration settings')}`);
+    }
+
     if (errors.length) {
       setMsg($('adminErr'), 'err', errors.join('\n'));
       return false;
@@ -117,6 +140,11 @@ async function refreshAll() {
     }
     return false;
   }
+}
+
+function renderSelfRegSettings(sr) {
+  $('selfRegEnabled').checked = Boolean(sr.enabled);
+  if (sr.defaultRole) $('selfRegDefaultRole').value = sr.defaultRole;
 }
 
 function renderUsers(users) {
@@ -476,6 +504,54 @@ $('copyTokenBtn').addEventListener('click', () => {
 
 $('verifyAuditBtn').addEventListener('click', () => {
   if (adminReady) void verifyAuditChain();
+});
+
+$('selfRegForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('selfRegMsg'), '', '');
+  clearFieldInvalid('selfRegDefaultRole');
+  if (!adminReady) {
+    setMsg($('selfRegMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const check = validateSelfRegistrationSettingsInput({
+    enabled: Boolean($('selfRegEnabled').checked),
+    defaultRole: $('selfRegDefaultRole').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('selfRegMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveSelfRegBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selfRegistration: check.value }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.selfRegistration) {
+      setMsg($('selfRegMsg'), 'err', formatAdminApiError(parsed, 'Could not save registration settings'), { scroll: true });
+      return;
+    }
+    const sr = parsed.data.selfRegistration;
+    renderSelfRegSettings(sr);
+    setMsg(
+      $('selfRegMsg'),
+      'ok',
+      sr.enabled
+        ? `Self-registration enabled (default role: ${sr.defaultRole}).`
+        : `Self-registration disabled (default role saved as ${sr.defaultRole}).`,
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('selfRegMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (adminReady) $('saveSelfRegBtn').disabled = false;
+  }
 });
 
 $('adminModalForm').addEventListener('submit', async (e) => {

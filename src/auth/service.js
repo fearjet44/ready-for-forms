@@ -1,5 +1,5 @@
 import { parseCookies } from '../http.js';
-import { USER_ROLES } from '../storage/repository.js';
+import { SELF_REGISTRATION_ROLES, USER_ROLES } from '../storage/repository.js';
 import {
   API_TOKEN_SCOPES,
   BOT_LISTENER_SCOPES,
@@ -29,10 +29,12 @@ import {
 import { qrToDataUrl } from './qr.js';
 
 export const SESSION_COOKIE = 'r4f_session';
+const SELF_REG_SETTING_KEY = 'auth.self_registration';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BEARER_RE = /^Bearer\s+(\S+)$/i;
 const SESSION_TOUCH_MS = 300_000;
 const TOKEN_TOUCH_MS = 60_000;
+const isSigningRole = (role) => role === 'pilot' || role === 'mechanic' || role === 'admin';
 
 const httpError = (status, message, code, extra = {}) =>
   Object.assign(new Error(message), { status, expose: true, ...(code ? { code } : {}), ...extra });
@@ -787,6 +789,129 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     return { ok: true };
   }
 
+  async function getSelfRegistrationSettings() {
+    const stored = await repo.getAppSetting(SELF_REG_SETTING_KEY);
+    const envEnabled = Boolean(config.auth?.selfRegistrationEnabled);
+    const envDefaultRole = SELF_REGISTRATION_ROLES.includes(config.auth?.selfRegistrationDefaultRole)
+      ? config.auth.selfRegistrationDefaultRole
+      : 'viewer';
+    const enabled = typeof stored?.value?.enabled === 'boolean' ? stored.value.enabled : envEnabled;
+    const defaultRole = SELF_REGISTRATION_ROLES.includes(stored?.value?.defaultRole)
+      ? stored.value.defaultRole
+      : envDefaultRole;
+    return {
+      enabled,
+      defaultRole,
+      canSign: isSigningRole(defaultRole),
+      allowedRoles: [...SELF_REGISTRATION_ROLES],
+      source: stored ? 'admin' : 'env',
+      updatedAt: stored?.updatedAt ?? null,
+      updatedBy: stored?.updatedBy ?? null,
+    };
+  }
+
+  async function updateSelfRegistrationSettings({ enabled, defaultRole, actorUserId = null } = {}) {
+    if (enabled === undefined && defaultRole === undefined) {
+      throw httpError(400, 'Provide enabled or defaultRole to update', 'invalid_setting');
+    }
+    if (enabled !== undefined && typeof enabled !== 'boolean') {
+      throw httpError(400, 'enabled must be a boolean', 'invalid_setting');
+    }
+    let normalizedRole;
+    if (defaultRole !== undefined) {
+      normalizedRole = typeof defaultRole === 'string' ? defaultRole.trim().toLowerCase() : '';
+      if (normalizedRole === 'admin') {
+        throw httpError(400, 'Admin role cannot be assigned via self-registration', 'invalid_role');
+      }
+      if (!SELF_REGISTRATION_ROLES.includes(normalizedRole)) {
+        throw httpError(400, `Default role must be one of: ${SELF_REGISTRATION_ROLES.join(', ')}`, 'invalid_role');
+      }
+    }
+
+    const current = await getSelfRegistrationSettings();
+    const nextEnabled = enabled !== undefined ? enabled : current.enabled;
+    const nextDefaultRole = normalizedRole !== undefined ? normalizedRole : current.defaultRole;
+
+    await repo.setAppSetting(
+      SELF_REG_SETTING_KEY,
+      { enabled: nextEnabled, defaultRole: nextDefaultRole },
+      { updatedBy: actorUserId },
+    );
+    await repo.appendAudit({
+      actorUserId,
+      action: 'settings.self_registration_update',
+      entityType: 'setting',
+      entityId: SELF_REG_SETTING_KEY,
+      details: {
+        enabled: nextEnabled,
+        defaultRole: nextDefaultRole,
+        previousEnabled: current.enabled,
+        previousDefaultRole: current.defaultRole,
+      },
+    });
+    return getSelfRegistrationSettings();
+  }
+
+  async function registerSelf({ email, displayName, password, pin, userAgent = null, ipAddress = null } = {}) {
+    if (await setupRequired()) {
+      throw httpError(409, 'Initial administrator setup must be completed before self-registration', 'setup_required');
+    }
+    const settings = await getSelfRegistrationSettings();
+    if (!settings.enabled) {
+      throw httpError(403, 'Self-registration is disabled', 'self_registration_disabled');
+    }
+
+    const role = SELF_REGISTRATION_ROLES.includes(settings.defaultRole) ? settings.defaultRole : 'viewer';
+    const cleanEmail = String(email ?? '').trim();
+    if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
+    const cleanName = String(displayName ?? '').trim();
+    if (!cleanName || cleanName.length > 80) throw httpError(400, 'Display name must be 1–80 characters', 'invalid_name');
+    if (typeof password !== 'string' || password.length < PASSWORD_MIN_LENGTH) {
+      throw httpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`, 'invalid_password');
+    }
+
+    const cleanPin = pin === undefined || pin === null ? '' : String(pin).trim();
+    let pinHash = null;
+    if (cleanPin !== '') {
+      if (!validatePin(cleanPin)) throw httpError(400, 'Signing PIN must be 4–8 digits', 'invalid_pin');
+      pinHash = await hashPin(cleanPin);
+    }
+    const passwordHash = await hashPassword(password);
+
+    let user;
+    try {
+      user = await repo.createUser({ email: cleanEmail, displayName: cleanName, role, passwordHash, pinHash });
+    } catch (err) {
+      if (err?.code === 'unique_violation') {
+        throw httpError(409, 'An account with that email already exists', 'unique_violation');
+      }
+      throw err;
+    }
+
+    await repo.appendAudit({
+      actorUserId: user.id,
+      action: 'user.self_register',
+      entityType: 'user',
+      entityId: String(user.id),
+      details: { role: user.role, hasPin: user.hasPin },
+    });
+
+    const now = clock();
+    const maxAge = Math.round(sessionHours() * 3600);
+    const expiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
+    const rawToken = generateSessionToken();
+    const session = await repo.createSession({
+      tokenSha256: hashToken(rawToken),
+      userId: user.id,
+      expiresAt,
+      userAgent: userAgent ? String(userAgent).slice(0, 200) : null,
+      ipAddress: ipAddress ? String(ipAddress).slice(0, 64) : null,
+      mfaVerified: false,
+    });
+    const updatedUser = await repo.updateUser(user.id, { lastLoginAt: now.toISOString() });
+    return { token: rawToken, maxAge, session, user: updatedUser };
+  }
+
   return {
     authenticateRequest,
     verifyBotToken,
@@ -815,5 +940,8 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     verifyMfaChallenge,
     regenerateRecoveryCodes,
     disableMfa,
+    getSelfRegistrationSettings,
+    updateSelfRegistrationSettings,
+    registerSelf,
   };
 }

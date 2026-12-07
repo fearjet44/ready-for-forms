@@ -143,14 +143,21 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     [
       'GET',
       /^\/api\/config$/,
-      async () =>
-        json(200, {
+      async () => {
+        const setupRequired = auth ? await auth.setupRequired() : false;
+        const selfReg = auth && !setupRequired ? await auth.getSelfRegistrationSettings() : null;
+        const selfRegistrationEnabled = Boolean(selfReg?.enabled);
+        const selfRegistrationPinApplicable = Boolean(selfRegistrationEnabled && selfReg?.canSign);
+        return json(200, {
           defaultTo: config.defaultTo,
           dryRun: config.dryRun,
           mailReady: config.dryRun || config.missing.length === 0,
           authRequired: true,
-          setupRequired: auth ? await auth.setupRequired() : false,
-        }),
+          setupRequired,
+          selfRegistrationEnabled,
+          selfRegistrationPinApplicable,
+        });
+      },
     ],
     ...authRoutes({ config, authService: auth, repo, limited, recentCount, requireAuth }),
     ['GET', /^\/api\/forms$/, formRead(async () => json(200, { forms: registry.list() }))],

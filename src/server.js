@@ -14,6 +14,9 @@ const config = loadConfig();
 if (config.missing.length) console.warn('Missing env:', config.missing.join(', '));
 if (config.auth.mfaKeyInvalid) console.warn('[ready-for-forms] MFA_KEY is invalid (expected 32-byte canonical base64); MFA and /admin stay locked (503).');
 else if (!config.auth.mfaConfigured) console.warn('[ready-for-forms] MFA_KEY is unset; MFA and /admin stay locked (503) until configured.');
+if (config.auth.selfRegistrationDefaultRoleInvalid) {
+  console.warn('[ready-for-forms] SELF_REGISTRATION_DEFAULT_ROLE is invalid (must be viewer, pilot, or mechanic); falling back to "viewer".');
+}
 const registry = loadRegistry(config.formsDir);
 await registry.verifyTemplates();
 

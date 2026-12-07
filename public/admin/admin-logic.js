@@ -1,6 +1,7 @@
 // Pure validation and response-parsing helpers shared by /admin/admin.js and Node tests. No DOM access.
 
 export const ADMIN_USER_ROLES = Object.freeze(['pilot', 'mechanic', 'viewer', 'admin']);
+export const SELF_REGISTRATION_ROLES = Object.freeze(['viewer', 'pilot', 'mechanic']);
 export const ADMIN_PASSWORD_MIN_LENGTH = 10;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -78,6 +79,27 @@ export function validateResetPinInput(pin) {
     return { ok: false, field: 'modalPin', message: 'Signing PIN must be 4–8 numeric digits.' };
   }
   return { ok: true, value: cleanPin };
+}
+
+/**
+ * Validate admin self-registration settings before PATCH /api/admin/settings.
+ */
+export function validateSelfRegistrationSettingsInput({ enabled, defaultRole } = {}) {
+  if (typeof enabled !== 'boolean') {
+    return { ok: false, field: 'selfRegEnabled', message: 'Self-registration toggle must be a boolean.' };
+  }
+  const cleanRole = typeof defaultRole === 'string' ? defaultRole.trim().toLowerCase() : '';
+  if (cleanRole === 'admin') {
+    return { ok: false, field: 'selfRegDefaultRole', message: 'Admin role cannot be assigned via self-registration.' };
+  }
+  if (!SELF_REGISTRATION_ROLES.includes(cleanRole)) {
+    return {
+      ok: false,
+      field: 'selfRegDefaultRole',
+      message: `Default role must be one of: ${SELF_REGISTRATION_ROLES.join(', ')}.`,
+    };
+  }
+  return { ok: true, value: { enabled, defaultRole: cleanRole } };
 }
 
 /**

@@ -105,7 +105,13 @@ test('server: config endpoint, session gate, PDF returned for download', async (
   const outDir = fs.mkdtempSync('/tmp/cdc-');
   await withServer({ ...loadConfig({ DEFAULT_TO_EMAIL: 'fltdocs@example.com' }), outDir }, async (u, client) => {
     assert.deepEqual(await (await fetch(u + '/api/config')).json(), {
-      defaultTo: 'fltdocs@example.com', dryRun: true, mailReady: true, authRequired: true, setupRequired: false,
+      defaultTo: 'fltdocs@example.com',
+      dryRun: true,
+      mailReady: true,
+      authRequired: true,
+      setupRequired: false,
+      selfRegistrationEnabled: false,
+      selfRegistrationPinApplicable: false,
     });
     assert.equal((await fetch(u + SUBMIT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toBody(sample())) })).status, 401);
     const j = await (await client.post(SUBMIT, toBody(sample()))).json();

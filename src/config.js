@@ -1,4 +1,7 @@
 import { parseMfaKey } from './auth/mfa.js';
+import { SELF_REGISTRATION_ROLES } from './storage/repository.js';
+
+export { SELF_REGISTRATION_ROLES };
 
 // Postmark Broadcast streams are for bulk/marketing mail; form PDFs are transactional. Default broadcast stream id is 'broadcast'.
 export const isBroadcastStream = (id) => /broadcast/i.test(String(id || ''));
@@ -22,6 +25,8 @@ export function loadAuthConfig(env = process.env) {
   const cookieSecure = String(env.COOKIE_SECURE ?? '').trim();
   const rawMfaKey = String(env.MFA_KEY ?? '').trim();
   const mfaKey = parseMfaKey(rawMfaKey);
+  const rawSelfRegRole = String(env.SELF_REGISTRATION_DEFAULT_ROLE ?? '').trim().toLowerCase();
+  const selfRegRoleValid = SELF_REGISTRATION_ROLES.includes(rawSelfRegRole);
   return {
     sessionHours: positive(env.SESSION_HOURS || env.BATCH_SESSION_HOURS, 12),
     cookieSecure: cookieSecure ? parseBool(cookieSecure, null) : null,
@@ -34,6 +39,9 @@ export function loadAuthConfig(env = process.env) {
     mfaIssuer: String(env.MFA_ISSUER || '').trim() || 'Ready 4 Forms',
     mfaPendingMinutes: positive(env.MFA_PENDING_MINUTES, 10),
     claimToken: String(env.ADMIN_CLAIM_TOKEN ?? '').trim(),
+    selfRegistrationEnabled: parseBool(env.SELF_REGISTRATION_ENABLED, false),
+    selfRegistrationDefaultRole: selfRegRoleValid ? rawSelfRegRole : 'viewer',
+    selfRegistrationDefaultRoleInvalid: Boolean(rawSelfRegRole && !selfRegRoleValid),
     bootstrapAdmin: {
       email: String(env.ADMIN_EMAIL || '').trim(),
       password: String(env.ADMIN_PASSWORD || ''),

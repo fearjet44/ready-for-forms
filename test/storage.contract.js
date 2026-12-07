@@ -702,6 +702,32 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         const revoked = await repo.revokeApiToken(t.id, '2026-12-04T16:00:00.000Z');
         assert.match(revoked.revokedAt, /^2026-12-04T16:00:00/);
       });
+
+      it('stores and updates runtime app settings with updater metadata', async () => {
+        const setter = await repo.createUser({ email: 'settings-admin@example.com', displayName: 'Settings Admin', role: 'admin' });
+        assert.equal(await repo.getAppSetting('auth.self_registration'), null);
+
+        const created = await repo.setAppSetting(
+          'auth.self_registration',
+          { enabled: true, defaultRole: 'viewer' },
+          { updatedBy: setter.id },
+        );
+        assert.equal(created.key, 'auth.self_registration');
+        assert.deepEqual(created.value, { enabled: true, defaultRole: 'viewer' });
+        assert.equal(created.updatedBy, setter.id);
+        assert.match(created.updatedAt, /^\d{4}-\d{2}-\d{2}T/);
+
+        const updated = await repo.setAppSetting(
+          'auth.self_registration',
+          { enabled: false, defaultRole: 'pilot' },
+          { updatedBy: setter.id },
+        );
+        assert.deepEqual(updated.value, { enabled: false, defaultRole: 'pilot' });
+        assert.deepEqual((await repo.getAppSetting('auth.self_registration')).value, { enabled: false, defaultRole: 'pilot' });
+
+        await assert.rejects(repo.setAppSetting('', { a: 1 }), (e) => e.code === 'invalid_setting');
+        await assert.rejects(repo.setAppSetting('x', ['not-an-object']), (e) => e.code === 'invalid_setting');
+      });
     });
   });
 }

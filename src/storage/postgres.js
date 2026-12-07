@@ -6,6 +6,7 @@ import {
   checkBatchLimits,
   DOC_SELECT,
   loadMigrations,
+  mapAppSetting,
   mapAudit,
   mapApiToken,
   mapBatch,
@@ -580,6 +581,29 @@ export class PostgresRepository {
       });
       return mapUser(rows[0]);
     });
+  }
+
+  async getAppSetting(key) {
+    const { rows } = await this.run('SELECT key, value, updated_by, updated_at FROM app_settings WHERE key = $1', [String(key)]);
+    return mapAppSetting(rows[0]) || null;
+  }
+
+  async setAppSetting(key, value, { updatedBy = null } = {}) {
+    const cleanKey = String(key ?? '').trim();
+    if (!cleanKey || !value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new StorageError('Invalid app setting', { code: 'invalid_setting', status: 400 });
+    }
+    const { rows } = await this.run(
+      `INSERT INTO app_settings (key, value, updated_by)
+       VALUES ($1, $2::jsonb, $3)
+       ON CONFLICT (key) DO UPDATE SET
+         value = EXCLUDED.value,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()
+       RETURNING key, value, updated_by, updated_at`,
+      [cleanKey, JSON.stringify(value), updatedBy],
+    );
+    return mapAppSetting(rows[0]);
   }
 
   // Forms and submissions

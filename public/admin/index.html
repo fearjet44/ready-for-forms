@@ -76,6 +76,34 @@
       </section>
 
       <section class="card">
+        <div class="micro">Self-Service Onboarding</div>
+        <h2>Self-Service Registration</h2>
+        <p class="hint">Allow visitors who reach <code>/login.html</code> (for example, behind your Tailnet, MODC, or Cloudflare Access gate) to create an active account with a safe non-admin role.</p>
+        <form id="selfRegForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label class="check" for="selfRegEnabled">
+                <input id="selfRegEnabled" type="checkbox" disabled />
+                <span>Enable self-registration on <code>/login.html</code></span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="selfRegDefaultRole">Default role for self-registered users</label>
+              <select id="selfRegDefaultRole" disabled>
+                <option value="viewer">viewer (read forms &amp; records only)</option>
+                <option value="pilot">pilot (fill &amp; sign forms/batches)</option>
+                <option value="mechanic">mechanic (fill &amp; sign forms/batches)</option>
+              </select>
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="saveSelfRegBtn" disabled>Save registration settings</button>
+          </div>
+          <div id="selfRegMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card">
         <div class="micro">Automation &amp; Scopes</div>
         <h2>API Tokens (Agents &amp; Integrations)</h2>
         <p class="hint">Scoped Bearer tokens let automated tools read status or stage unsigned batches without bypassing human signing or PIN controls.</p>

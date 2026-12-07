@@ -10,7 +10,7 @@ This repository is itself a valid MODC app store:
 
 - `omarchy-app-store.yml` — store metadata at the repo root.
 - `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, extra open port `3412` for the bot API).
-- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.8`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
+- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.10`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
 - `ready-for-forms/icon.svg` — plain-text SVG app icon matching the iPad tile.
 - `Dockerfile` and `.github/workflows/container.yml` — builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io`).
 
@@ -28,7 +28,7 @@ Key MODC details:
 MODC's **Add by link** clones a public HTTPS Git repository and pulls the container image from GHCR.
 
 1. Make sure this GitHub repository is **public**.
-2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.8`.
+2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.10`.
 3. After the first build, make the GHCR package public if GitHub created it as private:
    **GitHub → Packages → `ready-for-forms` → Package settings → Change visibility → Public**.
 
@@ -126,9 +126,13 @@ SMTP_TLS_REJECT_UNAUTHORIZED=true
 MFA_KEY=replace-with-32-byte-base64-key
 # Optional: set to 'auto' (prints one-time token on first startup) or a shared secret for zero-user /login.html admin claim
 ADMIN_CLAIM_TOKEN=auto
+# Optional: allow authorized visitors (e.g. behind Tailnet, MODC sign-in, or Cloudflare Access) to self-register on /login.html
+# Also toggleable at runtime on /admin/. Valid default roles: viewer, pilot, mechanic (admin is never allowed).
+SELF_REGISTRATION_ENABLED=false
+SELF_REGISTRATION_DEFAULT_ROLE=viewer
 ```
 
-Open `/login.html` after restarting to claim the initial administrator seat (no `ADMIN_PASSWORD` needed in `.env`), enroll an authenticator app on `/account.html#mfa`, and download your 8 single-use recovery codes to unlock `/admin/`.
+Open `/login.html` after restarting to claim the initial administrator seat (no `ADMIN_PASSWORD` needed in `.env`), enroll an authenticator app on `/account.html#mfa`, and download your 8 single-use recovery codes to unlock `/admin/`. From `/admin/`, you can also enable or disable self-service registration and pick its safe default role (`viewer`, `pilot`, or `mechanic`) at runtime without restarting the container (note: keep self-registration off on unauthenticated public URLs; enable it only behind a trusted network/identity gate such as your Tailnet, MODC sign-in, or Cloudflare Access).
 
 ### Option B: Postmark transactional email
 

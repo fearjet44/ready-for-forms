@@ -33,6 +33,46 @@
           <button type="submit" id="loginBtn" style="width: 100%">Sign in</button>
         </div>
         <div id="loginMsg" class="status err" role="alert" aria-live="assertive"></div>
+        <div id="showRegisterWrap" class="auth-switch" hidden>
+          <span>Need an account?</span>
+          <button type="button" class="link" id="showRegisterBtn">Create one</button>
+        </div>
+      </form>
+
+      <form class="card auth-card" id="registerForm" autocomplete="on" novalidate hidden>
+        <div class="micro">Self-Service Registration</div>
+        <h1>Create account</h1>
+        <p class="hint">Create your Ready 4 Forms account to sign in right away.</p>
+        <div class="fields single-col">
+          <div class="field">
+            <label for="regEmail">Email</label>
+            <input id="regEmail" name="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required />
+          </div>
+          <div class="field">
+            <label for="regName">Display name</label>
+            <input id="regName" name="displayName" type="text" autocomplete="name" maxlength="80" required />
+          </div>
+          <div class="field">
+            <label for="regPassword">Password (10+ characters)</label>
+            <input id="regPassword" name="new-password" type="password" autocomplete="new-password" minlength="10" required />
+          </div>
+          <div class="field">
+            <label for="regPasswordConfirm">Confirm password</label>
+            <input id="regPasswordConfirm" name="confirm-password" type="password" autocomplete="new-password" minlength="10" required />
+          </div>
+          <div class="field" id="regPinField" hidden>
+            <label for="regPin">Signing PIN (4–8 digits, optional)</label>
+            <input id="regPin" name="signing-pin" type="text" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" class="pin-masked" />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 16px">
+          <button type="submit" id="registerBtn" style="width: 100%">Create account</button>
+        </div>
+        <div id="registerMsg" class="status err" role="alert" aria-live="assertive"></div>
+        <div class="auth-switch">
+          <span>Already have an account?</span>
+          <button type="button" class="link" id="showLoginBtn">Sign in</button>
+        </div>
       </form>
 
       <form class="card auth-card" id="claimForm" autocomplete="off" novalidate hidden>

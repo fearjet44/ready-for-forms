@@ -23,7 +23,7 @@ describe('config', () => {
     assert.equal(c.mailBcc, 'archive@example.com');
   });
 
-  it('loads auth session, PIN, MFA_KEY, ADMIN_CLAIM_TOKEN, cookieSecure, and bootstrap admin config', () => {
+  it('loads auth session, PIN, MFA_KEY, ADMIN_CLAIM_TOKEN, cookieSecure, self-registration, and bootstrap admin config', () => {
     assert.deepEqual(loadAuthConfig({}), {
       sessionHours: 12,
       cookieSecure: null,
@@ -36,6 +36,9 @@ describe('config', () => {
       mfaIssuer: 'Ready 4 Forms',
       mfaPendingMinutes: 10,
       claimToken: '',
+      selfRegistrationEnabled: false,
+      selfRegistrationDefaultRole: 'viewer',
+      selfRegistrationDefaultRoleInvalid: false,
       bootstrapAdmin: { email: '', password: '', displayName: 'Admin', pin: '' },
     });
 
@@ -50,6 +53,8 @@ describe('config', () => {
       MFA_ISSUER: 'AB Jets Ops',
       MFA_PENDING_MINUTES: '15',
       ADMIN_CLAIM_TOKEN: 'auto',
+      SELF_REGISTRATION_ENABLED: 'true',
+      SELF_REGISTRATION_DEFAULT_ROLE: ' Pilot ',
       ADMIN_EMAIL: ' chief@example.com ',
       ADMIN_PASSWORD: 'very-long-passphrase',
       ADMIN_NAME: 'Chief Pilot',
@@ -67,6 +72,9 @@ describe('config', () => {
       mfaIssuer: 'AB Jets Ops',
       mfaPendingMinutes: 15,
       claimToken: 'auto',
+      selfRegistrationEnabled: true,
+      selfRegistrationDefaultRole: 'pilot',
+      selfRegistrationDefaultRoleInvalid: false,
       bootstrapAdmin: { email: 'chief@example.com', password: 'very-long-passphrase', displayName: 'Chief Pilot', pin: '1234' },
     });
 
@@ -74,6 +82,18 @@ describe('config', () => {
     assert.equal(badMfa.mfaKey, null);
     assert.equal(badMfa.mfaConfigured, false);
     assert.equal(badMfa.mfaKeyInvalid, true);
+
+    for (const [env, expectedRole, expectedInvalid] of [
+      [{ SELF_REGISTRATION_ENABLED: '1', SELF_REGISTRATION_DEFAULT_ROLE: 'mechanic' }, 'mechanic', false],
+      [{ SELF_REGISTRATION_ENABLED: '0', SELF_REGISTRATION_DEFAULT_ROLE: 'viewer' }, 'viewer', false],
+      [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: 'admin' }, 'viewer', true],
+      [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: 'ADMIN' }, 'viewer', true],
+      [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: 'superuser' }, 'viewer', true],
+    ]) {
+      const cfg = loadAuthConfig(env);
+      assert.equal(cfg.selfRegistrationDefaultRole, expectedRole);
+      assert.equal(cfg.selfRegistrationDefaultRoleInvalid, expectedInvalid);
+    }
   });
 
   it('enables batch signing cleanly under unified auth and supports BOT_API_ENABLED', () => {

@@ -34,11 +34,17 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
         const mfaConfigured = authService.isMfaConfigured();
         const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
         if (!auth) {
+          const setupRequired = await authService.setupRequired();
+          const selfReg = !setupRequired ? await authService.getSelfRegistrationSettings() : null;
+          const selfRegistrationEnabled = Boolean(selfReg?.enabled);
+          const selfRegistrationPinApplicable = Boolean(selfRegistrationEnabled && selfReg?.canSign);
           return json(200, {
             authenticated: false,
-            setupRequired: await authService.setupRequired(),
+            setupRequired,
             mfaConfigured,
             claimTokenRequired: authService.isClaimTokenRequired(),
+            selfRegistrationEnabled,
+            selfRegistrationPinApplicable,
           });
         }
         if (auth.mfaPending) {
@@ -90,6 +96,37 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
           if (err.status === 401) {
             limited('loginbad:' + ip, MAX_BAD_ATTEMPTS);
             return recentCount('loginbad:' + ip) >= MAX_BAD_ATTEMPTS ? throttled() : json(401, { error: err.message });
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/register$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const rlKey = 'register:' + ip;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.registerSelf({
+            email: body.email,
+            displayName: body.displayName,
+            password: body.password,
+            pin: body.pin,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          limited(rlKey, MAX_BAD_ATTEMPTS);
+          return json(
+            201,
+            { ok: true, user: out.user },
+            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+          );
+        } catch (err) {
+          if (err.code !== 'self_registration_disabled' && err.code !== 'setup_required') {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
           }
           throw err;
         }
@@ -287,6 +324,26 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
     ],
 
     // Admin routes (human admin session with enrolled + verified TOTP MFA only; Bearer tokens always refused)
+    [
+      'GET',
+      /^\/api\/admin\/settings$/,
+      adminHuman(async () => json(200, { selfRegistration: await authService.getSelfRegistrationSettings() })),
+    ],
+    [
+      'PATCH',
+      /^\/api\/admin\/settings$/,
+      adminHuman(async ({ auth, body }) => {
+        const sr = body?.selfRegistration;
+        if (!sr || typeof sr !== 'object' || Array.isArray(sr)) {
+          return json(400, { error: 'Missing selfRegistration payload', code: 'invalid_setting' });
+        }
+        const selfRegistration = await authService.updateSelfRegistrationSettings({
+          ...sr,
+          actorUserId: auth.user.id,
+        });
+        return json(200, { selfRegistration });
+      }),
+    ],
     ['GET', /^\/api\/admin\/users$/, adminHuman(async () => json(200, { users: await repo.listUsers() }))],
     [
       'POST',

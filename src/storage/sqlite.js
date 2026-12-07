@@ -6,6 +6,7 @@ import {
   checkBatchLimits,
   DOC_SELECT,
   loadMigrations,
+  mapAppSetting,
   mapAudit,
   mapApiToken,
   mapBatch,
@@ -604,6 +605,33 @@ export class SqliteRepository {
       });
       return mapUser(row);
     });
+  }
+
+  async getAppSetting(key) {
+    return mapAppSetting(this.get('SELECT key, value, updated_by, updated_at FROM app_settings WHERE key = ?', String(key))) || null;
+  }
+
+  async setAppSetting(key, value, { updatedBy = null } = {}) {
+    const cleanKey = String(key ?? '').trim();
+    if (!cleanKey || !value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new StorageError('Invalid app setting', { code: 'invalid_setting', status: 400 });
+    }
+    return this.wrap(() =>
+      mapAppSetting(
+        this.get(
+          `INSERT INTO app_settings (key, value, updated_by)
+           VALUES (?1, ?2, ?3)
+           ON CONFLICT (key) DO UPDATE SET
+             value = excluded.value,
+             updated_by = excluded.updated_by,
+             updated_at = ${NOW}
+           RETURNING key, value, updated_by, updated_at`,
+          cleanKey,
+          JSON.stringify(value),
+          updatedBy,
+        ),
+      ),
+    );
   }
 
   // Forms and submissions

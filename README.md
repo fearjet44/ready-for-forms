@@ -59,6 +59,8 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `MFA_KEY` | — | **Required for TOTP MFA & `/admin`:** 32-byte canonical base64 key (`openssl rand -base64 32`) used with AES-256-GCM + user-ID AAD to encrypt TOTP secrets at rest. Missing/invalid values fail closed (`503`). |
 | `MFA_ISSUER` / `MFA_PENDING_MINUTES` | `Ready 4 Forms` / `10` | Issuer label in `otpauth://` URIs and expiry window (minutes) for pending MFA challenges/setups. |
 | `ADMIN_CLAIM_TOKEN` | — | Optional bootstrap guard for zero-user `/login.html` admin claim (`auto` prints a one-time startup token; or supply a shared secret). |
+| `SELF_REGISTRATION_ENABLED` | `false` | Optional self-service account registration on `/login.html` (can also be toggled at runtime by an admin on `/admin/`). |
+| `SELF_REGISTRATION_DEFAULT_ROLE` | `viewer` | Default role assigned on self-registration (`viewer`, `pilot`, or `mechanic`; `admin` is strictly disallowed and falls back to `viewer`). |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` / `ADMIN_PIN` | — | Optional headless first-boot admin bootstrap. Ignored once any user exists in the database. Remove `ADMIN_PASSWORD` / `ADMIN_PIN` from `.env` after bootstrap. |
 | `DEFAULT_TO_EMAIL` | — | Optional. Pre-fills **Email to** (e.g. `fltdocs@yourdomain`). Users can edit or clear it, and a blank Email to means download only. |
 | `MAIL_PROVIDER` | `postmark` | `postmark` or `smtp`. Any other value is reported as missing config in live mode. |
@@ -97,11 +99,15 @@ migrations/{postgres,sqlite}/NNN_*.sql         schema, applied on boot / npm run
 
 ### Request flow
 
-1. `GET /api/config` returns `{ defaultTo, dryRun, mailReady, authRequired, setupRequired }`, always
+1. `GET /api/config` returns `{ defaultTo, dryRun, mailReady, authRequired, setupRequired, selfRegistrationEnabled, selfRegistrationPinApplicable }`, always
    `no-store`. The pages re-read it on Safari's back/forward-cache `pageshow` and whenever the
    tab becomes visible, so the DRY_RUN button label is never stale.
 2. `POST /api/auth/login` creates a DB-backed `r4f_session` cookie (`HttpOnly`, `SameSite=Lax`,
    `Secure` behind HTTPS), with CSRF protection (`X-R4F-CSRF: 1`) required on browser state changes.
+   When self-registration is enabled (`SELF_REGISTRATION_ENABLED=true` or via `/admin/`),
+   `POST /api/auth/register` lets new users create an active account on `/login.html` with the
+   configured non-admin default role (`viewer`, `pilot`, or `mechanic`), records `user.self_register`
+   in the audit chain, and issues an authenticated session cookie.
 3. `GET /api/forms` lists forms, each with its UI path. CDC Attachment A has its own page
    (`/forms/cdc-attachment-a/`); other forms use the generic `fill.html`.
    `GET /api/forms/:id` returns the definition that drives the generic UI.
@@ -139,7 +145,7 @@ Always on:
 All app routes require an authenticated user (human session cookie, or scoped Bearer API tokens for automation):
 - Roles: `admin` (user/token CRUD + `/api/audit/verify`), `pilot` & `mechanic` (fill, sign forms, prepare/sign batches), `viewer` (read-only forms & `/records/`).
 - Signing forms (`signing.requirePin`) and batch signing require the signer's personal 4–8 digit PIN (`POST /api/auth/verify-batch-pin` for batches) and explicit intent confirmation.
-- Admins can unlock locked PINs, reset passwords/PINs, deactivate accounts (immediately revoking active sessions), and issue/revoke scoped API tokens on `/admin/`.
+- Admins can unlock locked PINs, reset passwords/PINs, toggle self-service registration & default non-admin role (`/api/admin/settings`), deactivate accounts (immediately revoking active sessions), and issue/revoke scoped API tokens on `/admin/`.
 
 ### Form registry
 

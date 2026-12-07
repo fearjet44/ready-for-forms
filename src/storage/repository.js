@@ -141,9 +141,12 @@ export const REPOSITORY_METHODS = [
   'operatorResetMfa',
   'operatorDemoteAdmin',
   'operatorPromoteAdmin',
+  'getAppSetting',
+  'setAppSetting',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
+export const SELF_REGISTRATION_ROLES = Object.freeze(['viewer', 'pilot', 'mechanic']);
 export const SUBMISSION_STATUSES = ['draft', 'submitted', 'emailed', 'void'];
 export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped'];
 
@@ -413,4 +416,12 @@ export const mapAudit = (r) =>
     details: toJson(r.details),
     prevHash: r.prev_hash ?? null,
     entryHash: r.entry_hash ?? null,
+  };
+
+export const mapAppSetting = (r) =>
+  r && {
+    key: r.key,
+    value: toJson(r.value),
+    updatedBy: toNum(r.updated_by),
+    updatedAt: toIso(r.updated_at),
   };
