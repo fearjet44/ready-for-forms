@@ -54,7 +54,7 @@ All of these are environment variables. Real values go in the Render Dashboard o
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `SESSION_HOURS` | `12` | Browser login session lifetime (`r4f_session` cookie, HttpOnly and SameSite=Strict). |
+| `SESSION_HOURS` | `12` | Browser login session lifetime (`r4f_session` cookie, HttpOnly and SameSite=Lax). |
 | `BATCH_PIN_MINUTES` | `60` | How long a verified signing PIN unlocks batch signing before re-prompting. |
 | `PIN_MAX_ATTEMPTS` / `PIN_LOCKOUT_MINUTES` | `5` / `15` | Failed signing PIN attempts before lockout and lockout duration. |
 | `BATCH_MAX_FILES` | `50` | Most PDFs in one batch. |

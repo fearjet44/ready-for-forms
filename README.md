@@ -100,7 +100,7 @@ migrations/{postgres,sqlite}/NNN_*.sql         schema, applied on boot / npm run
 1. `GET /api/config` returns `{ defaultTo, dryRun, mailReady, authRequired, setupRequired }`, always
    `no-store`. The pages re-read it on Safari's back/forward-cache `pageshow` and whenever the
    tab becomes visible, so the DRY_RUN button label is never stale.
-2. `POST /api/auth/login` creates a DB-backed `r4f_session` cookie (`HttpOnly`, `SameSite=Strict`,
+2. `POST /api/auth/login` creates a DB-backed `r4f_session` cookie (`HttpOnly`, `SameSite=Lax`,
    `Secure` behind HTTPS), with CSRF protection (`X-R4F-CSRF: 1`) required on browser state changes.
 3. `GET /api/forms` lists forms, each with its UI path. CDC Attachment A has its own page
    (`/forms/cdc-attachment-a/`); other forms use the generic `fill.html`.

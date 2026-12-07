@@ -14,7 +14,7 @@ export function hasCsrfHeader(req, { allowLegacyBatch = false } = {}) {
 export function sessionCookieHeader(req, config, value, maxAge) {
   const https = req.socket.encrypted || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
   const secure = config.auth?.cookieSecure === true || (config.auth?.cookieSecure == null && https);
-  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
 export function authRoutes({ config, authService, repo, limited, recentCount, requireAuth }) {

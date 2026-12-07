@@ -17,7 +17,7 @@
     <main>
       <div class="micro">Fleet &amp; System Control</div>
       <h1>Administration</h1>
-      <div id="adminErr" class="status err" role="alert"></div>
+      <div id="adminErr" class="status err" role="alert" aria-live="assertive"></div>
 
       <section class="card">
         <div class="micro">Crew &amp; Access Control</div>
@@ -44,15 +44,15 @@
           <div class="fields">
             <div class="field">
               <label for="uEmail">Email</label>
-              <input id="uEmail" type="email" required />
+              <input id="uEmail" name="new-user-email" type="email" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required />
             </div>
             <div class="field">
               <label for="uName">Display name</label>
-              <input id="uName" type="text" required />
+              <input id="uName" name="new-user-display-name" type="text" autocomplete="off" maxlength="80" required />
             </div>
             <div class="field">
               <label for="uRole">Role</label>
-              <select id="uRole">
+              <select id="uRole" name="new-user-role">
                 <option value="pilot">pilot</option>
                 <option value="mechanic">mechanic</option>
                 <option value="viewer">viewer</option>
@@ -61,17 +61,17 @@
             </div>
             <div class="field">
               <label for="uPassword">Password (10+ characters)</label>
-              <input id="uPassword" type="password" required />
+              <input id="uPassword" name="new-user-password" type="password" autocomplete="new-password" minlength="10" required />
             </div>
             <div class="field">
               <label for="uPin">Signing PIN (4–8 digits, optional)</label>
-              <input id="uPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" />
+              <input id="uPin" name="new-user-signing-pin" type="text" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" class="pin-masked" />
             </div>
           </div>
           <div class="actions" style="margin-top: 12px">
-            <button type="submit" id="createUserBtn">Create user</button>
+            <button type="submit" id="createUserBtn" disabled>Create user</button>
           </div>
-          <div id="userMsg" class="status" role="status"></div>
+          <div id="userMsg" class="status" role="status" aria-live="assertive"></div>
         </form>
       </section>
 
@@ -123,9 +123,9 @@
             </div>
           </div>
           <div class="actions" style="margin-top: 12px">
-            <button type="submit" id="createTokenBtn">Create token</button>
+            <button type="submit" id="createTokenBtn" disabled>Create token</button>
           </div>
-          <div id="tokenMsg" class="status" role="status"></div>
+          <div id="tokenMsg" class="status" role="status" aria-live="assertive"></div>
         </form>
       </section>
 
@@ -134,12 +134,39 @@
         <h2>Audit Chain Integrity</h2>
         <p class="hint">Verify the SHA-256 hash chain across all audit log entries to confirm no records were altered or removed.</p>
         <div class="actions">
-          <button type="button" id="verifyAuditBtn">Verify audit chain</button>
+          <button type="button" id="verifyAuditBtn" disabled>Verify audit chain</button>
         </div>
         <div id="auditVerifyMsg" class="status" role="status"></div>
         <div id="auditVerifySummary" class="hint mono" style="margin-top: 10px" hidden></div>
       </section>
     </main>
+
+    <div class="gate" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle" hidden>
+      <div class="card">
+        <div class="micro" id="adminModalMicro">User Security Control</div>
+        <h2 id="adminModalTitle"></h2>
+        <p class="hint" id="adminModalDesc"></p>
+        <form id="adminModalForm" autocomplete="off" novalidate>
+          <div class="fields single-col">
+            <div class="field" id="modalPwGroup" hidden>
+              <label for="modalPassword">New password (10+ characters)</label>
+              <input id="modalPassword" name="reset-user-password" type="password" autocomplete="new-password" minlength="10" />
+            </div>
+            <div class="field" id="modalPinGroup" hidden>
+              <label for="modalPin">New signing PIN (4–8 digits)</label>
+              <input id="modalPin" name="reset-user-signing-pin" type="text" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" class="pin-masked" />
+            </div>
+          </div>
+          <div id="adminModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="adminModalSubmitBtn">Save</button>
+            <button type="button" class="secondary" id="adminModalClearPinBtn" hidden>Clear PIN</button>
+            <button type="button" class="secondary" id="adminModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <script type="module" src="/admin/admin.js"></script>
   </body>
 </html>

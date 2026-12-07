@@ -1,45 +1,122 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
+import {
+  formatAdminApiError,
+  parseApiResponse,
+  validateCreateUserInput,
+  validateResetPasswordInput,
+  validateResetPinInput,
+} from '/admin/admin-logic.js';
 
 const $ = (id) => document.getElementById(id);
+const CREATE_USER_FIELDS = ['uEmail', 'uName', 'uRole', 'uPassword', 'uPin'];
 
-function setMsg(el, kind, text) {
+let adminReady = false;
+let scopesRendered = false;
+let modalState = null;
+
+function setMsg(el, kind, text, { scroll = false } = {}) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
+  if (kind === 'err') el.setAttribute('role', 'alert');
+  else if (kind === 'ok') el.setAttribute('role', 'status');
   el.textContent = text;
-}
-
-const authState = await fetchAuthState();
-if (authState) {
-  if (!authState.authenticated && authState.mfaRequired) redirectToMfa();
-  else if (!authState.authenticated || !authState.user) redirectToLogin();
-  else {
-    const currentUser = authState.user;
-    renderNav(currentUser);
-    if (currentUser.role !== 'admin') {
-      setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
-    } else if (!authState.mfaConfigured) {
-      setMsg($('adminErr'), 'err', 'MFA_KEY is not configured on the server; Administration stays locked until MFA is configured.');
-    } else if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
-      const errEl = $('adminErr');
-      errEl.className = 'status show err';
-      errEl.replaceChildren(
-        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing admin controls. '),
-        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
-      );
-    } else {
-      await refreshAll();
-      await verifyAuditChain();
-    }
+  if (scroll && kind && text) {
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
   }
 }
 
+function setAdminControlsEnabled(enabled) {
+  $('createUserBtn').disabled = !enabled;
+  $('createTokenBtn').disabled = !enabled;
+  $('verifyAuditBtn').disabled = !enabled;
+}
+
+function clearFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.remove('invalid');
+  el.removeAttribute('aria-invalid');
+}
+
+function markFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.add('invalid');
+  el.setAttribute('aria-invalid', 'true');
+  el.focus?.();
+}
+
+function openAdminModal(mode, user, triggerEl = null) {
+  modalState = { mode, user, triggerEl, busy: false };
+  $('adminModalForm').reset();
+  clearFieldInvalid('modalPassword');
+  clearFieldInvalid('modalPin');
+  setMsg($('adminModalMsg'), '', '');
+
+  const isPw = mode === 'password';
+  $('adminModalMicro').textContent = isPw ? 'Credential Reset' : 'Signing PIN Control';
+  $('adminModalTitle').textContent = isPw ? `Reset password for ${user.displayName}` : `Reset signing PIN for ${user.displayName}`;
+  $('adminModalDesc').textContent = isPw
+    ? `Enter a new password (10+ characters) for ${user.email}. Active sessions for this user will be revoked.`
+    : `Enter a new 4–8 digit signing PIN for ${user.email}, or choose Clear PIN to remove their existing PIN.`;
+  $('modalPwGroup').hidden = !isPw;
+  $('modalPinGroup').hidden = isPw;
+  $('adminModalClearPinBtn').hidden = isPw;
+  $('adminModalSubmitBtn').textContent = isPw ? 'Save password' : 'Save PIN';
+  $('adminModalSubmitBtn').disabled = false;
+  $('adminModalClearPinBtn').disabled = false;
+  $('adminModal').hidden = false;
+  $(isPw ? 'modalPassword' : 'modalPin').focus?.();
+}
+
+function closeAdminModal({ restoreFocus = true } = {}) {
+  const prev = modalState?.triggerEl;
+  modalState = null;
+  $('adminModal').hidden = true;
+  $('adminModalForm').reset();
+  clearFieldInvalid('modalPassword');
+  clearFieldInvalid('modalPin');
+  setMsg($('adminModalMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
 async function refreshAll() {
-  const [uRes, tRes] = await Promise.all([authFetch('/api/admin/users'), authFetch('/api/admin/tokens')]);
-  const { users } = await uRes.json();
-  const { tokens, scopes } = await tRes.json();
-  renderUsers(users);
-  renderTokenScopes(scopes);
-  renderTokenUsers(users);
-  renderTokens(tokens);
+  try {
+    const [uRes, tRes] = await Promise.all([authFetch('/api/admin/users'), authFetch('/api/admin/tokens')]);
+    const [uParsed, tParsed] = await Promise.all([parseApiResponse(uRes), parseApiResponse(tRes)]);
+
+    const errors = [];
+    const usersOk = uParsed.ok && uParsed.isJson && Array.isArray(uParsed.data?.users);
+    if (usersOk) {
+      renderUsers(uParsed.data.users);
+      renderTokenUsers(uParsed.data.users);
+    } else {
+      errors.push(`Users: ${formatAdminApiError(uParsed, 'Could not load users')}`);
+    }
+
+    const tokensOk =
+      tParsed.ok &&
+      tParsed.isJson &&
+      Array.isArray(tParsed.data?.tokens) &&
+      Array.isArray(tParsed.data?.scopes);
+    if (tokensOk) {
+      renderTokenScopes(tParsed.data.scopes);
+      renderTokens(tParsed.data.tokens);
+    } else {
+      errors.push(`API tokens: ${formatAdminApiError(tParsed, 'Could not load API tokens')}`);
+    }
+
+    if (errors.length) {
+      setMsg($('adminErr'), 'err', errors.join('\n'));
+      return false;
+    }
+    setMsg($('adminErr'), '', '');
+    return true;
+  } catch (err) {
+    if (!err.authRequired) {
+      setMsg($('adminErr'), 'err', err.message || 'Could not refresh admin data.');
+    }
+    return false;
+  }
 }
 
 function renderUsers(users) {
@@ -67,10 +144,7 @@ function renderUsers(users) {
     resetBtn.type = 'button';
     resetBtn.className = 'secondary small';
     resetBtn.textContent = 'Reset pw';
-    resetBtn.addEventListener('click', async () => {
-      const password = prompt(`Enter new password (10+ chars) for ${u.email}:`);
-      if (password != null && password !== '') await patchUser(u.id, { password });
-    });
+    resetBtn.addEventListener('click', () => openAdminModal('password', u, resetBtn));
 
     const isPinLocked = u.pinLockedUntil && new Date(u.pinLockedUntil).getTime() > Date.now();
     const unlockPinBtn = document.createElement('button');
@@ -84,11 +158,7 @@ function renderUsers(users) {
     resetPinBtn.type = 'button';
     resetPinBtn.className = 'secondary small';
     resetPinBtn.textContent = 'Reset PIN';
-    resetPinBtn.addEventListener('click', async () => {
-      const pin = prompt(`Enter new 4–8 digit PIN for ${u.email} (leave blank to clear PIN):`);
-      if (pin === null) return;
-      await postUserAction(u.id, 'reset-pin', { pin }, pin.trim() ? `Updated PIN for ${u.email}.` : `Cleared PIN for ${u.email}.`);
-    });
+    resetPinBtn.addEventListener('click', () => openAdminModal('pin', u, resetPinBtn));
 
     const actTd = document.createElement('td');
     actTd.className = 'row-actions';
@@ -114,7 +184,7 @@ function renderUsers(users) {
   }
 }
 
-async function patchUser(id, patch) {
+async function patchUser(id, patch, { okMessage = 'User updated.', announce = true } = {}) {
   setMsg($('userMsg'), '', '');
   try {
     const res = await authFetch(`/api/admin/users/${id}`, {
@@ -122,20 +192,26 @@ async function patchUser(id, patch) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setMsg($('userMsg'), 'err', body.error || 'Update failed');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson) {
+      const message = formatAdminApiError(parsed, 'Update failed');
+      if (announce) setMsg($('userMsg'), 'err', message, { scroll: true });
       await refreshAll();
-      return;
+      return { ok: false, error: message };
     }
-    setMsg($('userMsg'), 'ok', 'User updated.');
+    if (announce) setMsg($('userMsg'), 'ok', okMessage, { scroll: true });
     await refreshAll();
+    return { ok: true, data: parsed.data };
   } catch (err) {
-    if (!err.authRequired) setMsg($('userMsg'), 'err', err.message);
+    if (!err.authRequired) {
+      if (announce) setMsg($('userMsg'), 'err', err.message, { scroll: true });
+      return { ok: false, error: err.message };
+    }
+    return { ok: false, authRequired: true };
   }
 }
 
-async function postUserAction(id, action, payload, okMessage) {
+async function postUserAction(id, action, payload, okMessage, { announce = true } = {}) {
   setMsg($('userMsg'), '', '');
   try {
     const res = await authFetch(`/api/admin/users/${id}/${action}`, {
@@ -143,49 +219,25 @@ async function postUserAction(id, action, payload, okMessage) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setMsg($('userMsg'), 'err', body.error || 'Action failed');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson) {
+      const message = formatAdminApiError(parsed, 'Action failed');
+      if (announce) setMsg($('userMsg'), 'err', message, { scroll: true });
       await refreshAll();
-      return;
+      return { ok: false, error: message };
     }
-    setMsg($('userMsg'), 'ok', okMessage);
+    if (announce) setMsg($('userMsg'), 'ok', okMessage, { scroll: true });
     await refreshAll();
+    return { ok: true, data: parsed.data };
   } catch (err) {
-    if (!err.authRequired) setMsg($('userMsg'), 'err', err.message);
+    if (!err.authRequired) {
+      if (announce) setMsg($('userMsg'), 'err', err.message, { scroll: true });
+      return { ok: false, error: err.message };
+    }
+    return { ok: false, authRequired: true };
   }
 }
 
-$('createUserForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  setMsg($('userMsg'), '', '');
-  $('createUserBtn').disabled = true;
-  try {
-    const pin = $('uPin').value.trim();
-    const res = await authFetch('/api/admin/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: $('uEmail').value.trim(),
-        displayName: $('uName').value.trim(),
-        role: $('uRole').value,
-        password: $('uPassword').value,
-        ...(pin ? { pin } : {}),
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) return setMsg($('userMsg'), 'err', body.error || 'Could not create user');
-    $('createUserForm').reset();
-    setMsg($('userMsg'), 'ok', `Created user ${body.user.email}.`);
-    await refreshAll();
-  } catch (err) {
-    if (!err.authRequired) setMsg($('userMsg'), 'err', err.message);
-  } finally {
-    $('createUserBtn').disabled = false;
-  }
-});
-
-let scopesRendered = false;
 function renderTokenScopes(scopes) {
   if (scopesRendered) return;
   scopesRendered = true;
@@ -231,8 +283,17 @@ function renderTokens(tokens) {
       revBtn.className = 'secondary small';
       revBtn.textContent = 'Revoke';
       revBtn.addEventListener('click', async () => {
-        const res = await authFetch(`/api/admin/tokens/${t.id}/revoke`, { method: 'POST' });
-        if (res.ok) await refreshAll();
+        try {
+          const res = await authFetch(`/api/admin/tokens/${t.id}/revoke`, { method: 'POST' });
+          const parsed = await parseApiResponse(res);
+          if (!parsed.ok || !parsed.isJson) {
+            setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not revoke token'), { scroll: true });
+            return;
+          }
+          await refreshAll();
+        } catch (err) {
+          if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message, { scroll: true });
+        }
       });
       actTd.append(revBtn);
     }
@@ -251,41 +312,6 @@ function renderTokens(tokens) {
   }
 }
 
-$('createTokenForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  setMsg($('tokenMsg'), '', '');
-  const scopes = [...$('tScopes').querySelectorAll('input:checked')].map((x) => x.value);
-  const expiresRaw = $('tExpires').value.trim();
-  $('createTokenBtn').disabled = true;
-  try {
-    const res = await authFetch('/api/admin/tokens', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: $('tName').value.trim(),
-        userId: Number($('tUser').value),
-        scopes,
-        expiresInDays: expiresRaw ? Number(expiresRaw) : null,
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) return setMsg($('tokenMsg'), 'err', body.error || 'Could not create token');
-    $('tokenPlaintext').textContent = body.token;
-    $('tokenReveal').hidden = false;
-    $('createTokenForm').reset();
-    setMsg($('tokenMsg'), 'ok', `Created token ${body.record.name}.`);
-    await refreshAll();
-  } catch (err) {
-    if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message);
-  } finally {
-    $('createTokenBtn').disabled = false;
-  }
-});
-
-$('copyTokenBtn').addEventListener('click', () => {
-  navigator.clipboard?.writeText($('tokenPlaintext').textContent || '').catch(() => {});
-});
-
 async function verifyAuditChain() {
   const btn = $('verifyAuditBtn');
   const msg = $('auditVerifyMsg');
@@ -296,11 +322,12 @@ async function verifyAuditChain() {
   summary.textContent = '';
   try {
     const res = await authFetch('/api/audit/verify');
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setMsg(msg, 'err', body.error || 'Audit verification failed');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data) {
+      setMsg(msg, 'err', formatAdminApiError(parsed, 'Audit verification failed'));
       return;
     }
+    const body = parsed.data;
     if (body.ok) {
       const legacyPart = body.legacy ? `, ${body.legacy} legacy pre-chain` : '';
       setMsg(
@@ -332,11 +359,9 @@ async function verifyAuditChain() {
   } catch (err) {
     if (!err.authRequired) setMsg(msg, 'err', err.message);
   } finally {
-    btn.disabled = false;
+    if (adminReady) btn.disabled = false;
   }
 }
-
-$('verifyAuditBtn').addEventListener('click', () => verifyAuditChain());
 
 function cell(text, className = '') {
   const td = document.createElement('td');
@@ -353,3 +378,224 @@ function pillCell(text, kind = '') {
   td.append(span);
   return td;
 }
+
+// Register all event listeners immediately on module load (before any async init completes)
+// so submitting forms early or during proxy errors never falls back to a native GET reload.
+for (const fieldId of [...CREATE_USER_FIELDS, 'modalPassword', 'modalPin']) {
+  const el = $(fieldId);
+  el.addEventListener('input', () => clearFieldInvalid(fieldId));
+  el.addEventListener('change', () => clearFieldInvalid(fieldId));
+}
+
+$('createUserForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('userMsg'), '', '');
+  for (const fieldId of CREATE_USER_FIELDS) clearFieldInvalid(fieldId);
+
+  if (!adminReady) {
+    setMsg($('userMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const check = validateCreateUserInput({
+    email: $('uEmail').value,
+    displayName: $('uName').value,
+    role: $('uRole').value,
+    password: $('uPassword').value,
+    pin: $('uPin').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('userMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('createUserBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.user) {
+      setMsg($('userMsg'), 'err', formatAdminApiError(parsed, 'Could not create user'), { scroll: true });
+      return;
+    }
+    $('createUserForm').reset();
+    setMsg($('userMsg'), 'ok', `Created user ${parsed.data.user.email}.`, { scroll: true });
+    await refreshAll();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('userMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (adminReady) $('createUserBtn').disabled = false;
+  }
+});
+
+$('createTokenForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('tokenMsg'), '', '');
+  if (!adminReady) {
+    setMsg($('tokenMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  const scopes = [...$('tScopes').querySelectorAll('input:checked')].map((x) => x.value);
+  const expiresRaw = $('tExpires').value.trim();
+  $('createTokenBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: $('tName').value.trim(),
+        userId: Number($('tUser').value),
+        scopes,
+        expiresInDays: expiresRaw ? Number(expiresRaw) : null,
+      }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.record) {
+      setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not create token'), { scroll: true });
+      return;
+    }
+    $('tokenPlaintext').textContent = parsed.data.token;
+    $('tokenReveal').hidden = false;
+    $('createTokenForm').reset();
+    setMsg($('tokenMsg'), 'ok', `Created token ${parsed.data.record.name}.`, { scroll: true });
+    await refreshAll();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (adminReady) $('createTokenBtn').disabled = false;
+  }
+});
+
+$('copyTokenBtn').addEventListener('click', () => {
+  navigator.clipboard?.writeText($('tokenPlaintext').textContent || '').catch(() => {});
+});
+
+$('verifyAuditBtn').addEventListener('click', () => {
+  if (adminReady) void verifyAuditChain();
+});
+
+$('adminModalForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!modalState || modalState.busy) return;
+  setMsg($('adminModalMsg'), '', '');
+  clearFieldInvalid('modalPassword');
+  clearFieldInvalid('modalPin');
+
+  const { mode, user } = modalState;
+  const check = mode === 'password' ? validateResetPasswordInput($('modalPassword').value) : validateResetPinInput($('modalPin').value);
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('adminModalMsg'), 'err', check.message);
+    return;
+  }
+
+  modalState.busy = true;
+  $('adminModalSubmitBtn').disabled = true;
+  $('adminModalClearPinBtn').disabled = true;
+  try {
+    const result =
+      mode === 'password'
+        ? await patchUser(user.id, { password: check.value }, { okMessage: `Updated password for ${user.email}.`, announce: false })
+        : await postUserAction(user.id, 'reset-pin', { pin: check.value }, `Updated PIN for ${user.email}.`, { announce: false });
+    if (!result.ok) {
+      if (!result.authRequired) setMsg($('adminModalMsg'), 'err', result.error || 'Action failed');
+      return;
+    }
+    const okMessage = mode === 'password' ? `Updated password for ${user.email}.` : `Updated PIN for ${user.email}.`;
+    closeAdminModal();
+    setMsg($('userMsg'), 'ok', okMessage, { scroll: true });
+  } finally {
+    if (modalState) {
+      modalState.busy = false;
+      $('adminModalSubmitBtn').disabled = false;
+      $('adminModalClearPinBtn').disabled = false;
+    }
+  }
+});
+
+$('adminModalClearPinBtn').addEventListener('click', async () => {
+  if (!modalState || modalState.mode !== 'pin' || modalState.busy) return;
+  const { user } = modalState;
+  modalState.busy = true;
+  $('adminModalSubmitBtn').disabled = true;
+  $('adminModalClearPinBtn').disabled = true;
+  setMsg($('adminModalMsg'), '', '');
+  try {
+    const result = await postUserAction(user.id, 'reset-pin', { pin: '' }, `Cleared PIN for ${user.email}.`, { announce: false });
+    if (!result.ok) {
+      if (!result.authRequired) setMsg($('adminModalMsg'), 'err', result.error || 'Could not clear PIN');
+      return;
+    }
+    closeAdminModal();
+    setMsg($('userMsg'), 'ok', `Cleared PIN for ${user.email}.`, { scroll: true });
+  } finally {
+    if (modalState) {
+      modalState.busy = false;
+      $('adminModalSubmitBtn').disabled = false;
+      $('adminModalClearPinBtn').disabled = false;
+    }
+  }
+});
+
+$('adminModalCancelBtn').addEventListener('click', () => closeAdminModal());
+$('adminModal').addEventListener('click', (e) => {
+  if (e.target === $('adminModal')) closeAdminModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && modalState && !$('adminModal').hidden) closeAdminModal();
+});
+
+async function init() {
+  try {
+    const authState = await fetchAuthState();
+    if (!authState) {
+      setMsg(
+        $('adminErr'),
+        'err',
+        'Unable to verify your session. If you are behind an access proxy or your session expired, reload this page and sign in again.',
+      );
+      return;
+    }
+    if (!authState.authenticated && authState.mfaRequired) {
+      redirectToMfa();
+      return;
+    }
+    if (!authState.authenticated || !authState.user) {
+      redirectToLogin();
+      return;
+    }
+
+    const currentUser = authState.user;
+    renderNav(currentUser);
+    if (currentUser.role !== 'admin') {
+      setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
+      return;
+    }
+    if (!authState.mfaConfigured) {
+      setMsg($('adminErr'), 'err', 'MFA_KEY is not configured on the server; Administration stays locked until MFA is configured.');
+      return;
+    }
+    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+      const errEl = $('adminErr');
+      errEl.className = 'status show err';
+      errEl.replaceChildren(
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing admin controls. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+      );
+      return;
+    }
+
+    adminReady = true;
+    setAdminControlsEnabled(true);
+    await refreshAll();
+    void verifyAuditChain();
+  } catch (err) {
+    setMsg($('adminErr'), 'err', err.message || 'Failed to initialize Administration.');
+  }
+}
+
+void init();

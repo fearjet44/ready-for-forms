@@ -161,7 +161,7 @@ describe('auth route helpers', () => {
     assert.equal(hasCsrfHeader({ headers: { 'x-r4f-batch': '1' } }, { allowLegacyBatch: true }), true);
     const tlsReq = { socket: { encrypted: false }, headers: { 'x-forwarded-proto': 'https' } };
     const plainReq = { socket: { encrypted: false }, headers: {} };
-    assert.match(sessionCookieHeader(tlsReq, loadConfig({}), 'tok', 60), /HttpOnly; SameSite=Strict; Max-Age=60; Secure$/);
+    assert.match(sessionCookieHeader(tlsReq, loadConfig({}), 'tok', 60), /HttpOnly; SameSite=Lax; Max-Age=60; Secure$/);
     assert.match(sessionCookieHeader(plainReq, loadConfig({ COOKIE_SECURE: 'true' }), 'tok', 60), /; Secure$/);
     assert.doesNotMatch(sessionCookieHeader(tlsReq, loadConfig({ COOKIE_SECURE: 'false' }), 'tok', 60), /; Secure/);
   });
