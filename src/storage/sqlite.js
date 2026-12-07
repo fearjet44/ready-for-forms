@@ -14,6 +14,7 @@ import {
   mapForm,
   mapJoinedUser,
   mapScope,
+  mapScopeSummary,
   mapSerial,
   mapSession,
   mapSignerProfile,
@@ -21,6 +22,7 @@ import {
   mapUser,
   mapUserAuth,
   notFound,
+  SERIAL_SCOPE_SUMMARY_SELECT,
   SESSION_USER_JOIN_COLUMNS,
   sha256,
   SIGNER_SELECT,
@@ -800,6 +802,10 @@ export class SqliteRepository {
 
   async getSerialScope(scope) {
     return mapScope(this.get('SELECT * FROM serial_scopes WHERE scope = ?', normalizeScope(scope))) || null;
+  }
+
+  async listSerialScopes() {
+    return this.all(SERIAL_SCOPE_SUMMARY_SELECT).map(mapScopeSummary);
   }
 
   async allocateSerial({ scope, submissionId = null, issuedBy = null }) {

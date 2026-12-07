@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createServer } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { loadRegistry, validateFormDefinition } from '../src/forms/registry.js';
-import { expandPrefix, scopeDefaults, serialConfigErrors, serialDataErrors } from '../src/forms/serial.js';
+import { expandPrefix, resolveSerialScheme, scopeDefaults, serialConfigErrors, serialDataErrors } from '../src/forms/serial.js';
 import { stampSerial } from '../src/pdf/stamp.js';
 import { createRepository } from '../src/storage/index.js';
 import { submitForm } from '../src/submit.js';
@@ -17,12 +17,15 @@ const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 const form1 = registry.get('tech-log-form1');
 
 describe('serial scheme', () => {
-  it('derives the per-tail prefix from the tail', () => {
+  it('derives the per-tail prefix from the tail and strips tail-only prefix when global', () => {
     assert.equal(expandPrefix('{tail:3} ', 'N602AB'), '2AB ');
     assert.equal(expandPrefix('{tail:3} ', 'N123AB'), '3AB ');
     assert.equal(expandPrefix('{tail}-', 'N999ZZ'), 'N999ZZ-');
     assert.equal(expandPrefix('TL-{tail:3}', 'global'), 'TL-');
     assert.deepEqual(scopeDefaults(form1.def, 'N602AB'), { prefix: '2AB ', padding: 6, startNumber: 1 });
+    assert.deepEqual(scopeDefaults(form1.def, 'global'), { prefix: '', padding: 6, startNumber: 1 });
+    assert.equal(resolveSerialScheme(form1.def, null), 'per-tail');
+    assert.equal(resolveSerialScheme(form1.def, 'global'), 'global');
   });
 
   it('needs a valid tail before a serial can be issued', () => {

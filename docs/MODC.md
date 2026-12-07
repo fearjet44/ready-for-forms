@@ -10,7 +10,7 @@ This repository is itself a valid MODC app store:
 
 - `omarchy-app-store.yml` — store metadata at the repo root.
 - `ready-for-forms/omarchy-app.yml` — MODC app listing (port `3410`, web service `web:3000`, extra open port `3412` for the bot API).
-- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.10`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
+- `ready-for-forms/docker-compose.yml` — runs `web` (`ghcr.io/fearjet44/ready-for-forms:0.1.11`) alongside a bundled `postgres:16-alpine` container (`ready-for-forms-db`).
 - `ready-for-forms/icon.svg` — plain-text SVG app icon matching the iPad tile.
 - `Dockerfile` and `.github/workflows/container.yml` — builds and pushes multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io`).
 
@@ -28,7 +28,7 @@ Key MODC details:
 MODC's **Add by link** clones a public HTTPS Git repository and pulls the container image from GHCR.
 
 1. Make sure this GitHub repository is **public**.
-2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.10`.
+2. Push to `main` (or run the **container** workflow manually from the Actions tab) so GitHub Actions builds and pushes `ghcr.io/fearjet44/ready-for-forms:0.1.11`.
 3. After the first build, make the GHCR package public if GitHub created it as private:
    **GitHub → Packages → `ready-for-forms` → Package settings → Change visibility → Public**.
 
@@ -156,7 +156,11 @@ After saving `.env`:
 
 ## 5. Managing serial numbers, audit integrity, and operator recovery
 
-To view or configure per-tail serial settings (such as a starting number before the first Tech Log submission), verify the SHA-256 hash chain across `audit_log`, or perform audited MFA/admin emergency recovery, open **Apps → Ready 4 Forms → Shell** in MODC and run:
+MFA-verified administrators can choose the organization-wide serial scheme (**Per tail** or **Plain sequential (`global`)**) and configure per-tail or global **START**, **prefix**, and **padding** settings directly in the browser on `/configure/`. Lowering `START` never moves an existing counter backwards.
+
+Admins can also trigger hash-chain verification from the **Audit Chain Integrity** card on `/admin/`, and crews/auditors can inspect retained PDFs and submission histories at `/records/`.
+
+For CLI serial inspection/updates, SHA-256 hash-chain verification across `audit_log`, or audited MFA/admin emergency recovery, open **Apps → Ready 4 Forms → Shell** in MODC and run:
 
 ```bash
 npm run serial-scope -- N602AB --start 123
@@ -165,8 +169,6 @@ npm run operator -- reset-mfa chief@yourdomain.com "Lost phone on layover"
 npm run operator -- promote chief@yourdomain.com "Re-enrolled TOTP MFA"
 npm run operator -- demote backup@yourdomain.com "Rotate backup admin"
 ```
-
-Admins can also trigger hash-chain verification from the **Audit Chain Integrity** card on `/admin/`, and crews/auditors can inspect retained PDFs and submission histories at `/records/`.
 
 ---
 

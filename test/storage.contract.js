@@ -282,6 +282,19 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.deepEqual(results.map((r) => r.number).sort((a, b) => a - b), Array.from({ length: 10 }, (_, i) => i + 1));
         assert.equal((await repo.listAudit({ entityType: 'serial_scope', entityId: 'N604AB' })).length, 1);
       });
+
+      it('listSerialScopes returns global first then sorted scopes with issued and void counts', async () => {
+        const all = await repo.listSerialScopes();
+        assert.equal(all[0].scope, 'global');
+        const tails = all.slice(1).map((s) => s.scope);
+        assert.deepEqual([...tails].sort((a, b) => a.localeCompare(b)), tails);
+        const n123 = all.find((s) => s.scope === 'N123AB');
+        assert.equal(n123.issuedCount, 5);
+        assert.equal(n123.voidCount, 1);
+        assert.equal(n123.nextFormatted, 'AB-5001');
+        assert.equal(n123.isDocumentScope, false);
+        assert.ok(n123.updatedAt);
+      });
     });
 
     describe('batch signing', () => {

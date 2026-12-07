@@ -1,0 +1,484 @@
+import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
+import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
+import {
+  computeEffectiveNextNumber,
+  expandPrefixTemplate,
+  formatSerialPreview,
+  validateSerialSchemeInput,
+  validateSerialScopeInput,
+} from '/configure/configure-logic.js';
+
+const $ = (id) => document.getElementById(id);
+
+const ALL_CONTROLS = [
+  'schemePerTail',
+  'schemeGlobal',
+  'saveSchemeBtn',
+  'globalPrefix',
+  'globalPadding',
+  'globalStart',
+  'saveGlobalBtn',
+  'tailScope',
+  'tailPrefix',
+  'tailPadding',
+  'tailStart',
+  'saveTailScopeBtn',
+  'resetTailFormBtn',
+];
+
+let cfgReady = false;
+let currentSettings = null;
+let tailPrefixTouched = false;
+
+function setMsg(el, kind, text, { scroll = false } = {}) {
+  el.className = `status${kind ? ` show ${kind}` : ''}`;
+  if (kind === 'err') el.setAttribute('role', 'alert');
+  else if (kind === 'ok') el.setAttribute('role', 'status');
+  el.textContent = text;
+  if (scroll && kind && text) {
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function setControlsEnabled(enabled) {
+  for (const id of ALL_CONTROLS) {
+    const el = $(id);
+    if (el) el.disabled = !enabled;
+  }
+}
+
+function clearFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.remove('invalid');
+  el.removeAttribute('aria-invalid');
+}
+
+function markFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.add('invalid');
+  el.setAttribute('aria-invalid', 'true');
+  el.focus?.();
+}
+
+function findScope(scopeName) {
+  const target = String(scopeName || '').trim().toUpperCase();
+  return (currentSettings?.scopes || []).find((s) => s.scope.toUpperCase() === target) || null;
+}
+
+function renderActiveBadges(scheme) {
+  const isGlobal = scheme === 'global';
+  const gBadge = $('globalActiveBadge');
+  gBadge.textContent = isGlobal ? 'Active scheme' : 'Standby';
+  gBadge.className = isGlobal ? 'pill green' : 'pill';
+
+  const pBadge = $('perTailActiveBadge');
+  pBadge.textContent = isGlobal ? 'Standby' : 'Active scheme';
+  pBadge.className = isGlobal ? 'pill' : 'pill green';
+}
+
+function renderGlobalSection(settings) {
+  const existing = (settings.scopes || []).find((s) => s.scope === 'global') || null;
+  const gDefaults = settings.defaults?.global || { prefix: '', padding: 6, startNumber: 1 };
+
+  $('globalPrefix').value = existing ? existing.prefix : gDefaults.prefix;
+  $('globalPadding').value = String(existing ? existing.padding : gDefaults.padding);
+  $('globalStart').value = String(existing ? existing.startNumber : gDefaults.startNumber);
+
+  if (existing) {
+    $('globalStatusSummary').textContent = `Configured · Next serial: "${existing.nextFormatted}" (#${existing.nextNumber}) · Issued: ${existing.issuedCount}, Void: ${existing.voidCount}`;
+  } else {
+    const preview = formatSerialPreview(gDefaults.prefix, gDefaults.padding, gDefaults.startNumber);
+    $('globalStatusSummary').textContent = `Not initialized yet · First issue would be "${preview}" (#${gDefaults.startNumber})`;
+  }
+  updateGlobalPreview();
+}
+
+function renderTailScopesTable(settings) {
+  const body = $('tailScopesBody');
+  body.replaceChildren();
+  const tails = (settings.scopes || []).filter((s) => s.scope !== 'global');
+  if (!tails.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 8;
+    td.className = 'hint';
+    td.textContent = 'No per-tail scopes configured yet. Add a tail below or issue the first form for that aircraft.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+
+  for (const s of tails) {
+    const tr = document.createElement('tr');
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'secondary small';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => loadTailIntoForm(s));
+    actTd.append(editBtn);
+
+    tr.append(
+      cell(s.scope, 'mono'),
+      cell(JSON.stringify(s.prefix), 'mono'),
+      cell(String(s.padding), 'mono'),
+      cell(String(s.startNumber), 'mono'),
+      cell(String(s.nextNumber), 'mono'),
+      cell(s.nextFormatted, 'mono'),
+      cell(`${s.issuedCount} / ${s.voidCount}`, 'mono'),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+function resetTailForm() {
+  const pDefaults = currentSettings?.defaults?.perTail || { prefixTemplate: '{tail:3} ', padding: 6, startNumber: 1 };
+  $('tailScope').value = '';
+  $('tailPrefix').value = '';
+  $('tailPadding').value = String(pDefaults.padding);
+  $('tailStart').value = String(pDefaults.startNumber);
+  tailPrefixTouched = false;
+  clearFieldInvalid('tailScope');
+  clearFieldInvalid('tailPrefix');
+  clearFieldInvalid('tailPadding');
+  clearFieldInvalid('tailStart');
+  updateTailPreview();
+}
+
+function loadTailIntoForm(scopeObj) {
+  $('tailScope').value = scopeObj.scope;
+  $('tailPrefix').value = scopeObj.prefix;
+  $('tailPadding').value = String(scopeObj.padding);
+  $('tailStart').value = String(scopeObj.startNumber);
+  tailPrefixTouched = true;
+  clearFieldInvalid('tailScope');
+  clearFieldInvalid('tailPrefix');
+  clearFieldInvalid('tailPadding');
+  clearFieldInvalid('tailStart');
+  setMsg($('tailScopeMsg'), '', '');
+  updateTailPreview();
+  $('tailStart').focus?.();
+  $('tailScopeForm').scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+}
+
+function renderScopePreview(el, { scope, prefix, padding, startRaw, existing }) {
+  const startNum = /^\d+$/.test(String(startRaw).trim()) ? Number(String(startRaw).trim()) : null;
+  const padNum = /^\d+$/.test(String(padding).trim()) ? Number(String(padding).trim()) : null;
+  if (startNum === null || padNum === null || padNum > 12) {
+    el.textContent = 'Enter a whole padding (0–12) and START number to preview the next serial.';
+    return;
+  }
+  const effectiveNext = computeEffectiveNextNumber(startNum, existing?.nextNumber ?? null);
+  const formatted = formatSerialPreview(prefix, padNum, effectiveNext);
+  const keptNote =
+    existing && startNum < existing.nextNumber
+      ? ` — counter already at #${existing.nextNumber}; lowering START will keep #${existing.nextNumber}`
+      : '';
+  el.textContent = `Preview for ${scope}: next serial "${formatted}" (#${effectiveNext})${keptNote}`;
+}
+
+function updateGlobalPreview() {
+  const existing = (currentSettings?.scopes || []).find((s) => s.scope === 'global') || null;
+  renderScopePreview($('globalPreview'), {
+    scope: 'global',
+    prefix: $('globalPrefix').value,
+    padding: $('globalPadding').value,
+    startRaw: $('globalStart').value,
+    existing,
+  });
+}
+
+function updateTailPreview() {
+  const rawTail = $('tailScope').value.trim().toUpperCase();
+  if (!rawTail) {
+    $('tailPreview').textContent = 'Enter an aircraft tail number above to preview its next serial.';
+    return;
+  }
+  const existing = findScope(rawTail);
+  renderScopePreview($('tailPreview'), {
+    scope: rawTail,
+    prefix: $('tailPrefix').value,
+    padding: $('tailPadding').value,
+    startRaw: $('tailStart').value,
+    existing,
+  });
+}
+
+function renderSettings(settings, { resetTail = false } = {}) {
+  currentSettings = settings;
+  $('schemePerTail').checked = settings.scheme === 'per-tail';
+  $('schemeGlobal').checked = settings.scheme === 'global';
+  renderActiveBadges(settings.scheme);
+  renderGlobalSection(settings);
+  renderTailScopesTable(settings);
+  if (resetTail || (!$('tailScope').value.trim() && !$('tailPadding').value && !$('tailStart').value)) {
+    resetTailForm();
+  } else {
+    updateTailPreview();
+  }
+}
+
+async function refreshSettings({ resetTail = false } = {}) {
+  try {
+    const res = await authFetch('/api/admin/serial-settings');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.scheme) {
+      setMsg($('cfgErr'), 'err', formatAdminApiError(parsed, 'Could not load serial configuration'));
+      return false;
+    }
+    setMsg($('cfgErr'), '', '');
+    renderSettings(parsed.data, { resetTail });
+    return true;
+  } catch (err) {
+    if (!err.authRequired) {
+      setMsg($('cfgErr'), 'err', err.message || 'Could not load serial configuration.');
+    }
+    return false;
+  }
+}
+
+function cell(text, className = '') {
+  const td = document.createElement('td');
+  if (className) td.className = className;
+  td.textContent = text;
+  return td;
+}
+
+// Synchronously register all listeners before async init().
+for (const id of ['globalPrefix', 'globalPadding', 'globalStart']) {
+  $(id).addEventListener('input', () => {
+    clearFieldInvalid(id);
+    updateGlobalPreview();
+  });
+}
+
+for (const id of ['tailPadding', 'tailStart']) {
+  $(id).addEventListener('input', () => {
+    clearFieldInvalid(id);
+    updateTailPreview();
+  });
+}
+
+$('tailPrefix').addEventListener('input', () => {
+  tailPrefixTouched = true;
+  clearFieldInvalid('tailPrefix');
+  updateTailPreview();
+});
+
+$('tailScope').addEventListener('input', () => {
+  clearFieldInvalid('tailScope');
+  const rawTail = $('tailScope').value.trim().toUpperCase();
+  const existing = rawTail ? findScope(rawTail) : null;
+  if (!tailPrefixTouched) {
+    if (existing) {
+      $('tailPrefix').value = existing.prefix;
+      $('tailPadding').value = String(existing.padding);
+      $('tailStart').value = String(existing.startNumber);
+    } else if (rawTail) {
+      const tpl = currentSettings?.defaults?.perTail?.prefixTemplate ?? '{tail:3} ';
+      $('tailPrefix').value = expandPrefixTemplate(tpl, rawTail);
+    } else {
+      $('tailPrefix').value = '';
+    }
+  }
+  updateTailPreview();
+});
+
+$('resetTailFormBtn').addEventListener('click', () => {
+  if (!cfgReady) return;
+  resetTailForm();
+  setMsg($('tailScopeMsg'), '', '');
+});
+
+$('serialSchemeForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('schemeMsg'), '', '');
+  clearFieldInvalid('schemePerTail');
+  if (!cfgReady) {
+    setMsg($('schemeMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const chosen = $('schemeGlobal').checked ? 'global' : $('schemePerTail').checked ? 'per-tail' : '';
+  const check = validateSerialSchemeInput(chosen);
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('schemeMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveSchemeBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/serial-settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.scheme) {
+      setMsg($('schemeMsg'), 'err', formatAdminApiError(parsed, 'Could not save numbering scheme'), { scroll: true });
+      return;
+    }
+    renderSettings(parsed.data);
+    setMsg(
+      $('schemeMsg'),
+      'ok',
+      parsed.data.scheme === 'global'
+        ? 'Organization serial scheme set to plain sequential (global).'
+        : 'Organization serial scheme set to per-tail.',
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('schemeMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (cfgReady) $('saveSchemeBtn').disabled = false;
+  }
+});
+
+$('globalScopeForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('globalMsg'), '', '');
+  for (const id of ['globalPrefix', 'globalPadding', 'globalStart']) clearFieldInvalid(id);
+  if (!cfgReady) {
+    setMsg($('globalMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const check = validateSerialScopeInput({
+    scope: 'global',
+    prefix: $('globalPrefix').value,
+    padding: $('globalPadding').value,
+    startNumber: $('globalStart').value,
+    allowGlobal: true,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('globalMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveGlobalBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/serial-scopes', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.scope) {
+      setMsg($('globalMsg'), 'err', formatAdminApiError(parsed, 'Could not save global serial settings'), { scroll: true });
+      return;
+    }
+    renderSettings(parsed.data.settings);
+    const s = parsed.data.scope;
+    const keptText = parsed.data.counterKept
+      ? ` Lowering START did not move the counter backwards; next serial remains "${s.nextFormatted}" (#${s.nextNumber}).`
+      : ` Next serial: "${s.nextFormatted}" (#${s.nextNumber}).`;
+    setMsg($('globalMsg'), 'ok', `Saved global serial settings.${keptText}`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('globalMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (cfgReady) $('saveGlobalBtn').disabled = false;
+  }
+});
+
+$('tailScopeForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('tailScopeMsg'), '', '');
+  for (const id of ['tailScope', 'tailPrefix', 'tailPadding', 'tailStart']) clearFieldInvalid(id);
+  if (!cfgReady) {
+    setMsg($('tailScopeMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const check = validateSerialScopeInput({
+    scope: $('tailScope').value,
+    prefix: $('tailPrefix').value,
+    padding: $('tailPadding').value,
+    startNumber: $('tailStart').value,
+    allowGlobal: false,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('tailScopeMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveTailScopeBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/serial-scopes', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.scope) {
+      setMsg($('tailScopeMsg'), 'err', formatAdminApiError(parsed, 'Could not save tail settings'), { scroll: true });
+      return;
+    }
+    renderSettings(parsed.data.settings, { resetTail: true });
+    const s = parsed.data.scope;
+    const keptText = parsed.data.counterKept
+      ? ` Lowering START did not move the counter backwards; next serial remains "${s.nextFormatted}" (#${s.nextNumber}).`
+      : ` Next serial: "${s.nextFormatted}" (#${s.nextNumber}).`;
+    setMsg($('tailScopeMsg'), 'ok', `Saved ${s.scope}.${keptText}`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('tailScopeMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (cfgReady) $('saveTailScopeBtn').disabled = false;
+  }
+});
+
+async function init() {
+  try {
+    const authState = await fetchAuthState();
+    if (!authState) {
+      setMsg(
+        $('cfgErr'),
+        'err',
+        'Unable to verify your session. If you are behind an access proxy or your session expired, reload this page and sign in again.',
+      );
+      return;
+    }
+    if (!authState.authenticated && authState.mfaRequired) {
+      redirectToMfa();
+      return;
+    }
+    if (!authState.authenticated || !authState.user) {
+      redirectToLogin();
+      return;
+    }
+
+    const currentUser = authState.user;
+    renderNav(currentUser);
+    if (currentUser.role !== 'admin') {
+      setMsg($('cfgErr'), 'err', 'Administrator access is required for this page.');
+      return;
+    }
+    if (!authState.mfaConfigured) {
+      setMsg($('cfgErr'), 'err', 'MFA_KEY is not configured on the server; Org Configure stays locked until MFA is configured.');
+      return;
+    }
+    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+      const errEl = $('cfgErr');
+      errEl.className = 'status show err';
+      errEl.replaceChildren(
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing org configuration. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+      );
+      return;
+    }
+
+    cfgReady = true;
+    setControlsEnabled(true);
+    await refreshSettings({ resetTail: true });
+  } catch (err) {
+    setMsg($('cfgErr'), 'err', err.message || 'Failed to initialize Org Configure.');
+  }
+}
+
+void init();

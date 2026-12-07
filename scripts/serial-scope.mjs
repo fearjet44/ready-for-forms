@@ -1,4 +1,5 @@
-// Show or configure a serial scope (a tail, or 'global') until the form/org configure page exists.
+// CLI helper to show or configure a serial scope (a tail, or 'global').
+// Browser UI is available at /configure/ for MFA-verified administrators.
 //   npm run serial-scope -- N123AB                      show the scope (or the defaults it would get)
 //   npm run serial-scope -- N123AB --start 120          set START (never moves the counter backwards)
 //   npm run serial-scope -- N123AB --prefix "3AB " --padding 6

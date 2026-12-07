@@ -110,10 +110,10 @@ describe('tech-log-form1 field map', () => {
     assert.ok(!def.fields.some((f) => f.name.startsWith('accept_')));
   });
 
-  it('serializes per tail with a tail-derived prefix and stamps the top margin', () => {
+  it('defines tail-derived per-tail prefix defaults without hardcoding org scheme in form.json', () => {
     assert.deepEqual(
       { ...def.serial, stamp: undefined },
-      { scheme: 'per-tail', scopeField: 'tail', prefix: '{tail:3} ', padding: 6, startNumber: 1, stamp: undefined },
+      { scopeField: 'tail', prefix: '{tail:3} ', padding: 6, startNumber: 1, stamp: undefined },
     );
     const [x, y, w, h] = def.serial.stamp.rect;
     // Above the grid's top border (y = 558.9) and inside the page.

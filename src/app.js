@@ -8,6 +8,9 @@ import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
+import { resolveSerialScheme } from './forms/serial.js';
+import { serialRoutes } from './forms/serial-routes.js';
+import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
 import { recordsRoutes } from './records/routes.js';
@@ -166,6 +169,10 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       /^\/api\/forms\/([a-z0-9-]+)$/,
       formRead(async (_ctx, [id]) => {
         const { def, templateSha256 } = registry.get(id);
+        if (def.serial) {
+          const scheme = resolveSerialScheme(def, repo ? (await getOrgSerialSettings(repo)).scheme : null);
+          return json(200, { ...def, serial: { ...def.serial, scheme }, templateSha256 });
+        }
         return json(200, { ...def, templateSha256 });
       }),
     ],
@@ -204,6 +211,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ['GET', /^\/apple-touch-icon\.png$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, body: appIconPng() })],
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
     ...recordsRoutes({ repo, registry, requireAuth }),
+    ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 

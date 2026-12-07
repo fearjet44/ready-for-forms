@@ -14,6 +14,7 @@ import {
   mapForm,
   mapJoinedUser,
   mapScope,
+  mapScopeSummary,
   mapSerial,
   mapSession,
   mapSignerProfile,
@@ -21,6 +22,7 @@ import {
   mapUser,
   mapUserAuth,
   notFound,
+  SERIAL_SCOPE_SUMMARY_SELECT,
   SESSION_USER_JOIN_COLUMNS,
   sha256,
   SIGNER_SELECT,
@@ -738,6 +740,11 @@ export class PostgresRepository {
   async getSerialScope(scope) {
     const { rows } = await this.run('SELECT * FROM serial_scopes WHERE scope = $1', [normalizeScope(scope)]);
     return mapScope(rows[0]) || null;
+  }
+
+  async listSerialScopes() {
+    const { rows } = await this.run(SERIAL_SCOPE_SUMMARY_SELECT);
+    return rows.map(mapScopeSummary);
   }
 
   async allocateSerial({ scope, submissionId = null, issuedBy = null }) {

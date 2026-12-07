@@ -38,7 +38,7 @@ Other scripts:
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
 | `npm run sample` | Dry-run CDC Attachment A samples (self and on-behalf) with fake data into `OUT_DIR`. Sends nothing. |
 | `npm run sample:form1` | Dry-run Tech Log Form 1 samples with fake data into `OUT_DIR`: a DRAFT preview and a signed copy with an issued serial. Uses an in-memory database, so no real counter moves. |
-| `npm run serial-scope -- <TAIL> [--start N] [--prefix P] [--padding N]` | Show or set a tail's serial settings (START, prefix, padding) in `DATABASE_URL`/`DB_PATH`, until the configure page exists. |
+| `npm run serial-scope -- <TAIL|global> [--start N] [--prefix P] [--padding N]` | CLI companion to show or set a serial scope's settings (START, prefix, padding) in `DATABASE_URL`/`DB_PATH`; also configurable in the browser on `/configure/`. |
 | `npm run sample:letters` | Write four fake duty-assignment PDFs (A. Testpilot and similar) into `OUT_DIR/letters`, for trying batch signing. |
 
 ## Configuration
@@ -280,7 +280,7 @@ get it too.
 ```json
 "signing": { "field": "return_signature" },
 "serial": {
-  "scheme": "per-tail", "scopeField": "tail",
+  "scopeField": "tail",
   "prefix": "{tail:3} ", "padding": 6, "startNumber": 1,
   "stamp": { "page": 0, "rect": [601.4, 562, 160, 24] }
 }
@@ -291,14 +291,15 @@ get it too.
   succeeded, so drafts, previews and rejected submissions never consume a number. The fill page
   shows the same stamp: `DRAFT` until signing, then the issued serial. After that the sign
   button is disabled so a second tap can't issue another number.
-- **Scheme.** `per-tail` uses one counter per aircraft (scope = the `tail` value); `global` uses
-  one counter for everything. Choosing the scheme per organization is tracked in
-  [#26](https://github.com/fearjet44/ready-for-forms/issues/26).
+- **Scheme.** Configured organization-wide by an MFA-verified admin on `/configure/` (`org.serial`
+  in `app_settings`): `per-tail` (default, one counter per aircraft with tail-derived prefix) or
+  `global` (one plain sequential counter without a tail prefix).
 - **Format.** `prefix` + zero-padded number. `{tail}` expands to the tail and `{tail:3}` to its
   last 3 characters, so `N602AB` gets `2AB 000001`. The prefix, padding and START only seed a
   scope on its first issue (`ensureSerialScope`, insert-if-missing). After that the stored
-  scope wins, so set a tail's START ahead of time with
-  `npm run serial-scope -- N602AB --start 123`.
+  scope wins, so configure a tail's or global START ahead of time on `/configure/` (or via
+  `npm run serial-scope -- N602AB --start 123`). Lowering `START` never moves an existing
+  counter backwards.
 - **Failure handling.** If stamping fails after a number was issued, the number is voided with
   a reason (never reused) and the submission is marked `void`.
 - **Dry run.** `DRY_RUN` only controls email. Signing in dry run still issues a real number, so

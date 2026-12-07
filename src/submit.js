@@ -1,16 +1,17 @@
 import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from './mail/deliver.js';
 import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './forms/serial.js';
+import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
-function check(form, body) {
+function check(form, body, { serialScheme = null } = {}) {
   const v = form.handler.validate(form, body.values);
   const r = validateRecipients(body.to);
   const errors = [...v.errors, ...r.errors];
-  if (v.ok) errors.push(...signErrors(form.def, v.data, body));
+  if (v.ok) errors.push(...signErrors(form.def, v.data, body, { serialScheme }));
   if (errors.length) {
     throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
   }
@@ -18,11 +19,11 @@ function check(form, body) {
 }
 
 /** Submitting is the sign action: forms with a signing stage need its signature, intent, and serial scope. */
-function signErrors(def, data, body) {
+function signErrors(def, data, body, { serialScheme = null } = {}) {
   const errors = [];
   if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
   if (def.signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
-  return [...errors, ...serialDataErrors(def, data)];
+  return [...errors, ...serialDataErrors(def, data, { scheme: serialScheme })];
 }
 
 /** Validate and render without sending (preview). Serialized forms show the DRAFT stamp; no number is allocated. */
@@ -53,7 +54,10 @@ export async function submitForm({
   authService = null,
   submittedAt = new Date(),
 }) {
-  const { data, to } = check(form, body);
+  const serialDef = form.def.serial;
+  if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
+  const serialScheme = serialDef && repo ? (await getOrgSerialSettings(repo)).scheme : null;
+  const { data, to } = check(form, body, { serialScheme });
   const signing = form.def.signing || null;
   if (signing?.requirePin && authService) {
     await authService.verifyUserPin(actorUserId, body.pin, {
@@ -62,8 +66,6 @@ export async function submitForm({
       entityId: form.def.id,
     });
   }
-  const serialDef = form.def.serial;
-  if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
   let pdf = await form.handler.buildPdf(form, data, submittedAt);
 
   const signaturePng = signing && data[signing.field] ? decodePngDataUrl(data[signing.field]) : null;
@@ -95,7 +97,11 @@ export async function submitForm({
 
   let serial = null;
   if (serialDef) {
-    serial = await issueSerial(repo, form.def, data, { submissionId: submission.id, issuedBy: actorUserId });
+    serial = await issueSerial(repo, form.def, data, {
+      submissionId: submission.id,
+      issuedBy: actorUserId,
+      scheme: serialScheme,
+    });
     try {
       pdf = await stampSerial(pdf, serialDef.stamp, serial.formatted);
     } catch (err) {

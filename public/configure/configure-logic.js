@@ -1,0 +1,132 @@
+// Pure validation and preview helpers shared by /configure/configure.js and Node tests. No DOM access.
+
+export const SERIAL_SCHEMES = Object.freeze(['per-tail', 'global']);
+export const RESERVED_DOCUMENT_SCOPES = Object.freeze(['DA']);
+
+const GLOBAL_SCOPE = 'global';
+const TAIL_RE = /^[A-Z0-9-]{1,10}$/;
+const PREFIX_RE = /^[A-Za-z0-9_./ -]{0,16}$/;
+const INT_RE = /^\d+$/;
+
+/**
+ * Expand a prefix template such as "{tail:3} " for a normalized scope ('N602AB' or 'global').
+ */
+export function expandPrefixTemplate(template, scope) {
+  const tail = String(scope ?? '').trim().toLowerCase() === GLOBAL_SCOPE ? '' : String(scope ?? '').trim().toUpperCase();
+  const expanded = String(template ?? '').replace(/\{tail(?::(\d+))?\}/g, (_, n) => (n ? tail.slice(-Number(n)) : tail));
+  if (String(scope ?? '').trim().toLowerCase() === GLOBAL_SCOPE && expanded.trim() === '') return '';
+  return expanded;
+}
+
+/**
+ * Format a serial preview string from prefix, zero-padding width, and number.
+ */
+export function formatSerialPreview(prefix = '', padding = 5, number = 1) {
+  const p = Number.isInteger(padding) && padding >= 0 && padding <= 12 ? padding : 0;
+  const n = Number.isSafeInteger(number) && number >= 0 ? number : 0;
+  return `${prefix}${String(n).padStart(p, '0')}`;
+}
+
+/**
+ * Lowering START never moves an existing counter backwards.
+ */
+export function computeEffectiveNextNumber(startNumber, existingNextNumber = null) {
+  if (existingNextNumber !== null && existingNextNumber !== undefined && Number.isSafeInteger(existingNextNumber)) {
+    return Math.max(existingNextNumber, startNumber);
+  }
+  return startNumber;
+}
+
+/**
+ * Validate org serial numbering scheme selection before PATCH /api/admin/serial-settings.
+ */
+export function validateSerialSchemeInput(scheme) {
+  const clean = typeof scheme === 'string' ? scheme.trim().toLowerCase() : '';
+  if (!SERIAL_SCHEMES.includes(clean)) {
+    return {
+      ok: false,
+      field: 'schemePerTail',
+      message: `Serial scheme must be one of: ${SERIAL_SCHEMES.join(', ')}.`,
+    };
+  }
+  return { ok: true, value: { scheme: clean } };
+}
+
+function parseStrictNonNegInt(raw) {
+  if (typeof raw === 'boolean' || raw === null || raw === undefined) return null;
+  const text = typeof raw === 'number' ? String(raw) : String(raw).trim();
+  if (!INT_RE.test(text)) return null;
+  const n = Number(text);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Validate a global or per-tail serial scope payload before PUT /api/admin/serial-scopes.
+ */
+export function validateSerialScopeInput({ scope, prefix = '', padding, startNumber, allowGlobal = false } = {}) {
+  const fieldPrefix = allowGlobal && String(scope ?? '').trim().toLowerCase() === GLOBAL_SCOPE ? 'global' : 'tail';
+  const rawScope = String(scope ?? '').trim();
+  let normalizedScope;
+  if (rawScope.toLowerCase() === GLOBAL_SCOPE) {
+    if (!allowGlobal) {
+      return {
+        ok: false,
+        field: 'tailScope',
+        message: 'Enter an aircraft tail number here (use the Global Serial Counter section above for global settings).',
+      };
+    }
+    normalizedScope = GLOBAL_SCOPE;
+  } else {
+    normalizedScope = rawScope.toUpperCase();
+    if (!TAIL_RE.test(normalizedScope)) {
+      return {
+        ok: false,
+        field: 'tailScope',
+        message: 'Tail must be 1–10 uppercase letters, digits, or dashes (e.g. N602AB).',
+      };
+    }
+    if (RESERVED_DOCUMENT_SCOPES.includes(normalizedScope)) {
+      return {
+        ok: false,
+        field: 'tailScope',
+        message: `Scope "${normalizedScope}" is reserved for document serials.`,
+      };
+    }
+  }
+
+  if (typeof prefix !== 'string' || !PREFIX_RE.test(prefix)) {
+    return {
+      ok: false,
+      field: `${fieldPrefix}Prefix`,
+      message: 'Prefix must be at most 16 letters, digits, spaces, or _ . / - characters.',
+    };
+  }
+
+  const parsedPadding = parseStrictNonNegInt(padding);
+  if (parsedPadding === null || parsedPadding > 12) {
+    return {
+      ok: false,
+      field: `${fieldPrefix}Padding`,
+      message: 'Padding must be a whole number from 0 to 12.',
+    };
+  }
+
+  const parsedStart = parseStrictNonNegInt(startNumber);
+  if (parsedStart === null) {
+    return {
+      ok: false,
+      field: `${fieldPrefix}Start`,
+      message: 'START must be a whole number of 0 or greater.',
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      scope: normalizedScope,
+      prefix,
+      padding: parsedPadding,
+      startNumber: parsedStart,
+    },
+  };
+}

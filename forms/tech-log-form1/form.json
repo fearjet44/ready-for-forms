@@ -22,7 +22,6 @@
     "intent": "I certify that the flight and aircraft times, cycles, and entries on this Tech Log Form 1 are accurate and complete, and I intend to execute this electronic signature."
   },
   "serial": {
-    "scheme": "per-tail",
     "scopeField": "tail",
     "prefix": "{tail:3} ",
     "padding": 6,

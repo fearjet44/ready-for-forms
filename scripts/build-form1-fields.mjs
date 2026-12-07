@@ -169,7 +169,6 @@ const def = {
   },
   signing: { field: 'return_signature' },
   serial: {
-    scheme: 'per-tail',
     scopeField: 'tail',
     prefix: '{tail:3} ',
     padding: 6,

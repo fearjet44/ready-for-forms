@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { StorageError } from './serials.js';
+import { formatSerial, isDocumentScope, StorageError } from './serials.js';
 
 /**
  * Storage interface shared by every backend. All methods are async so the
@@ -34,6 +34,7 @@ import { StorageError } from './serials.js';
  *   ensureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
  *                                                               creates the scope only if missing; never changes an existing one
  *   getSerialScope(scope): Promise<SerialScope|null>
+ *   listSerialScopes(): Promise<SerialScopeSummary[]>
  *   allocateSerial({ scope, submissionId?, issuedBy? }): Promise<Serial>
  *   voidSerial({ scope, number, reason, voidedBy? }): Promise<Serial>
  *   listSerials({ scope }): Promise<Serial[]>
@@ -85,6 +86,7 @@ export const REPOSITORY_METHODS = [
   'configureSerialScope',
   'ensureSerialScope',
   'getSerialScope',
+  'listSerialScopes',
   'allocateSerial',
   'voidSerial',
   'listSerials',
@@ -387,6 +389,22 @@ export const mapScope = (r) =>
     padding: Number(r.padding),
     startNumber: Number(r.start_number),
     nextNumber: Number(r.next_number),
+  };
+
+export const SERIAL_SCOPE_SUMMARY_SELECT = `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number, sc.created_at, sc.updated_at,
+    (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+    (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+  FROM serial_scopes sc
+  ORDER BY CASE WHEN sc.scope = 'global' THEN 0 ELSE 1 END, sc.scope ASC`;
+
+export const mapScopeSummary = (r) =>
+  r && {
+    ...mapScope(r),
+    nextFormatted: formatSerial(r.prefix, Number(r.padding), Number(r.next_number)),
+    issuedCount: Number(r.issued_count ?? 0),
+    voidCount: Number(r.void_count ?? 0),
+    isDocumentScope: isDocumentScope(r.scope),
+    updatedAt: toIso(r.updated_at),
   };
 
 export const mapSerial = (r) =>
