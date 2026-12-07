@@ -90,7 +90,10 @@ for (const backend of batchBackends()) {
       const actions = audit.map((a) => a.action);
       assert.ok(actions.includes('user.pin_set'));
       assert.ok(actions.includes('user.pin_change'));
-      assert.doesNotMatch(JSON.stringify(audit), /567890|2468/);
+      const auditPayload = JSON.stringify(
+        audit.map(({ id, occurredAt, prevHash, entryHash, ...payload }) => payload),
+      );
+      assert.doesNotMatch(auditPayload, /567890|2468/);
     });
 
     it('Form 1 requires PIN + intent on submit, persists signer attribution, and skips PIN on preview', async () => {

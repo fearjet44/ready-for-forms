@@ -432,7 +432,10 @@ for (const backend of batchBackends()) {
         const settingsAudits = auditAll.filter((a) => a.action === 'settings.self_registration_update');
         assert.ok(settingsAudits.length >= 1);
 
-        const serializedAudit = JSON.stringify(auditAll);
+        // Exclude random SHA-256 chain hashes and row metadata so a 4-digit PIN cannot collide with hex substrings
+        const serializedAudit = JSON.stringify(
+          auditAll.map(({ id, occurredAt, prevHash, entryHash, ...payload }) => payload),
+        );
         for (const secret of ['Self.Viewer@example.com', 'new.pilot@example.com', 'pilot-self-passphrase', 'viewer-long-password', '4321']) {
           assert.equal(serializedAudit.includes(secret), false, `audit leaked ${secret}`);
         }
