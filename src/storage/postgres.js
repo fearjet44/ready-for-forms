@@ -679,6 +679,7 @@ export class PostgresRepository {
          AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = s.id AND upper(ser.formatted) LIKE '%' || upper($4) || '%'))
          AND ($5::timestamptz IS NULL OR s.created_at >= $5::timestamptz)
          AND ($6::timestamptz IS NULL OR s.created_at <= $6::timestamptz)
+         AND ($9::boolean IS NOT TRUE OR s.status = ANY($10::text[]))
        ORDER BY s.created_at DESC, s.id DESC LIMIT $7 OFFSET $8`,
       [
         formId || null,
