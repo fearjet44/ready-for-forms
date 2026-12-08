@@ -41,6 +41,7 @@
               <label for="fStatus">Status</label>
               <select id="fStatus">
                 <option value="">All statuses</option>
+                <option value="in_progress">in_progress</option>
                 <option value="submitted">submitted</option>
                 <option value="emailed">emailed</option>
                 <option value="void">void</option>
@@ -105,6 +106,29 @@
           </div>
         </div>
         <div id="detailMeta" class="fields" style="margin-bottom: 14px"></div>
+        <div id="detailStagesSection" hidden>
+          <div class="title-row" style="margin-top: 12px; margin-bottom: 8px">
+            <h3 style="margin: 0">Stage Signatures</h3>
+            <span id="detailStageBadge" class="pill"></span>
+          </div>
+          <div class="table-wrap" style="margin-bottom: 14px">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Stage</th>
+                  <th>Signer</th>
+                  <th>Signed At</th>
+                  <th>Fields Hash</th>
+                  <th>Prev Hash</th>
+                  <th>Stage Hash</th>
+                  <th>PDF SHA-256</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="detailStagesBody"></tbody>
+            </table>
+          </div>
+        </div>
         <h3 style="margin-top: 12px; margin-bottom: 8px">Audit Trail</h3>
         <div class="table-wrap">
           <table class="admin-table">

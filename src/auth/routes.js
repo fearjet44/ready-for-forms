@@ -401,7 +401,11 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
     [
       'GET',
       /^\/api\/audit\/verify$/,
-      adminHuman(async () => json(200, await repo.verifyAuditChain())),
+      adminHuman(async () => {
+        const auditReport = await repo.verifyAuditChain();
+        const stageChains = await repo.verifyStageChains();
+        return json(200, { ...auditReport, ok: auditReport.ok && stageChains.ok, stageChains });
+      }),
     ],
   ];
 }

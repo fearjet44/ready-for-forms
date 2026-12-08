@@ -31,6 +31,16 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  *   setSubmissionStatus(id, status): Promise<Submission>
  *   setSubmissionPdf(id, pdfSha256, signedPdf?): Promise<Submission> records the final (stamped) PDF hash and optional retained PDF bytes
  *   getSubmissionPdf(id): Promise<Buffer|null>                  returns the retained signed PDF bytes, if stored
+ *
+ * Multi-stage forms (submissions double as form instances; each signed stage is an append-only row):
+ *   updateSubmissionDraft({ id, tail?, data, actorUserId? }): Promise<Submission>          draft / in_progress only
+ *   recordStageSignature({ submissionId, expectedStageIndex, stageId, nextStageId, nextStatus, data, tail, signerUserId,
+ *     signerName, signedAt, signatureIntent, signatureSha256, signaturePng, stageData, fieldsHash, prevHash, stageHash,
+ *     pdfSha256, signedPdf, serialId?, auditDetails? }): Promise<{ submission, signature }>   one transaction; 409 on a stale stage
+ *   listSubmissionSignatures(submissionId): Promise<SubmissionSignature[]>                  metadata only, ordered by stage
+ *   getSubmissionStageSignaturePng(submissionId, stageIndex) / getSubmissionStagePdf(...): Promise<Buffer|null>
+ *   voidSubmission({ id, reason?, voidedBy }): Promise<Submission>                          draft discard, or signed + unserialized (reason required)
+ *   verifyStageChains(): Promise<{ ok, totalSubmissions, totalStages, checkedStages, brokenAt }>
  *   configureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
  *   ensureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
  *                                                               creates the scope only if missing; never changes an existing one
@@ -85,6 +95,13 @@ export const REPOSITORY_METHODS = [
   'setSubmissionStatus',
   'setSubmissionPdf',
   'getSubmissionPdf',
+  'updateSubmissionDraft',
+  'recordStageSignature',
+  'listSubmissionSignatures',
+  'getSubmissionStageSignaturePng',
+  'getSubmissionStagePdf',
+  'voidSubmission',
+  'verifyStageChains',
   'configureSerialScope',
   'ensureSerialScope',
   'getSerialScope',
@@ -152,7 +169,9 @@ export const REPOSITORY_METHODS = [
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
 export const SELF_REGISTRATION_ROLES = Object.freeze(['viewer', 'pilot', 'mechanic']);
-export const SUBMISSION_STATUSES = ['draft', 'submitted', 'emailed', 'void'];
+export const SUBMISSION_STATUSES = ['draft', 'in_progress', 'submitted', 'emailed', 'void'];
+/** Instances still being filled in (not yet fully signed, not voided). */
+export const OPEN_SUBMISSION_STATUSES = ['draft', 'in_progress'];
 export const SERIAL_STATUSES = ['issued', 'void'];
 export const MAX_VOID_REASON_LENGTH = 500;
 export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped'];
@@ -177,12 +196,14 @@ export const SIGNER_SELECT = `SELECT id, user_id, name, signature_sha256, create
 
 /** Submission columns returned by INSERT ... RETURNING without the PDF blob. */
 export const SUBMISSION_RETURNING = `id, form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256,
-  (signed_pdf IS NOT NULL) AS has_pdf, signer_name, signed_at, signature_intent, signature_sha256, created_at, updated_at`;
+  (signed_pdf IS NOT NULL) AS has_pdf, signer_name, signed_at, signature_intent, signature_sha256, created_at, updated_at,
+  stage_count, current_stage_index, current_stage_id, void_reason, voided_at, voided_by`;
 
 /** Submission metadata query (never selects signed_pdf bytes), joined with the latest serial. */
 export const SUBMISSION_SELECT = `SELECT s.id, s.form_id, s.form_version, s.template_sha256, s.user_id, s.tail, s.status, s.data,
     s.pdf_sha256, (s.signed_pdf IS NOT NULL) AS has_pdf,
     s.signer_name, s.signed_at, s.signature_intent, s.signature_sha256, s.created_at, s.updated_at,
+    s.stage_count, s.current_stage_index, s.current_stage_id, s.void_reason, s.voided_at, s.voided_by,
     (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial,
     (SELECT ser.status FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_status,
     (SELECT ser.scope FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_scope,
@@ -190,6 +211,12 @@ export const SUBMISSION_SELECT = `SELECT s.id, s.form_id, s.form_version, s.temp
     (SELECT ser.void_reason FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_void_reason,
     (SELECT ser.voided_at FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_voided_at
   FROM submissions s`;
+
+/** Signed-stage metadata (never the signature_png / signed_pdf blobs). */
+export const SUBMISSION_SIGNATURE_SELECT = `SELECT id, submission_id, stage_index, stage_id, signer_user_id, signer_name, signed_at,
+    signature_intent, signature_sha256, stage_data, fields_hash, prev_hash, stage_hash, pdf_sha256,
+    (signed_pdf IS NOT NULL) AS has_pdf, created_at
+  FROM submission_signatures`;
 
 /** Read migrations/<dialect>/NNN_name.sql in order. */
 export function loadMigrations(dialect) {
@@ -206,6 +233,16 @@ const toJsonOrNull = (v) => (v == null ? null : toJson(v));
 const toNum = (v) => (v == null ? null : Number(v));
 
 export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+/** Trim and validate a void reason (shared by serial and submission voiding). */
+export function normalizeVoidReason(reason, { required = true } = {}) {
+  const trimmed = String(reason ?? '').trim();
+  if (!trimmed && required) throw new StorageError('A void reason is required', { code: 'reason_required', status: 400 });
+  if (trimmed.length > MAX_VOID_REASON_LENGTH) {
+    throw new StorageError(`Void reason must be ${MAX_VOID_REASON_LENGTH} characters or fewer`, { code: 'reason_too_long', status: 400 });
+  }
+  return trimmed || null;
+}
 
 export const notFound = (what, id) => new StorageError(`${what} ${id} not found`, { code: 'not_found', status: 404 });
 
@@ -393,6 +430,32 @@ export const mapSubmission = (r) =>
     signatureSha256: r.signature_sha256 ?? null,
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
+    stageCount: Number(r.stage_count ?? 1),
+    currentStageIndex: Number(r.current_stage_index ?? 0),
+    currentStageId: r.current_stage_id ?? null,
+    voidReason: r.void_reason ?? null,
+    voidedAt: toIso(r.voided_at),
+    voidedBy: toNum(r.voided_by),
+  };
+
+export const mapSubmissionSignature = (r) =>
+  r && {
+    id: Number(r.id),
+    submissionId: Number(r.submission_id),
+    stageIndex: Number(r.stage_index),
+    stageId: r.stage_id,
+    signerUserId: toNum(r.signer_user_id),
+    signerName: r.signer_name,
+    signedAt: toIso(r.signed_at),
+    signatureIntent: r.signature_intent ?? null,
+    signatureSha256: r.signature_sha256,
+    stageData: toJson(r.stage_data),
+    fieldsHash: r.fields_hash,
+    prevHash: r.prev_hash ?? null,
+    stageHash: r.stage_hash,
+    pdfSha256: r.pdf_sha256,
+    hasPdf: Boolean(r.has_pdf),
+    createdAt: toIso(r.created_at),
   };
 
 export const mapScope = (r) =>

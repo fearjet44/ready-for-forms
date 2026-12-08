@@ -1,5 +1,6 @@
 import { file, json } from '../http.js';
 import { sha256, SUBMISSION_STATUSES } from '../storage/repository.js';
+import { verifySubmissionStageChain } from '../storage/stage-chain.js';
 
 const ID = '(\\d{1,12})';
 
@@ -69,6 +70,11 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
     signatureSha256: s.signatureSha256,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
+    stageCount: s.stageCount,
+    currentStageIndex: s.currentStageIndex,
+    currentStageId: s.currentStageId,
+    voidReason: s.voidReason,
+    voidedAt: s.voidedAt,
   });
 
   return [
@@ -105,10 +111,48 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
         const record = await repo.getSubmission(Number(id));
         if (!record) return json(404, { error: 'Record not found' });
         const audit = await repo.listAudit({ entityType: 'submission', entityId: record.id, limit: 100 });
+        const stages = await repo.listSubmissionSignatures(record.id);
         return json(200, {
           record: { ...record, formTitle: formTitle(record.formId) },
           audit,
+          stages,
+          stageVerification: verifySubmissionStageChain(record, stages),
         });
+      }),
+    ],
+    [
+      'GET',
+      new RegExp(`^/api/records/${ID}/stages/(\\d{1,3})/pdf$`),
+      recordsRead(async ({ auth }, [id, stageIndex]) => {
+        if (!repo) return json(503, { error: 'Records require a database' });
+        const record = await repo.getSubmission(Number(id));
+        if (!record) return json(404, { error: 'Record not found' });
+        const stages = await repo.listSubmissionSignatures(record.id);
+        const stage = stages.find((x) => x.stageIndex === Number(stageIndex));
+        if (!stage) return json(404, { error: 'Stage not found' });
+        const bytes = await repo.getSubmissionStagePdf(record.id, stage.stageIndex);
+        if (!bytes) return json(404, { error: 'No retained PDF for this stage' });
+        if (sha256(bytes) !== stage.pdfSha256) {
+          throw Object.assign(new Error('Stored PDF failed SHA-256 integrity check'), { status: 500, expose: true });
+        }
+        await repo.appendAudit({
+          actorUserId: auth.user.id,
+          action: 'record.stage_pdf.download',
+          entityType: 'submission',
+          entityId: record.id,
+          details: {
+            formId: record.formId,
+            stageId: stage.stageId,
+            stageIndex: stage.stageIndex,
+            pdfSha256: stage.pdfSha256,
+            ...(record.serial ? { serial: record.serial } : {}),
+            ...(auth.type === 'token' ? { via: 'api-token' } : {}),
+          },
+        });
+        const safeSerial = record.serial ? `-${record.serial.replace(/[^A-Za-z0-9._-]+/g, '-')}` : '';
+        const out = file(bytes, `${record.formId}${safeSerial}-record-${record.id}-${stage.stageId}.pdf`, { disposition: 'attachment' });
+        out.headers['X-PDF-SHA256'] = stage.pdfSha256;
+        return out;
       }),
     ],
     [

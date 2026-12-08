@@ -7,14 +7,21 @@ import {
   wholeNumberOk,
   forcedValues,
   serialStampText,
+  hasFormStages,
+  stageFieldMap,
+  stageSignerHint,
 } from '/logic.js';
 
 const params = new URLSearchParams(location.search);
 const formId = params.get('form');
+let instanceId = params.get('instance');
 const $ = (id) => document.getElementById(id);
 let cfg = { defaultTo: '' };
 let formDef = null;
+let currentUser = null;
+let instanceState = null;
 let lastUrl = null;
+let signedSerial = null;
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
 
 function appendAll(node, ...children) {
@@ -25,12 +32,10 @@ function appendAll(node, ...children) {
 const signaturePads = new Map();
 
 function applyConfig(config) {
-  $('send').textContent = submitLabel(config);
+  if (!hasFormStages(formDef)) $('send').textContent = submitLabel(config);
   $('mode').hidden = !(config && config.dryRun !== false);
 }
 
-// Safari restores pages from the back/forward cache and keeps old tabs alive; re-read the runtime DRY_RUN
-// so the label never shows a stale value after the server's DRY_RUN changes.
 const refreshConfig = async () => {
   try {
     const r = await fetch('/api/config', { cache: 'no-store' });
@@ -40,9 +45,16 @@ const refreshConfig = async () => {
 window.addEventListener('pageshow', (e) => { if (e.persisted) refreshConfig(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshConfig(); });
 
-async function main() {
+// Synchronous bindings before init()
+$('preview').addEventListener('click', () => { if (formDef) void run('render'); });
+$('send').addEventListener('click', () => { if (formDef) void run('submit'); });
+$('saveDraft').addEventListener('click', () => { if (formDef) void saveDraft(); });
+$('discardDraft').addEventListener('click', () => { if (formDef) void discardDraft(); });
+
+async function init() {
   const user = await requireAuth();
   if (!user) return;
+  currentUser = user;
   renderNav(user);
 
   let config;
@@ -72,6 +84,19 @@ async function main() {
     $('serialStamp').hidden = false;
     showSerial(null);
   }
+
+  if (hasFormStages(def)) {
+    if (instanceId) {
+      const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Instance not found');
+      instanceState = await res.json();
+    } else {
+      instanceState = buildFreshStageState(def);
+    }
+    renderStagedForm();
+    return;
+  }
+
   if (def.signing) {
     $('signHint').hidden = false;
     $('signHint').textContent = 'Creating the PDF signs this page with the Returning signature and issues its serial number. Preview PDF stays a DRAFT.';
@@ -79,24 +104,197 @@ async function main() {
     $('intentText').textContent = def.signing.intent || 'I intend to execute this electronic signature.';
     $('pinMissingHint').hidden = Boolean(user.hasPin);
   }
+  renderSingleStageFields(def);
+}
 
+function buildFreshStageState(def) {
+  const map = stageFieldMap(def);
+  return {
+    instance: null,
+    stages: def.stages.map((s, idx) => ({
+      id: s.id,
+      index: idx,
+      title: s.title || s.id,
+      state: idx === 0 ? 'active' : 'upcoming',
+      signature: s.signature,
+      roles: s.roles || ['admin', 'pilot', 'mechanic'],
+      deliver: s.deliver === true || idx === def.stages.length - 1,
+      requirePin: s.requirePin === true,
+      intent: s.intent || null,
+      allowSameSigner: s.allowSameSigner !== false,
+      fields: def.fields.filter((f) => map.get(f.name) === idx).map((f) => f.name),
+      signed: null,
+      signaturePng: null,
+    })),
+  };
+}
+
+function renderSingleStageFields(def) {
   const form = $('form');
   const gridFields = def.fields.filter((f) => f.grid);
   const sections = def.sections || [{ id: undefined, title: 'Fields' }];
-
   for (const section of sections) {
     const fields = def.fields.filter((f) => !f.grid && f.section === section.id);
     if (!fields.length) continue;
-    form.append(appendAll(el('section', { className: 'card' }), el('h2', { textContent: section.title }), appendAll(el('div', { className: 'fields' }), fields.map(renderField))));
+    form.append(appendAll(el('section', { className: 'card' }), el('h2', { textContent: section.title }), appendAll(el('div', { className: 'fields' }), fields.map((f) => renderField(f)))));
   }
   if (gridFields.length) form.append(renderGrid(def, gridFields));
   for (const f of def.fields) if (f.whenChecked) wireWhenChecked(f);
-
-  $('preview').addEventListener('click', () => run('render'));
-  $('send').addEventListener('click', () => run('submit'));
 }
 
-let signedSerial = null;
+function renderStagedForm() {
+  const def = formDef;
+  const { instance, stages } = instanceState;
+  const map = stageFieldMap(def);
+  const savedData = instance?.data || {};
+
+  signaturePads.clear();
+  $('form').replaceChildren();
+
+  if (instance?.serial) showSerial(instance.serial);
+  else if (def.serial) showSerial(null);
+
+  const stepper = $('stageStepper');
+  stepper.replaceChildren();
+  stepper.hidden = false;
+  for (const s of stages) {
+    const cls = s.state === 'signed' ? 'done' : s.state === 'active' ? 'active' : 'upcoming';
+    const meta = s.signed
+      ? `Signed by ${s.signed.signerName} · ${new Date(s.signed.signedAt).toLocaleString()}`
+      : s.state === 'active'
+        ? 'Active stage'
+        : 'Locked until previous stage';
+    stepper.append(
+      appendAll(
+        el('div', { className: `stage-step ${cls}` }),
+        el('div', { className: 'stage-step-num', textContent: s.signed ? '✓' : String(s.index + 1) }),
+        appendAll(
+          el('div'),
+          el('div', { className: 'stage-step-title', textContent: `Stage ${s.index + 1}: ${s.title}` }),
+          el('div', { className: 'stage-step-meta', textContent: meta }),
+        ),
+      ),
+    );
+  }
+
+  const sections = def.sections || [{ id: undefined, title: 'Fields' }];
+  for (const s of stages) {
+    const stageFields = def.fields.filter((f) => map.get(f.name) === s.index);
+    const locked = s.state !== 'active';
+
+    if (s.state === 'upcoming') {
+      const details = el('details', { className: 'card stage-upcoming-card' });
+      const summary = appendAll(
+        el('summary'),
+        el('span', { textContent: `Stage ${s.index + 1}: ${s.title}` }),
+        el('span', { className: 'pill amber', textContent: `Unlocks after Stage ${s.index}` }),
+      );
+      const body = el('div', { className: 'fields', style: 'margin-top: 12px' });
+      for (const f of stageFields.filter((x) => !x.grid)) body.append(renderField(f, { value: savedData[f.name], disabled: true }));
+      details.append(summary, body);
+      $('form').append(details);
+      continue;
+    }
+
+    const card = el('section', { className: `card${s.state === 'signed' ? ' stage-locked-card' : ''}` });
+    const headerRow = appendAll(
+      el('div', { className: 'title-row', style: 'margin-bottom: 10px' }),
+      appendAll(
+        el('div'),
+        el('div', { className: 'micro', textContent: `Stage ${s.index + 1} of ${stages.length}` }),
+        el('h2', { style: 'margin: 0', textContent: s.title }),
+      ),
+      el('span', {
+        className: `pill ${s.state === 'signed' ? 'green' : 'amber'}`,
+        textContent: s.state === 'signed' ? `Signed by ${s.signed.signerName}` : 'Active',
+      }),
+    );
+    card.append(headerRow);
+
+    const nonGrid = stageFields.filter((f) => !f.grid);
+    if (sections.length > 1) {
+      for (const sec of sections) {
+        const sub = nonGrid.filter((f) => f.section === sec.id);
+        if (!sub.length) continue;
+        if (sec.title) card.append(el('h3', { style: 'margin: 12px 0 8px', textContent: sec.title }));
+        card.append(appendAll(el('div', { className: 'fields' }), sub.map((f) => renderStageField(f, s, savedData, locked))));
+      }
+    } else {
+      card.append(appendAll(el('div', { className: 'fields' }), nonGrid.map((f) => renderStageField(f, s, savedData, locked))));
+    }
+    const gridFields = stageFields.filter((f) => f.grid);
+    if (gridFields.length) card.append(renderGrid(def, gridFields, { values: savedData, disabled: locked }));
+    $('form').append(card);
+  }
+
+  for (const f of def.fields) {
+    if (f.whenChecked && map.get(f.name) === (stages.find((s) => s.state === 'active')?.index ?? -1)) {
+      wireWhenChecked(f);
+    }
+  }
+
+  updateStageActionBar();
+}
+
+function renderStageField(f, stage, savedData, locked) {
+  if (f.widget === 'signature' && locked && stage.signaturePng) {
+    const wrap = el('div', { className: 'field full' });
+    wrap.append(
+      el('label', { textContent: f.label }),
+      el('img', { className: 'sig-preview-img', src: stage.signaturePng, alt: `${f.label} (locked)` }),
+    );
+    return wrap;
+  }
+  return renderField(f, { value: savedData[f.name], disabled: locked });
+}
+
+function updateStageActionBar() {
+  const { instance, stages } = instanceState;
+  const active = stages.find((s) => s.state === 'active') || null;
+  const open = !instance || instance.status === 'draft' || instance.status === 'in_progress';
+
+  if (!open || !active) {
+    $('sendHeading').textContent = `Instance ${instance?.status || 'closed'}`;
+    $('toRow').hidden = true;
+    $('signBlock').hidden = true;
+    $('saveDraft').hidden = true;
+    $('discardDraft').hidden = true;
+    $('preview').hidden = true;
+    $('send').hidden = true;
+    $('signHint').hidden = false;
+    $('signHint').textContent = instance?.status === 'void'
+      ? `This record was voided${instance.voidReason ? `: ${instance.voidReason}` : '.'}`
+      : 'All stages are signed.';
+    return;
+  }
+
+  const isFinal = active.index === stages.length - 1;
+  const delivers = isFinal || active.deliver;
+  $('sendHeading').textContent = `Stage ${active.index + 1}: ${active.title}`;
+  $('toRow').hidden = !delivers;
+  $('saveDraft').hidden = false;
+  $('saveDraft').textContent = instance?.status === 'in_progress' ? 'Save progress' : 'Save draft';
+
+  const canDiscard = instance?.status === 'draft' && (instance.userId === currentUser?.id || currentUser?.role === 'admin');
+  $('discardDraft').hidden = !canDiscard;
+
+  const needsSignBlock = Boolean(active.intent || active.requirePin);
+  $('signBlock').hidden = !needsSignBlock;
+  $('intentRow').hidden = !active.intent;
+  $('intentText').textContent = active.intent || '';
+  $('intentConfirm').checked = false;
+  $('pinRow').hidden = !active.requirePin;
+  $('pinMissingHint').hidden = !active.requirePin || Boolean(currentUser?.hasPin);
+
+  const hint = stageSignerHint(active, currentUser, stages);
+  $('signHint').hidden = hint.canSign;
+  $('signHint').textContent = hint.reason;
+  $('send').hidden = false;
+  $('send').disabled = !hint.canSign;
+  $('send').textContent = `Sign Stage ${active.index + 1}: ${active.title}`;
+  $('preview').hidden = false;
+}
+
 function showSerial(serial) {
   signedSerial = serial;
   $('serialValue').textContent = serialStampText(serial);
@@ -108,6 +306,7 @@ const inputNamed = (name) => $('form').querySelector(`[name="${CSS.escape(name)}
 
 function wireWhenChecked(f) {
   const box = inputNamed(f.name);
+  if (!box) return;
   const apply = () => {
     for (const { name, value, locked } of forcedValues(f, box.checked)) {
       const target = inputNamed(name);
@@ -118,23 +317,25 @@ function wireWhenChecked(f) {
     }
   };
   box.addEventListener('change', apply);
+  if (box.checked) apply();
 }
 
-/** Circled printed options as toggle buttons; the value lives in a hidden input for collectValues. */
-function renderChoice(f, { compact = false } = {}) {
-  const hidden = el('input', { type: 'hidden', name: f.name, value: '' });
+function renderChoice(f, { compact = false, value = '', disabled = false } = {}) {
+  const hidden = el('input', { type: 'hidden', name: f.name, value: value || '', disabled });
   const values = f.options.map((o) => o.value);
   const group = el('div', { className: `choice${compact ? ' compact' : ''}`, role: f.multiple ? 'group' : 'radiogroup', ariaLabel: f.label });
   const buttons = f.options.map((o) =>
-    el('button', { type: 'button', className: 'opt', textContent: o.label || o.value, role: f.multiple ? 'checkbox' : 'radio', ariaChecked: 'false' }),
+    el('button', { type: 'button', className: 'opt', textContent: o.label || o.value, role: f.multiple ? 'checkbox' : 'radio', ariaChecked: 'false', disabled }),
   );
   const sync = () => buttons.forEach((b, i) => b.setAttribute('aria-checked', String(choiceSelected(hidden.value, values[i]))));
   buttons.forEach((b, i) =>
     b.addEventListener('click', () => {
+      if (disabled) return;
       hidden.value = toggleChoice(hidden.value, values[i], { multiple: Boolean(f.multiple), options: values });
       sync();
     }),
   );
+  sync();
   return appendAll(group, hidden, buttons);
 }
 
@@ -144,37 +345,39 @@ function integerInput(f, props = {}) {
   return input;
 }
 
-function renderField(f) {
+function renderField(f, { value = undefined, disabled = false } = {}) {
   const id = `f_${f.name}`;
   const label = el('label', { htmlFor: id }, f.label, f.required ? el('span', { className: 'req', textContent: ' *' }) : null);
   const wrap = el('div', { className: `field${f.widget === 'multiline' || f.widget === 'signature' ? ' full' : ''}` });
 
   if (f.widget === 'checkbox') {
-    const input = el('input', { type: 'checkbox', id, name: f.name });
+    const input = el('input', { type: 'checkbox', id, name: f.name, checked: Boolean(value), disabled });
     return appendAll(wrap, el('label', { className: 'check' }, input, el('span', { textContent: f.label })));
   }
-  if (f.widget === 'signature') return appendAll(wrap, label, signaturePad(f, id));
-  if (f.widget === 'multiline') return appendAll(wrap, label, el('textarea', { id, name: f.name }));
+  if (f.widget === 'signature') return appendAll(wrap, label, signaturePad(f, id, { disabled }));
+  if (f.widget === 'multiline') return appendAll(wrap, label, el('textarea', { id, name: f.name, value: value ?? '', disabled }));
   if (f.widget === 'select') {
     const opts = f.options.map((o) => (typeof o === 'object' ? o : { value: o, label: o }));
-    return appendAll(wrap, label, appendAll(el('select', { id, name: f.name }), opts.map((o) => el('option', { value: o.value, textContent: o.label || o.value || '—' }))));
+    const sel = appendAll(el('select', { id, name: f.name, disabled }), opts.map((o) => el('option', { value: o.value, textContent: o.label || o.value || '—' })));
+    if (value != null) sel.value = String(value);
+    return appendAll(wrap, label, sel);
   }
   if (f.widget === 'radio') {
     return appendAll(
       wrap,
       label,
-      f.options.map((o) => el('label', { className: 'check' }, el('input', { type: 'radio', name: f.name, value: o.value }), el('span', { textContent: o.label || o.value }))),
+      f.options.map((o) => el('label', { className: 'check' }, el('input', { type: 'radio', name: f.name, value: o.value, checked: value === o.value, disabled }), el('span', { textContent: o.label || o.value }))),
     );
   }
 
-  if (f.widget === 'choice') return appendAll(wrap, label, renderChoice(f));
-  if (f.widget === 'integer') return appendAll(wrap, label, integerInput(f, { id }));
+  if (f.widget === 'choice') return appendAll(wrap, label, renderChoice(f, { value: value ?? '', disabled }));
+  if (f.widget === 'integer') return appendAll(wrap, label, integerInput(f, { id, value: value ?? '', disabled }));
 
-  const input = el('input', { type: f.widget === 'date' ? 'date' : 'text', id, name: f.name, autocomplete: 'off' });
+  const input = el('input', { type: f.widget === 'date' ? 'date' : 'text', id, name: f.name, value: value ?? '', autocomplete: 'off', disabled });
   return appendAll(wrap, label, input);
 }
 
-function renderGrid(def, fields) {
+function renderGrid(def, fields, { values = {}, disabled = false } = {}) {
   const byKey = new Map(fields.map((f) => [`${f.grid.row}:${f.grid.leg}`, f]));
   const legs = def.grid.legs;
   const head = appendAll(el('tr'), el('th', { textContent: '' }), Array.from({ length: legs }, (_, i) => el('th', { textContent: `Leg ${i + 1}` })));
@@ -189,12 +392,26 @@ function renderGrid(def, fields) {
     const tr = appendAll(el('tr'), el('th', { scope: 'row', textContent: row.label }));
     for (let leg = 1; leg <= legs; leg++) {
       const f = byKey.get(`${row.row}:${leg}`);
+      if (!f) {
+        tr.append(el('td'));
+        continue;
+      }
+      const val = values[f.name];
       let cell;
       if (f.widget === 'choice') cell = renderChoice(f, { compact: true });
-      else if (f.widget === 'integer') cell = integerInput(f, { ariaLabel: f.label });
+      else if (f.widget === 'integer') cell = integerInput(f, { ariaLabel: f.label, value: val ?? '', disabled });
       else if (f.widget === 'checkbox') {
-        cell = el('label', { className: 'cell-check' }, el('input', { type: 'checkbox', name: f.name, ariaLabel: f.label }));
-      } else cell = el('input', { type: 'text', name: f.name, autocomplete: 'off', ariaLabel: f.label });
+        cell = el('label', { className: 'cell-check' }, el('input', { type: 'checkbox', name: f.name, ariaLabel: f.label, checked: Boolean(val), disabled }));
+      } else cell = el('input', { type: 'text', name: f.name, autocomplete: 'off', ariaLabel: f.label, value: val ?? '', disabled });
+      if (f.widget === 'choice' && (val != null || disabled)) {
+        const hidden = cell.querySelector('input[type="hidden"]');
+        if (val != null) hidden.value = String(val);
+        hidden.disabled = disabled;
+        for (const [idx, b] of [...cell.querySelectorAll('button.opt')].entries()) {
+          b.disabled = disabled;
+          b.setAttribute('aria-checked', String(choiceSelected(hidden.value, f.options[idx].value)));
+        }
+      }
       tr.append(appendAll(el('td'), cell));
     }
     body.append(tr);
@@ -206,7 +423,7 @@ function renderGrid(def, fields) {
   );
 }
 
-function signaturePad(f, id) {
+function signaturePad(f, id, { disabled = false } = {}) {
   const canvas = el('canvas', { id, className: 'sigpad' });
   const ctx = canvas.getContext('2d');
   let drawing = false;
@@ -234,27 +451,29 @@ function signaturePad(f, id) {
     const r = canvas.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
   };
-  canvas.addEventListener('pointerdown', (e) => {
-    if (uploadedPng) uploadedPng = '';
-    drawing = true;
-    canvas.setPointerCapture(e.pointerId);
-    ctx.beginPath();
-    ctx.moveTo(...pos(e));
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!drawing) return;
-    ctx.lineTo(...pos(e));
-    ctx.stroke();
-    dirty = true;
-  });
-  const end = () => (drawing = false);
-  canvas.addEventListener('pointerup', end);
-  canvas.addEventListener('pointercancel', end);
+  if (!disabled) {
+    canvas.addEventListener('pointerdown', (e) => {
+      if (uploadedPng) uploadedPng = '';
+      drawing = true;
+      canvas.setPointerCapture(e.pointerId);
+      ctx.beginPath();
+      ctx.moveTo(...pos(e));
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drawing) return;
+      ctx.lineTo(...pos(e));
+      ctx.stroke();
+      dirty = true;
+    });
+    const end = () => (drawing = false);
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  }
   requestAnimationFrame(resize);
 
-  const fileInput = el('input', { type: 'file', accept: SIGNATURE_IMAGE_ACCEPT, hidden: true });
-  const upload = el('button', { type: 'button', className: 'link', textContent: 'Upload image' });
-  const clear = el('button', { type: 'button', className: 'link', textContent: 'Clear' });
+  const fileInput = el('input', { type: 'file', accept: SIGNATURE_IMAGE_ACCEPT, hidden: true, disabled });
+  const upload = el('button', { type: 'button', className: 'link', textContent: 'Upload image', disabled });
+  const clear = el('button', { type: 'button', className: 'link', textContent: 'Clear', disabled });
   upload.addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
@@ -274,35 +493,103 @@ function signaturePad(f, id) {
     fileInput.value = '';
     resize();
   });
-  signaturePads.set(f.name, () => uploadedPng || (dirty ? canvas.toDataURL('image/png') : ''));
+  if (!disabled) signaturePads.set(f.name, () => uploadedPng || (dirty ? canvas.toDataURL('image/png') : ''));
   return appendAll(
     el('div'),
     canvas,
     fileInput,
     appendAll(
       el('div', { className: 'sig-actions' }),
-      el('span', { textContent: 'Sign with finger, Apple Pencil, or image file' }),
-      appendAll(el('span', { className: 'sig-btns' }), upload, clear),
+      el('span', { textContent: disabled ? 'Locked until this stage is active' : 'Sign with finger, Apple Pencil, or image file' }),
+      disabled ? null : appendAll(el('span', { className: 'sig-btns' }), upload, clear),
     ),
   );
 }
 
-function collectValues() {
+function collectValues({ activeStageIndex = null } = {}) {
+  const map = activeStageIndex != null ? stageFieldMap(formDef) : null;
+  const allow = (name) => map == null || map.get(name) === activeStageIndex;
   const values = {};
   for (const input of $('form').querySelectorAll('input, textarea, select')) {
+    if (!input.name || !allow(input.name)) continue;
     if (input.type === 'checkbox') values[input.name] = input.checked;
     else if (input.type === 'radio') {
       if (input.checked) values[input.name] = input.value;
     } else if (input.value.trim()) values[input.name] = input.value;
   }
   for (const [name, get] of signaturePads) {
+    if (!allow(name)) continue;
     const v = get();
     if (v) values[name] = v;
   }
   return values;
 }
 
+function syncUrlInstance(id) {
+  instanceId = String(id);
+  const url = new URL(location.href);
+  url.searchParams.set('instance', instanceId);
+  history.replaceState(null, '', url.toString());
+}
+
+async function saveDraft() {
+  const active = instanceState?.stages.find((s) => s.state === 'active');
+  if (!active) return;
+  const btns = [$('saveDraft'), $('discardDraft'), $('preview'), $('send')];
+  btns.forEach((b) => (b.disabled = true));
+  showStatus(null);
+  try {
+    const values = collectValues({ activeStageIndex: active.index });
+    const res = instanceId
+      ? await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ values }),
+        })
+      : await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ values }),
+        });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
+    instanceState = j;
+    syncUrlInstance(j.instance.id);
+    updateStageActionBar();
+    showStatus('ok', `Saved ${j.instance.status === 'in_progress' ? 'progress' : 'draft'} (#${j.instance.id}).`);
+  } catch (err) {
+    showStatus('err', err.message);
+  } finally {
+    btns.forEach((b) => (b.disabled = false));
+    updateStageActionBar();
+  }
+}
+
+async function discardDraft() {
+  if (!instanceId) return;
+  const btns = [$('saveDraft'), $('discardDraft'), $('preview'), $('send')];
+  btns.forEach((b) => (b.disabled = true));
+  showStatus(null);
+  try {
+    const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/discard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
+    instanceState.instance = j.instance;
+    updateStageActionBar();
+    showStatus('ok', `Draft #${j.instance.id} discarded.`);
+  } catch (err) {
+    showStatus('err', err.message);
+    btns.forEach((b) => (b.disabled = false));
+    updateStageActionBar();
+  }
+}
+
 async function run(action) {
+  if (hasFormStages(formDef)) return runStaged(action);
   const buttons = [$('preview'), $('send')];
   buttons.forEach((b) => (b.disabled = true));
   showStatus(null);
@@ -338,34 +625,106 @@ async function run(action) {
       return showStatus('ok', 'Preview opened in a new tab.');
     }
     const j = await res.json();
-    if (j.pdfBase64) {
-      if (lastUrl) URL.revokeObjectURL(lastUrl);
-      const bin = Uint8Array.from(atob(j.pdfBase64), (ch) => ch.charCodeAt(0));
-      lastUrl = URL.createObjectURL(new Blob([bin], { type: 'application/pdf' }));
-      $('dl').href = lastUrl;
-      $('dl').download = j.filename;
-      $('dl').hidden = false;
-    }
+    if (j.pdfBase64) setPdfDownload(j.pdfBase64, j.filename);
     if (j.serial) showSerial(j.serial);
     if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
     const signed = j.serial ? `Signed – serial ${j.serial}. Reload the page to start a new one.\n` : '';
-    showStatus(
-      'ok',
-      signed +
-      (j.dryRun
-        ? `DRY RUN – nothing sent. Would email: ${(j.wouldEmail || []).join(', ') || '(none)'}\nSubject: ${j.subject}`
-        : j.emailed && j.emailed.length
-          ? `Sent to ${j.emailed.join(', ')}\nSubject: ${j.subject}`
-          : 'PDF ready – not emailed (no address). Download it below.'),
-    );
+    showStatus('ok', signed + deliverySummary(j));
   } catch (err) {
     showStatus('err', err.message);
   } finally {
     buttons.forEach((b) => (b.disabled = false));
     if (action === 'submit' && $('signPin')) $('signPin').value = '';
     // A signed page has its number; signing again would issue a second one.
-    if (signedSerial) $('send').disabled = true;
+    if (!hasFormStages(formDef)) {
+      if (signedSerial) $('send').disabled = true;
+    }
   }
+}
+
+async function runStaged(action) {
+  const active = instanceState?.stages.find((s) => s.state === 'active');
+  if (!active) return;
+  const buttons = [$('saveDraft'), $('discardDraft'), $('preview'), $('send')];
+  buttons.forEach((b) => (b.disabled = true));
+  showStatus(null);
+  try {
+    const values = collectValues({ activeStageIndex: active.index });
+    if (action === 'render') {
+      if (!instanceId) {
+        const created = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ values }),
+        });
+        const cj = await created.json().catch(() => ({}));
+        if (!created.ok) throw new Error(cj.error || `Request failed (${created.status})`);
+        instanceState = cj;
+        syncUrlInstance(cj.instance.id);
+      }
+      const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/render`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Request failed (${res.status})`);
+      window.open(URL.createObjectURL(await res.blob()), '_blank');
+      updateStageActionBar();
+      return showStatus('ok', 'Preview opened in a new tab.');
+    }
+
+    if (active.intent && !$('intentConfirm').checked) {
+      throw new Error('Confirm the signature intent statement before signing.');
+    }
+    const pin = $('signPin').value.trim();
+    if (active.requirePin && !pin) throw new Error('Enter your signing PIN.');
+
+    const body = { values, intentConfirmed: Boolean($('intentConfirm').checked) };
+    if (pin) body.pin = pin;
+    if (active.deliver || active.index === instanceState.stages.length - 1) body.to = $('to').value;
+    if (!instanceId) body.sign = true;
+
+    const endpoint = instanceId
+      ? `/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/stages/${encodeURIComponent(active.id)}/sign`
+      : `/api/forms/${encodeURIComponent(formId)}/instances`;
+    const res = await authFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (j.pdfBase64) setPdfDownload(j.pdfBase64, j.filename || `${formId}-stage-${active.index + 1}.pdf`);
+    if (j.serial) showSerial(j.serial);
+    if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
+
+    syncUrlInstance(j.submissionId);
+    const detail = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
+    if (detail.ok) instanceState = await detail.json();
+    renderStagedForm();
+    const prefix = `Signed Stage ${active.index + 1} (${active.title})${j.serial ? ` · Serial ${j.serial}` : ''}.`;
+    showStatus('ok', j.delivered ? `${prefix}\n${deliverySummary(j)}` : `${prefix} Next stage unlocked.`);
+  } catch (err) {
+    showStatus('err', err.message);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+    if ($('signPin')) $('signPin').value = '';
+    if (hasFormStages(formDef) && instanceState) updateStageActionBar();
+  }
+}
+
+function setPdfDownload(pdfBase64, filename) {
+  if (lastUrl) URL.revokeObjectURL(lastUrl);
+  const bin = Uint8Array.from(atob(pdfBase64), (ch) => ch.charCodeAt(0));
+  lastUrl = URL.createObjectURL(new Blob([bin], { type: 'application/pdf' }));
+  $('dl').href = lastUrl;
+  $('dl').download = filename;
+  $('dl').hidden = false;
+}
+
+function deliverySummary(j) {
+  if (j.dryRun) return `DRY RUN – nothing sent. Would email: ${(j.wouldEmail || []).join(', ') || '(none)'}\nSubject: ${j.subject}`;
+  if (j.emailed && j.emailed.length) return `Sent to ${j.emailed.join(', ')}\nSubject: ${j.subject}`;
+  return 'PDF ready – not emailed (no address). Download it below.';
 }
 
 function showStatus(kind, text = '') {
@@ -374,4 +733,4 @@ function showStatus(kind, text = '') {
   s.textContent = text;
 }
 
-main().catch((err) => showStatus('err', err.message));
+void init();

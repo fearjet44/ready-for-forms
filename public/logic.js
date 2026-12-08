@@ -48,3 +48,60 @@ export function forcedValues(field, checked) {
 // Serial stamp shown on the page: DRAFT until the server issues a number at signing.
 export const DRAFT_SERIAL = 'DRAFT';
 export const serialStampText = (serial) => serial || DRAFT_SERIAL;
+
+// Multi-stage form helpers (pure; shared by fill, index, and records pages).
+export function hasFormStages(def) {
+  return Array.isArray(def?.stages) && def.stages.length > 0;
+}
+
+export function stageFieldMap(def) {
+  const map = new Map();
+  if (!hasFormStages(def)) return map;
+  for (const [idx, s] of def.stages.entries()) {
+    const sections = new Set(Array.isArray(s.sections) ? s.sections : []);
+    const explicit = new Set(Array.isArray(s.fields) ? s.fields : []);
+    for (const f of def.fields || []) {
+      if (explicit.has(f.name) || (f.section !== undefined && sections.has(f.section))) {
+        if (!map.has(f.name)) map.set(f.name, idx);
+      }
+    }
+  }
+  return map;
+}
+
+export function statusPillKind(status) {
+  if (status === 'submitted' || status === 'emailed') return 'green';
+  if (status === 'void') return 'red';
+  return 'amber';
+}
+
+export function stageSignerHint(stage, user, allStages = []) {
+  if (!stage) return { canSign: false, reason: 'No active stage.' };
+  if (Array.isArray(stage.roles) && user?.role && !stage.roles.includes(user.role)) {
+    return { canSign: false, reason: `Your role (${user.role}) cannot sign this stage. Required: ${stage.roles.join(', ')}.` };
+  }
+  if (stage.allowSameSigner === false && user?.id != null) {
+    const priorSame = allStages.some((s) => s.index < stage.index && s.signed && s.signed.signerUserId === user.id);
+    if (priorSame) {
+      return { canSign: false, reason: 'This stage must be signed by a different person than an earlier stage.' };
+    }
+  }
+  return { canSign: true, reason: '' };
+}
+
+export function instanceProgressText(inst) {
+  if (!inst) return '';
+  const total = Number(inst.stageCount || 1);
+  const signed = Number(inst.signedCount || 0);
+  if (inst.status === 'draft') return `Draft · 0 / ${total} signed`;
+  const next = inst.currentStageTitle ? ` — Next: ${inst.currentStageTitle}` : '';
+  return `${signed} / ${total} signed${next}`;
+}
+
+export function canContinueInstance(user) {
+  return ['admin', 'pilot', 'mechanic'].includes(user?.role);
+}
+
+export function isUnserializedVoidable(record, { canVoid } = {}) {
+  return Boolean(canVoid && record && !record.serial && record.status !== 'void' && record.status !== 'draft');
+}

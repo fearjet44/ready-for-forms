@@ -1,10 +1,12 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
-import { canVoidSerial, validateVoidSerialInput } from '/configure/configure-logic.js';
+import { canVoidSerial, MAX_VOID_REASON_LENGTH, validateVoidSerialInput } from '/configure/configure-logic.js';
+import { canContinueInstance, isUnserializedVoidable, statusPillKind } from '/logic.js';
 
 const $ = (id) => document.getElementById(id);
 
 let canVoid = false;
+let currentUser = null;
 let activeDetailId = null;
 let voidModalState = null;
 
@@ -37,8 +39,14 @@ function isVoidableRecord(r) {
   return Boolean(canVoid && r?.serial && r?.serialStatus === 'issued' && r?.serialScope && r?.serialNumber != null);
 }
 
+function canVoidAnyRecord(r) {
+  return isVoidableRecord(r) || isUnserializedVoidable(r, { canVoid });
+}
+
 function openVoidModal(record, triggerEl = null) {
+  const hasSerial = isVoidableRecord(record);
   voidModalState = {
+    mode: hasSerial ? 'serial' : 'submission',
     scope: record.serialScope,
     number: record.serialNumber,
     formatted: record.serial,
@@ -49,8 +57,11 @@ function openVoidModal(record, triggerEl = null) {
   $('voidModalForm').reset();
   clearFieldInvalid('voidReason');
   setMsg($('voidModalMsg'), '', '');
-  $('voidModalTitle').textContent = `Void serial ${record.serial}`;
-  $('voidModalDesc').textContent = `Scope: ${record.serialScope} (#${record.serialNumber}). Record #${record.id} will also be marked void.`;
+  $('voidModalTitle').textContent = hasSerial ? `Void serial ${record.serial}` : `Void record #${record.id}`;
+  $('voidModalDesc').textContent = hasSerial
+    ? `Scope: ${record.serialScope} (#${record.serialNumber}). Record #${record.id} will also be marked void.`
+    : `Form: ${record.formTitle || record.formId}. This record will be permanently marked void.`;
+  $('voidModalSubmitBtn').textContent = hasSerial ? 'Void serial permanently' : 'Void record permanently';
   $('voidModalSubmitBtn').disabled = false;
   $('voidModalCancelBtn').disabled = false;
   $('voidSerialModal').hidden = false;
@@ -143,6 +154,17 @@ function renderRecords(records) {
     viewBtn.addEventListener('click', () => openDetail(r.id));
     actTd.append(viewBtn);
 
+    if ((r.status === 'draft' || r.status === 'in_progress') && canContinueInstance(currentUser)) {
+      const contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.className = 'secondary small';
+      contBtn.textContent = 'Continue';
+      contBtn.addEventListener('click', () => {
+        location.assign(`/fill.html?form=${encodeURIComponent(r.formId)}&instance=${encodeURIComponent(r.id)}`);
+      });
+      actTd.append(contBtn);
+    }
+
     if (r.hasPdf) {
       const pdfBtn = document.createElement('button');
       pdfBtn.type = 'button';
@@ -152,7 +174,7 @@ function renderRecords(records) {
       actTd.append(pdfBtn);
     }
 
-    if (isVoidableRecord(r)) {
+    if (canVoidAnyRecord(r)) {
       const voidBtn = document.createElement('button');
       voidBtn.type = 'button';
       voidBtn.className = 'danger small';
@@ -163,7 +185,7 @@ function renderRecords(records) {
 
     const shortHash = r.pdfSha256 ? `${r.pdfSha256.slice(0, 12)}…` : '—';
     const serialText = r.serial ? (r.serialStatus === 'void' ? `${r.serial} (void)` : r.serial) : '—';
-    const statusKind = r.status === 'submitted' || r.status === 'emailed' ? 'green' : r.status === 'void' ? 'red' : 'amber';
+    const statusKind = statusPillKind(r.status);
 
     tr.append(
       cell(String(r.id), 'mono'),
@@ -186,13 +208,13 @@ async function openDetail(id) {
     const res = await authFetch(`/api/records/${id}`);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return setMsg($('recordsMsg'), 'err', body.error || 'Could not load record');
-    renderDetail(body.record, body.audit || []);
+    renderDetail(body.record, body.audit || [], body.stages || [], body.stageVerification || null);
   } catch (err) {
     if (!err.authRequired) setMsg($('recordsMsg'), 'err', err.message);
   }
 }
 
-function renderDetail(record, audit) {
+function renderDetail(record, audit, stages = [], stageVerification = null) {
   activeDetailId = record.id;
   $('detailTitle').textContent = `Record #${record.id} — ${record.formTitle || record.formId}`;
   const dlBtn = $('detailDownloadBtn');
@@ -200,20 +222,23 @@ function renderDetail(record, audit) {
   dlBtn.onclick = record.hasPdf ? () => downloadPdf(record.id) : null;
 
   const voidBtn = $('detailVoidBtn');
-  const voidable = isVoidableRecord(record);
+  const voidable = canVoidAnyRecord(record);
   voidBtn.hidden = !voidable;
+  voidBtn.textContent = isVoidableRecord(record) ? 'Void serial' : 'Void record';
   voidBtn.onclick = voidable ? () => openVoidModal(record, voidBtn) : null;
 
   const meta = $('detailMeta');
   meta.replaceChildren();
+  const voidReasonVal = record.voidReason || record.serialVoidReason;
+  const voidedAtVal = record.voidedAt || record.serialVoidedAt;
   const pairs = [
     ['Status', record.status],
     ['Tail', record.tail || '—'],
     ['Serial', record.serial ? `${record.serial}${record.serialStatus === 'void' ? ' (void)' : ''}` : '—'],
-    ...(record.serialStatus === 'void'
+    ...(record.serialStatus === 'void' || record.status === 'void'
       ? [
-          ['Void reason', record.serialVoidReason || '—'],
-          ['Voided at', record.serialVoidedAt ? new Date(record.serialVoidedAt).toLocaleString() : '—'],
+          ['Void reason', voidReasonVal || '—'],
+          ['Voided at', voidedAtVal ? new Date(voidedAtVal).toLocaleString() : '—'],
         ]
       : []),
     ['Signer', record.signerName || '—'],
@@ -247,6 +272,45 @@ function renderDetail(record, audit) {
     meta.append(box);
   }
 
+  const stagesSection = $('detailStagesSection');
+  const stagesBody = $('detailStagesBody');
+  stagesBody.replaceChildren();
+  if (stages.length > 0) {
+    stagesSection.hidden = false;
+    const badge = $('detailStageBadge');
+    const verified = stageVerification ? stageVerification.ok !== false : true;
+    badge.className = `pill ${verified ? 'green' : 'red'}`;
+    badge.textContent = verified ? 'Verified' : 'Tampered';
+    for (const s of stages) {
+      const tr = document.createElement('tr');
+      const actTd = document.createElement('td');
+      actTd.className = 'row-actions';
+      if (s.hasPdf) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'small';
+        btn.textContent = 'PDF';
+        btn.addEventListener('click', () => downloadPdf(record.id, s.stageIndex));
+        actTd.append(btn);
+      } else {
+        actTd.textContent = '—';
+      }
+      tr.append(
+        cell(`#${s.stageIndex + 1} (${s.stageId})`, 'mono'),
+        cell(s.signerName || '—'),
+        cell(s.signedAt ? new Date(s.signedAt).toLocaleString() : '—', 'mono'),
+        codeCell(s.fieldsHash ? `${s.fieldsHash.slice(0, 10)}…` : '—', s.fieldsHash || ''),
+        codeCell(s.prevHash ? `${s.prevHash.slice(0, 10)}…` : '—', s.prevHash || ''),
+        codeCell(s.stageHash ? `${s.stageHash.slice(0, 10)}…` : '—', s.stageHash || ''),
+        codeCell(s.pdfSha256 ? `${s.pdfSha256.slice(0, 10)}…` : '—', s.pdfSha256 || ''),
+        actTd,
+      );
+      stagesBody.append(tr);
+    }
+  } else {
+    stagesSection.hidden = true;
+  }
+
   const auditBody = $('detailAuditBody');
   auditBody.replaceChildren();
   for (const a of audit) {
@@ -265,10 +329,11 @@ function renderDetail(record, audit) {
   $('detailCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-async function downloadPdf(id) {
+async function downloadPdf(id, stageIndex = null) {
   setMsg($('recordsMsg'), '', '');
   try {
-    const res = await authFetch(`/api/records/${id}/pdf`);
+    const path = stageIndex == null ? `/api/records/${id}/pdf` : `/api/records/${id}/stages/${stageIndex}/pdf`;
+    const res = await authFetch(path);
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       return setMsg($('recordsMsg'), 'err', body.error || 'Could not download PDF');
@@ -313,15 +378,35 @@ $('voidModalForm').addEventListener('submit', async (e) => {
   setMsg($('voidModalMsg'), '', '');
   clearFieldInvalid('voidReason');
 
-  const check = validateVoidSerialInput({
-    scope: voidModalState.scope,
-    number: voidModalState.number,
-    reason: $('voidReason').value,
-  });
-  if (!check.ok) {
-    markFieldInvalid(check.field);
-    setMsg($('voidModalMsg'), 'err', check.message);
-    return;
+  let endpoint;
+  let payload;
+  if (voidModalState.mode === 'serial') {
+    const check = validateVoidSerialInput({
+      scope: voidModalState.scope,
+      number: voidModalState.number,
+      reason: $('voidReason').value,
+    });
+    if (!check.ok) {
+      markFieldInvalid(check.field);
+      setMsg($('voidModalMsg'), 'err', check.message);
+      return;
+    }
+    endpoint = '/api/admin/serials/void';
+    payload = check.value;
+  } else {
+    const reason = String($('voidReason').value || '').trim();
+    if (!reason) {
+      markFieldInvalid('voidReason');
+      setMsg($('voidModalMsg'), 'err', 'A void reason is required.');
+      return;
+    }
+    if (reason.length > MAX_VOID_REASON_LENGTH) {
+      markFieldInvalid('voidReason');
+      setMsg($('voidModalMsg'), 'err', `Void reason must be ${MAX_VOID_REASON_LENGTH} characters or fewer.`);
+      return;
+    }
+    endpoint = `/api/admin/submissions/${voidModalState.submissionId}/void`;
+    payload = { reason };
   }
 
   const refreshId = activeDetailId;
@@ -329,23 +414,27 @@ $('voidModalForm').addEventListener('submit', async (e) => {
   $('voidModalSubmitBtn').disabled = true;
   $('voidModalCancelBtn').disabled = true;
   try {
-    const res = await authFetch('/api/admin/serials/void', {
+    const res = await authFetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(check.value),
+      body: JSON.stringify(payload),
     });
     const parsed = await parseApiResponse(res);
-    if (!parsed.ok || !parsed.isJson || !parsed.data?.serial) {
-      setMsg($('voidModalMsg'), 'err', formatAdminApiError(parsed, 'Could not void serial'));
+    if (!parsed.ok || !parsed.isJson || (!parsed.data?.serial && !parsed.data?.submission)) {
+      setMsg($('voidModalMsg'), 'err', formatAdminApiError(parsed, 'Could not void record'));
       return;
     }
     const v = parsed.data.serial;
+    const sub = parsed.data.submission;
     closeVoidModal();
     await loadRecords();
     if (refreshId != null && !$('detailCard').hidden) {
       await openDetail(refreshId);
     }
-    setMsg($('recordsMsg'), 'ok', `Voided serial ${v.formatted} permanently. Reason: "${v.voidReason}".`, { scroll: true });
+    const okMsg = v
+      ? `Voided serial ${v.formatted} permanently. Reason: "${v.voidReason}".`
+      : `Voided record #${sub.id} permanently. Reason: "${sub.voidReason}".`;
+    setMsg($('recordsMsg'), 'ok', okMsg, { scroll: true });
   } catch (err) {
     if (!err.authRequired) setMsg($('voidModalMsg'), 'err', err.message || 'Could not void serial');
   } finally {
@@ -399,6 +488,7 @@ async function init() {
     }
 
     canVoid = canVoidSerial(authState);
+    currentUser = authState.user;
     renderNav(authState.user);
     await loadFormsFilter();
     applySearchParamsFromUrl();

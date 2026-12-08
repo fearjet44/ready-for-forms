@@ -26,11 +26,12 @@
           <strong id="serialValue">DRAFT</strong>
         </div>
       </div>
+      <div id="stageStepper" class="stage-stepper" hidden aria-live="polite"></div>
       <form id="form" novalidate></form>
       <section class="card">
         <div class="micro">Dispatch &amp; Return to Service Sign-Off</div>
-        <h2>Send</h2>
-        <div class="fields">
+        <h2 id="sendHeading">Send</h2>
+        <div id="toRow" class="fields">
           <div class="field full">
             <label for="to">Email to (one or more addresses, comma-separated; leave blank to only download)</label>
             <input id="to" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com" />
@@ -40,17 +41,19 @@
         <div id="signBlock" class="sign-block" hidden>
           <p id="pinMissingHint" class="hint" hidden>No signing PIN configured yet. <a href="/account.html">Set your PIN on Account</a> before signing.</p>
           <div class="sign-block-grid">
-            <label class="check">
+            <label id="intentRow" class="check">
               <input id="intentConfirm" type="checkbox" />
               <span id="intentText"></span>
             </label>
-            <div class="field">
+            <div id="pinRow" class="field">
               <label for="signPin">Signing PIN (4–8 digits)</label>
               <input id="signPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="Enter PIN" />
             </div>
           </div>
         </div>
         <div class="actions" style="margin-top: 14px">
+          <button type="button" class="secondary" id="saveDraft" hidden>Save draft</button>
+          <button type="button" class="danger secondary" id="discardDraft" hidden>Discard draft</button>
           <button type="button" class="secondary" id="preview">Preview PDF</button>
           <button type="button" id="send">Create PDF (dry run)</button>
           <a id="dl" hidden><button type="button" class="secondary">Download PDF</button></a>

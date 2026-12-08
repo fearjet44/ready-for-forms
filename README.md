@@ -380,10 +380,13 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
 - **Done:** M0 foundation; Form 1 test-drive fixes (single-select circled options, pax/cargo,
   Returning signature, and the DRAFT/serial stamp); Batch Signing; M1 (logins, signing PINs
   with lockout, explicit intent, PDF flattening, canonical SHA-256 audit hash-chain + verifier,
-  and immutable PDF retention with `/records/`); and M2 (org-level serial scheme and per-tail
-  START on `/configure/`, plus MFA-gated serial void UI on `/configure/` and `/records/`).
-- **Next:** Multi-step / multi-signature forms with a linked Release form that shares the
-  page's serial; M3 form setup and formulas; M4 full Tech Log and CSV export. Pluggable delivery
+  and immutable PDF retention with `/records/`); M2 (org-level serial scheme and per-tail
+  START on `/configure/`, plus MFA-gated serial void UI on `/configure/` and `/records/`); and
+  Multi-stage forms (unsigned drafts, per-stage `roles`/`allowSameSigner`/`deliver`, single
+  serial allocation at Stage 1, re-render from clean template with locked stage signatures,
+  append-only hash-chained `submission_signatures`, and per-stage PDF downloads).
+- **Next:** Linked forms sharing a lockstep serial + separate Release form; M3 form setup
+  and formulas; M4 full Tech Log and CSV export. Pluggable delivery
   destinations (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the
   Later milestone.
 

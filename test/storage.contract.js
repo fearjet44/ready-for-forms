@@ -3,6 +3,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { REPOSITORY_METHODS } from '../src/storage/repository.js';
 import { StorageError } from '../src/storage/serials.js';
+import { computeStageFieldsHash, computeStageHash } from '../src/storage/stage-chain.js';
 
 /**
  * @param {string} name
@@ -836,6 +837,212 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
 
         await assert.rejects(repo.setAppSetting('', { a: 1 }), (e) => e.code === 'invalid_setting');
         await assert.rejects(repo.setAppSetting('x', ['not-an-object']), (e) => e.code === 'invalid_setting');
+      });
+    });
+
+    describe('multi-stage submissions & stage signatures', () => {
+      it('supports drafts, in-progress stage signing, append-only signatures, voiding, and stage chain verification', async () => {
+        const signer1 = await repo.createUser({ email: 'stage1@example.com', displayName: 'Stage One', role: 'mechanic' });
+        const signer2 = await repo.createUser({ email: 'stage2@example.com', displayName: 'Stage Two', role: 'admin' });
+        await repo.upsertForm({ id: 'staged-contract', title: 'Staged Contract', version: 1, templateSha256: 'c'.repeat(64) });
+
+        const draft = await repo.createSubmission({
+          formId: 'staged-contract',
+          formVersion: 1,
+          templateSha256: 'c'.repeat(64),
+          userId: signer1.id,
+          tail: 'N700AB',
+          status: 'draft',
+          data: { tail: 'N700AB' },
+          stageCount: 2,
+          currentStageIndex: 0,
+          currentStageId: 'inspect',
+        });
+        assert.equal(draft.status, 'draft');
+        assert.equal(draft.stageCount, 2);
+        assert.equal(draft.currentStageIndex, 0);
+        assert.equal(draft.currentStageId, 'inspect');
+        assert.deepEqual(await repo.getSubmission(draft.id), draft);
+
+        const updatedDraft = await repo.updateSubmissionDraft({
+          id: draft.id,
+          tail: 'N701AB',
+          data: { tail: 'N701AB', findings: 'Clean' },
+          actorUserId: signer1.id,
+        });
+        assert.equal(updatedDraft.tail, 'N701AB');
+        assert.equal(updatedDraft.data.findings, 'Clean');
+        assert.ok((await repo.listSubmissions({ open: true })).some((s) => s.id === draft.id));
+
+        const png0 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+        const pdf0 = Buffer.from('%PDF-1.7\n% stage0\n');
+        const sigSha0 = '1'.repeat(64);
+        const pdfSha0 = '2'.repeat(64);
+        const signedAt0 = '2026-12-07T10:00:00.000Z';
+        const stageData0 = { tail: 'N701AB', findings: 'Clean', sig1: { signed: true } };
+        const fieldsHash0 = computeStageFieldsHash({ stageId: 'inspect', stageIndex: 0, prevHash: null, stageData: stageData0, signatureSha256: sigSha0 });
+        const stageHash0 = computeStageHash({
+          submissionId: draft.id,
+          formId: 'staged-contract',
+          formVersion: 1,
+          stageId: 'inspect',
+          stageIndex: 0,
+          prevHash: null,
+          fieldsHash: fieldsHash0,
+          signerUserId: signer1.id,
+          signerName: signer1.displayName,
+          signedAt: signedAt0,
+          signatureIntent: 'Inspect intent',
+          signatureSha256: sigSha0,
+          pdfSha256: pdfSha0,
+        });
+
+        const r0 = await repo.recordStageSignature({
+          submissionId: draft.id,
+          expectedStageIndex: 0,
+          stageId: 'inspect',
+          nextStageId: 'release',
+          nextStatus: 'in_progress',
+          data: stageData0,
+          tail: 'N701AB',
+          signerUserId: signer1.id,
+          signerName: signer1.displayName,
+          signedAt: signedAt0,
+          signatureIntent: 'Inspect intent',
+          signatureSha256: sigSha0,
+          signaturePng: png0,
+          stageData: stageData0,
+          fieldsHash: fieldsHash0,
+          prevHash: null,
+          stageHash: stageHash0,
+          pdfSha256: pdfSha0,
+          signedPdf: pdf0,
+        });
+        assert.equal(r0.submission.status, 'in_progress');
+        assert.equal(r0.submission.currentStageIndex, 1);
+        assert.equal(r0.submission.currentStageId, 'release');
+        assert.deepEqual(await repo.getSubmissionStageSignaturePng(draft.id, 0), png0);
+        assert.deepEqual(await repo.getSubmissionStagePdf(draft.id, 0), pdf0);
+
+        // in_progress guards: cannot revert to draft, cannot change tail/user_id, can still update active stage data
+        await assert.rejects(repo.setSubmissionStatus(draft.id, 'draft'), /revert/);
+        await assert.rejects(repo._raw(`UPDATE submissions SET tail = 'N999ZZ' WHERE id = ${p(1)}`, [draft.id]), /immutable/);
+        await assert.rejects(repo._raw(`UPDATE submissions SET user_id = ${p(1)} WHERE id = ${p(2)}`, [signer2.id, draft.id]), /immutable/);
+        const r0Updated = await repo.updateSubmissionDraft({
+          id: draft.id,
+          tail: 'N999ZZ', // ignored because status is in_progress
+          data: { ...stageData0, release_note: 'WIP' },
+          actorUserId: signer2.id,
+        });
+        assert.equal(r0Updated.tail, 'N701AB');
+        assert.equal(r0Updated.data.release_note, 'WIP');
+
+        // Stale stage index is rejected with 409
+        await assert.rejects(
+          repo.recordStageSignature({
+            submissionId: draft.id,
+            expectedStageIndex: 0,
+            stageId: 'inspect',
+            nextStageId: 'release',
+            nextStatus: 'in_progress',
+            data: stageData0,
+            signerUserId: signer1.id,
+            signerName: signer1.displayName,
+            signedAt: signedAt0,
+            signatureSha256: sigSha0,
+            signaturePng: png0,
+            stageData: stageData0,
+            fieldsHash: fieldsHash0,
+            prevHash: null,
+            stageHash: stageHash0,
+            pdfSha256: pdfSha0,
+            signedPdf: pdf0,
+          }),
+          (err) => err.code === 'stage_out_of_order' && err.status === 409,
+        );
+
+        // Sign stage 1 -> submitted
+        const png1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6]);
+        const pdf1 = Buffer.from('%PDF-1.7\n% stage1\n');
+        const sigSha1 = '3'.repeat(64);
+        const pdfSha1 = '4'.repeat(64);
+        const signedAt1 = '2026-12-07T11:00:00.000Z';
+        const stageData1 = { release_note: 'Cleared', sig2: { signed: true } };
+        const fieldsHash1 = computeStageFieldsHash({ stageId: 'release', stageIndex: 1, prevHash: stageHash0, stageData: stageData1, signatureSha256: sigSha1 });
+        const stageHash1 = computeStageHash({
+          submissionId: draft.id,
+          formId: 'staged-contract',
+          formVersion: 1,
+          stageId: 'release',
+          stageIndex: 1,
+          prevHash: stageHash0,
+          fieldsHash: fieldsHash1,
+          signerUserId: signer2.id,
+          signerName: signer2.displayName,
+          signedAt: signedAt1,
+          signatureIntent: null,
+          signatureSha256: sigSha1,
+          pdfSha256: pdfSha1,
+        });
+
+        const r1 = await repo.recordStageSignature({
+          submissionId: draft.id,
+          expectedStageIndex: 1,
+          stageId: 'release',
+          nextStageId: null,
+          nextStatus: 'submitted',
+          data: { ...stageData0, ...stageData1 },
+          signerUserId: signer2.id,
+          signerName: signer2.displayName,
+          signedAt: signedAt1,
+          signatureIntent: null,
+          signatureSha256: sigSha1,
+          signaturePng: png1,
+          stageData: stageData1,
+          fieldsHash: fieldsHash1,
+          prevHash: stageHash0,
+          stageHash: stageHash1,
+          pdfSha256: pdfSha1,
+          signedPdf: pdf1,
+        });
+        assert.equal(r1.submission.status, 'submitted');
+        assert.equal((await repo.listSubmissionSignatures(draft.id)).length, 2);
+
+        // submission_signatures is strictly append-only
+        await assert.rejects(
+          repo._raw(`UPDATE submission_signatures SET signer_name = 'Evil' WHERE submission_id = ${p(1)}`, [draft.id]),
+          /append-only/,
+        );
+        await assert.rejects(
+          repo._raw(`DELETE FROM submission_signatures WHERE submission_id = ${p(1)}`, [draft.id]),
+          /append-only/,
+        );
+
+        // Void unserialized submitted record (reason required) + discard draft (reason optional)
+        await assert.rejects(repo.voidSubmission({ id: draft.id, reason: '  ', voidedBy: signer2.id }), (e) => e.code === 'reason_required');
+        const voided = await repo.voidSubmission({ id: draft.id, reason: 'Duplicate', voidedBy: signer2.id });
+        assert.equal(voided.status, 'void');
+        assert.equal(voided.voidReason, 'Duplicate');
+        assert.equal(voided.voidedBy, signer2.id);
+
+        const d2 = await repo.createSubmission({
+          formId: 'staged-contract',
+          formVersion: 1,
+          templateSha256: 'c'.repeat(64),
+          userId: signer1.id,
+          status: 'draft',
+          data: {},
+          stageCount: 2,
+          currentStageIndex: 0,
+          currentStageId: 'inspect',
+        });
+        const discarded = await repo.voidSubmission({ id: d2.id, voidedBy: signer1.id });
+        assert.equal(discarded.status, 'void');
+        assert.equal(discarded.voidReason, null);
+
+        const chainReport = await repo.verifyStageChains();
+        assert.equal(chainReport.ok, true);
+        assert.equal(chainReport.checkedStages, 2);
       });
     });
   });

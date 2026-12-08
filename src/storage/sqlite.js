@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
+import { verifyAllStageChains } from './stage-chain.js';
 import {
   BATCH_SELECT,
   checkBatchLimits,
@@ -20,10 +21,13 @@ import {
   mapSession,
   mapSignerProfile,
   mapSubmission,
+  mapSubmissionSignature,
   mapUser,
   mapUserAuth,
   MAX_VOID_REASON_LENGTH,
+  normalizeVoidReason,
   notFound,
+  OPEN_SUBMISSION_STATUSES,
   SERIAL_LEDGER_SELECT,
   SERIAL_SCOPE_SUMMARY_SELECT,
   SERIAL_STATUSES,
@@ -31,6 +35,7 @@ import {
   sha256,
   SIGNER_SELECT,
   SUBMISSION_RETURNING,
+  SUBMISSION_SIGNATURE_SELECT,
   SUBMISSION_SELECT,
   SUBMISSION_STATUSES,
   toBuffer,
@@ -111,13 +116,24 @@ export class SqliteRepository {
     const applied = [];
     for (const m of loadMigrations('sqlite')) {
       if (done.has(m.version)) continue;
+      // Table rebuilds (SQLite cannot alter CHECK constraints) opt in with a marker
+      // comment: foreign keys must be OFF, and PRAGMA foreign_keys is a no-op inside a
+      // transaction, so toggle it around the transaction and re-verify before commit.
+      const rebuild = m.sql.includes('sqlite:rebuild-foreign-keys');
       try {
+        if (rebuild) this.db.exec('PRAGMA foreign_keys = OFF');
         this.tx(() => {
           this.db.exec(m.sql);
           this.db.prepare('INSERT INTO schema_migrations (version) VALUES (?)').run(m.version);
+          if (rebuild) {
+            const violations = this.all('PRAGMA foreign_key_check');
+            if (violations.length) throw new Error(`foreign key violations after rebuild: ${JSON.stringify(violations.slice(0, 3))}`);
+          }
         });
       } catch (err) {
         throw new Error(`Migration ${m.version} failed: ${err.message}`);
+      } finally {
+        if (rebuild) this.db.exec('PRAGMA foreign_keys = ON');
       }
       applied.push(m.version);
     }
@@ -677,14 +693,17 @@ export class SqliteRepository {
     signedAt = null,
     signatureIntent = null,
     signatureSha256 = null,
+    stageCount = 1,
+    currentStageIndex = 0,
+    currentStageId = null,
   }) {
     assertStatus(status);
     const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
     return this.wrap(() =>
       mapSubmission(
         this.get(
-          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${SUBMISSION_RETURNING}`,
+          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${SUBMISSION_RETURNING}`,
           formId,
           formVersion,
           templateSha256,
@@ -698,6 +717,9 @@ export class SqliteRepository {
           signedAt,
           signatureIntent,
           signatureSha256,
+          stageCount,
+          currentStageIndex,
+          currentStageId,
         ),
       ),
     );
@@ -707,7 +729,7 @@ export class SqliteRepository {
     return mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, id)) || null;
   }
 
-  async listSubmissions({ formId = null, tail = null, status = null, serial = null, from = null, to = null, limit = 100, offset = 0 } = {}) {
+  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, limit = 100, offset = 0 } = {}) {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
     const safeOffset = Math.max(0, Number(offset) || 0);
     return this.all(
@@ -718,6 +740,7 @@ export class SqliteRepository {
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = s.id AND upper(ser.formatted) LIKE '%' || upper(?4) || '%'))
          AND (?5 IS NULL OR s.created_at >= ?5)
          AND (?6 IS NULL OR s.created_at <= ?6)
+         AND (?9 = 0 OR s.status IN (${OPEN_SUBMISSION_STATUSES.map((x) => `'${x}'`).join(', ')}))
        ORDER BY s.created_at DESC, s.id DESC LIMIT ?7 OFFSET ?8`,
       formId || null,
       tail ? String(tail).trim() : null,
@@ -727,6 +750,7 @@ export class SqliteRepository {
       to || null,
       safeLimit,
       safeOffset,
+      open ? 1 : 0,
     ).map(mapSubmission);
   }
 
@@ -753,6 +777,180 @@ export class SqliteRepository {
 
   async getSubmissionPdf(id) {
     return toBuffer(this.get('SELECT signed_pdf FROM submissions WHERE id = ?', id)?.signed_pdf);
+  }
+
+  // Multi-stage instances and stage signatures
+
+  lockSubmission(id) {
+    // BEGIN IMMEDIATE already holds the write lock for the whole transaction.
+    const row = this.get('SELECT id, form_id, status, tail, stage_count, current_stage_index, current_stage_id FROM submissions WHERE id = ?', id);
+    if (!row) throw notFound('Submission', id);
+    return row;
+  }
+
+  async updateSubmissionDraft({ id, tail, data, actorUserId = null }) {
+    return this.tx(() => {
+      const locked = this.lockSubmission(id);
+      if (!['draft', 'in_progress'].includes(locked.status)) {
+        throw new StorageError(`Submission ${id} is ${locked.status} and can no longer be edited`, { code: 'not_editable', status: 409 });
+      }
+      const setTail = locked.status === 'draft' && tail !== undefined;
+      this.db
+        .prepare(`UPDATE submissions SET data = ?, ${setTail ? 'tail = ?,' : ''} updated_at = ${NOW} WHERE id = ?`)
+        .run(...(setTail ? [JSON.stringify(data), tail, id] : [JSON.stringify(data), id]));
+      this.insertAudit({
+        actorUserId,
+        action: 'submission.draft_saved',
+        entityType: 'submission',
+        entityId: String(id),
+        details: { formId: locked.form_id, stageId: locked.current_stage_id ?? null, status: locked.status },
+      });
+      return mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, id));
+    });
+  }
+
+  async recordStageSignature(p) {
+    return this.tx(() => {
+      const locked = this.lockSubmission(p.submissionId);
+      if (!['draft', 'in_progress'].includes(locked.status)) {
+        throw new StorageError(`Submission ${p.submissionId} is ${locked.status}`, { code: 'not_open', status: 409 });
+      }
+      if (Number(locked.current_stage_index) !== p.expectedStageIndex || locked.current_stage_id !== p.stageId) {
+        throw new StorageError('This stage is not the active stage (it may already be signed)', { code: 'stage_out_of_order', status: 409 });
+      }
+      const last = this.get('SELECT stage_hash FROM submission_signatures WHERE submission_id = ? ORDER BY stage_index DESC LIMIT 1', p.submissionId);
+      if ((last?.stage_hash ?? null) !== (p.prevHash ?? null)) {
+        throw new StorageError('Stage chain moved; reload and try again', { code: 'stage_out_of_order', status: 409 });
+      }
+      let serial = null;
+      if (p.serialId != null) {
+        const linked = this.get(
+          `UPDATE serials SET submission_id = ?2 WHERE id = ?1 AND status = 'issued' AND (submission_id IS NULL OR submission_id = ?2) RETURNING *`,
+          p.serialId,
+          p.submissionId,
+        );
+        if (!linked) throw new StorageError('The issued serial is no longer available', { code: 'serial_unavailable', status: 409 });
+        serial = mapSerial(linked);
+      }
+      const sig = this.get(
+        `INSERT INTO submission_signatures (submission_id, stage_index, stage_id, signer_user_id, signer_name, signed_at, signature_intent,
+           signature_sha256, signature_png, stage_data, fields_hash, prev_hash, stage_hash, pdf_sha256, signed_pdf)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        p.submissionId,
+        p.expectedStageIndex,
+        p.stageId,
+        p.signerUserId ?? null,
+        p.signerName,
+        p.signedAt,
+        p.signatureIntent ?? null,
+        p.signatureSha256,
+        Buffer.from(p.signaturePng),
+        JSON.stringify(p.stageData),
+        p.fieldsHash,
+        p.prevHash ?? null,
+        p.stageHash,
+        p.pdfSha256,
+        p.signedPdf ? Buffer.from(p.signedPdf) : null,
+      );
+      const setTail = locked.status === 'draft' && p.tail !== undefined;
+      this.db
+        .prepare(
+          `UPDATE submissions SET data = ?, status = ?, current_stage_index = ?, current_stage_id = ?, signer_name = ?, signed_at = ?,
+             signature_intent = ?, signature_sha256 = ?, pdf_sha256 = ?, signed_pdf = ?, ${setTail ? 'tail = ?,' : ''} updated_at = ${NOW}
+           WHERE id = ?`,
+        )
+        .run(
+          JSON.stringify(p.data),
+          p.nextStatus,
+          p.expectedStageIndex + 1,
+          p.nextStageId ?? null,
+          p.signerName,
+          p.signedAt,
+          p.signatureIntent ?? null,
+          p.signatureSha256,
+          p.pdfSha256,
+          p.signedPdf ? Buffer.from(p.signedPdf) : null,
+          ...(setTail ? [p.tail] : []),
+          p.submissionId,
+        );
+      this.insertAudit({
+        actorUserId: p.signerUserId ?? null,
+        action: 'submission.stage_signed',
+        entityType: 'submission',
+        entityId: String(p.submissionId),
+        details: {
+          formId: locked.form_id,
+          stageId: p.stageId,
+          stageIndex: p.expectedStageIndex,
+          signerName: p.signerName,
+          signedAt: p.signedAt,
+          signatureIntent: p.signatureIntent ?? null,
+          signatureSha256: p.signatureSha256,
+          pdfSha256: p.pdfSha256,
+          stageHash: p.stageHash,
+          ...(serial ? { serial: serial.formatted } : {}),
+          ...(p.auditDetails || {}),
+        },
+      });
+      return {
+        submission: mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, p.submissionId)),
+        signature: mapSubmissionSignature(this.get(`${SUBMISSION_SIGNATURE_SELECT} WHERE id = ?`, sig.id)),
+      };
+    });
+  }
+
+  async listSubmissionSignatures(submissionId) {
+    return this.all(`${SUBMISSION_SIGNATURE_SELECT} WHERE submission_id = ? ORDER BY stage_index ASC`, submissionId).map(mapSubmissionSignature);
+  }
+
+  async getSubmissionStageSignaturePng(submissionId, stageIndex) {
+    return toBuffer(this.get('SELECT signature_png FROM submission_signatures WHERE submission_id = ? AND stage_index = ?', submissionId, stageIndex)?.signature_png);
+  }
+
+  async getSubmissionStagePdf(submissionId, stageIndex) {
+    return toBuffer(this.get('SELECT signed_pdf FROM submission_signatures WHERE submission_id = ? AND stage_index = ?', submissionId, stageIndex)?.signed_pdf);
+  }
+
+  async voidSubmission({ id, reason = null, voidedBy = null }) {
+    return this.tx(() => {
+      const locked = this.lockSubmission(id);
+      if (locked.status === 'void') throw new StorageError(`Submission ${id} is already void`, { code: 'already_void', status: 409 });
+      const draft = locked.status === 'draft';
+      const trimmed = normalizeVoidReason(reason, { required: !draft });
+      if (this.get("SELECT 1 AS x FROM serials WHERE submission_id = ? AND status = 'issued' LIMIT 1", id)) {
+        throw new StorageError('This record has an issued serial; void the serial instead', { code: 'has_serial', status: 409 });
+      }
+      this.db
+        .prepare(`UPDATE submissions SET status = 'void', void_reason = ?, voided_at = ${NOW}, voided_by = ?, updated_at = ${NOW} WHERE id = ?`)
+        .run(trimmed, voidedBy, id);
+      this.insertAudit({
+        actorUserId: voidedBy,
+        action: draft ? 'submission.draft_discarded' : 'submission.void',
+        entityType: 'submission',
+        entityId: String(id),
+        details: { formId: locked.form_id, previousStatus: locked.status, reason: trimmed },
+      });
+      return mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, id));
+    });
+  }
+
+  async verifyStageChains() {
+    const rows = this.all(
+      `SELECT sg.id, sg.submission_id, sg.stage_index, sg.stage_id, sg.signer_user_id, sg.signer_name, sg.signed_at, sg.signature_intent,
+         sg.signature_sha256, sg.stage_data, sg.fields_hash, sg.prev_hash, sg.stage_hash, sg.pdf_sha256, s.form_id, s.form_version
+       FROM submission_signatures sg JOIN submissions s ON s.id = sg.submission_id
+       ORDER BY sg.submission_id ASC, sg.stage_index ASC`,
+    );
+    const groups = [];
+    for (const r of rows) {
+      let g = groups[groups.length - 1];
+      if (!g || g.submission.id !== Number(r.submission_id)) {
+        g = { submission: { id: Number(r.submission_id), formId: r.form_id, formVersion: Number(r.form_version) }, stages: [] };
+        groups.push(g);
+      }
+      g.stages.push(mapSubmissionSignature(r));
+    }
+    return verifyAllStageChains(groups);
   }
 
   // Serials
@@ -890,8 +1088,11 @@ export class SqliteRepository {
       });
       if (serial.submissionId != null) {
         this.db
-          .prepare(`UPDATE submissions SET status = 'void', updated_at = ${NOW} WHERE id = ? AND status <> 'void'`)
-          .run(serial.submissionId);
+          .prepare(
+            `UPDATE submissions SET status = 'void', void_reason = ?, voided_at = ${NOW}, voided_by = ?, updated_at = ${NOW}
+             WHERE id = ? AND status <> 'void'`,
+          )
+          .run(serial.voidReason, voidedBy, serial.submissionId);
         this.insertAudit({
           actorUserId: voidedBy,
           action: 'submission.void',

@@ -13,8 +13,12 @@ export function decodePngDataUrl(value) {
  * Normalize submitted values against a form definition: rejects unknown names,
  * enforces required fields, and coerces each widget's value to its canonical
  * shape (strings, booleans, PNG data URLs). Empty values are dropped.
+ *
+ * Options (multi-stage forms): `allowedFields` (a Set of names) limits validation to one
+ * stage and rejects values for any other field; `enforceRequired: false` skips required
+ * checks (draft saves and previews) while still validating types, options and ranges.
  */
-export function normalizeValues(def, raw) {
+export function normalizeValues(def, raw, { allowedFields = null, enforceRequired = true } = {}) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw badRequest('values must be an object keyed by field name');
   }
@@ -22,11 +26,14 @@ export function normalizeValues(def, raw) {
   const errors = [];
   const out = {};
 
+  const inScope = allowedFields ? def.fields.filter((f) => allowedFields.has(f.name)) : def.fields;
+
   for (const name of Object.keys(raw)) {
     if (!byName.has(name)) errors.push(`unknown field "${name}"`);
+    else if (allowedFields && !allowedFields.has(name)) errors.push(`field "${name}" is not editable in this stage`);
   }
 
-  for (const field of def.fields) {
+  for (const field of inScope) {
     let v = raw[field.name];
     if (field.type === 'calculated') {
       if (v !== undefined) errors.push(`${field.name} is calculated and cannot be entered`);
@@ -39,7 +46,7 @@ export function normalizeValues(def, raw) {
         errors.push(`${field.name} must be a boolean`);
         continue;
       }
-      if (field.required && !v) errors.push(`${field.name} is required`);
+      if (enforceRequired && field.required && !v) errors.push(`${field.name} is required`);
       if (v) out[field.name] = true;
       continue;
     }
@@ -59,7 +66,7 @@ export function normalizeValues(def, raw) {
       continue;
     }
     if (!v.trim()) {
-      if (field.required) errors.push(`${field.name} is required`);
+      if (enforceRequired && field.required) errors.push(`${field.name} is required`);
       continue;
     }
     if ((field.widget === 'radio' || field.widget === 'select') && !optionValues(field).includes(v)) {
@@ -87,7 +94,7 @@ export function normalizeValues(def, raw) {
     out[field.name] = v;
   }
 
-  for (const field of def.fields) {
+  for (const field of inScope) {
     if (field.widget !== 'checkbox' || !field.whenChecked || out[field.name] !== true) continue;
     for (const [target, forced] of Object.entries(field.whenChecked)) {
       if (out[target] !== undefined && out[target] !== forced) {

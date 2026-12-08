@@ -4,6 +4,13 @@ import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './forms/serial.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
+import { hasStages } from './forms/stages.js';
+
+function rejectStaged(form) {
+  if (hasStages(form.def)) {
+    throw Object.assign(new Error('This is a multi-stage form; use the instance endpoints (POST /api/forms/:id/instances)'), { status: 400, code: 'staged_form', expose: true });
+  }
+}
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
@@ -28,6 +35,7 @@ function signErrors(def, data, body, { serialScheme = null } = {}) {
 
 /** Validate and render without sending (preview). Serialized forms show the DRAFT stamp; no number is allocated. */
 export async function renderForm(form, body, submittedAt = new Date()) {
+  rejectStaged(form);
   const v = form.handler.validate(form, body.values);
   if (!v.ok) throw Object.assign(new Error('Check: ' + v.errors.join(', ')), { status: 400, errors: v.errors });
   let pdf = await form.handler.buildPdf(form, v.data, submittedAt);
@@ -54,6 +62,7 @@ export async function submitForm({
   authService = null,
   submittedAt = new Date(),
 }) {
+  rejectStaged(form);
   const serialDef = form.def.serial;
   if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
   const serialScheme = serialDef && repo ? (await getOrgSerialSettings(repo)).scheme : null;

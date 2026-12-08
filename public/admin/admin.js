@@ -356,14 +356,18 @@ async function verifyAuditChain() {
       return;
     }
     const body = parsed.data;
+    const sc = body.stageChains;
     if (body.ok) {
       const legacyPart = body.legacy ? `, ${body.legacy} legacy pre-chain` : '';
+      const stagePart = sc && sc.totalStages > 0
+        ? ` Stage chains verified (${sc.checkedStages} stage${sc.checkedStages === 1 ? '' : 's'} across ${sc.totalSubmissions} submission${sc.totalSubmissions === 1 ? '' : 's'}).`
+        : '';
       setMsg(
         msg,
         'ok',
-        body.total === 0
+        (body.total === 0
           ? 'Audit chain verified — 0 entries.'
-          : `Audit chain verified — ${body.chained} chained${legacyPart} (${body.total} total).`,
+          : `Audit chain verified — ${body.chained} chained${legacyPart} (${body.total} total).`) + stagePart,
       );
       if (body.headHash) {
         summary.textContent = `Head #${body.headId}: ${body.headHash}`;
@@ -371,18 +375,35 @@ async function verifyAuditChain() {
       }
       return;
     }
-    const b = body.brokenAt || {};
-    setMsg(
-      msg,
-      'err',
-      `Audit chain integrity failure at entry #${b.id} (${b.reason}) — ${body.chained} chained verified before failure (${body.total} total).`,
-    );
-    const parts = [];
-    if ('expectedPrevHash' in b) parts.push(`expected prevHash=${b.expectedPrevHash ?? 'null'}, actual=${b.actualPrevHash ?? 'null'}`);
-    if ('expectedEntryHash' in b) parts.push(`expected entryHash=${b.expectedEntryHash}, actual=${b.actualEntryHash ?? 'null'}`);
-    if (parts.length) {
-      summary.textContent = parts.join(' | ');
-      summary.hidden = false;
+    if (body.brokenAt) {
+      const b = body.brokenAt;
+      setMsg(
+        msg,
+        'err',
+        `Audit chain integrity failure at entry #${b.id} (${b.reason}) — ${body.chained} chained verified before failure (${body.total} total).`,
+      );
+      const parts = [];
+      if ('expectedPrevHash' in b) parts.push(`expected prevHash=${b.expectedPrevHash ?? 'null'}, actual=${b.actualPrevHash ?? 'null'}`);
+      if ('expectedEntryHash' in b) parts.push(`expected entryHash=${b.expectedEntryHash}, actual=${b.actualEntryHash ?? 'null'}`);
+      if (parts.length) {
+        summary.textContent = parts.join(' | ');
+        summary.hidden = false;
+      }
+      return;
+    }
+    if (sc && !sc.ok) {
+      const b = sc.brokenAt || {};
+      setMsg(
+        msg,
+        'err',
+        `Stage signature chain integrity failure at submission #${b.submissionId ?? '?'} stage ${b.stageIndex ?? '?'} (${b.reason || 'tampered'}) — ${sc.checkedStages} stage(s) verified before failure (${sc.totalStages} total).`,
+      );
+      const parts = [];
+      if ('expected' in b) parts.push(`expected=${b.expected ?? 'null'}, actual=${b.actual ?? 'null'}`);
+      if (parts.length) {
+        summary.textContent = parts.join(' | ');
+        summary.hidden = false;
+      }
     }
   } catch (err) {
     if (!err.authRequired) setMsg(msg, 'err', err.message);

@@ -10,6 +10,7 @@ import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
 import { resolveSerialScheme } from './forms/serial.js';
 import { serialRoutes } from './forms/serial-routes.js';
+import { stageRoutes } from './forms/stage-routes.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
@@ -212,6 +213,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
     ...recordsRoutes({ repo, registry, requireAuth }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
+    ...stageRoutes({ config, repo, registry, requireAuth, send, auth, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 

@@ -5,6 +5,7 @@ import { PDFDocument, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFSignature } f
 import { handlerFor } from './handlers.js';
 import { acroNamesOf } from './values.js';
 import { serialConfigErrors } from './serial.js';
+import { hasStages, stageConfigErrors } from './stages.js';
 
 export const FIELD_TYPES = new Set(['input', 'calculated']);
 export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signature', 'choice', 'radio', 'select', 'integer']);
@@ -87,6 +88,7 @@ export function validateFormDefinition(def, { dirName } = {}) {
     errors.push('retainPdf must be a boolean');
   }
   errors.push(...serialConfigErrors(def));
+  errors.push(...stageConfigErrors(def));
   if (errors.length) {
     const err = new Error(`Invalid form definition${dirName ? ` in ${dirName}` : ''}:\n  - ${errors.join('\n  - ')}`);
     err.errors = errors;
@@ -177,6 +179,7 @@ export function loadRegistry(formsDir) {
         description: def.description || '',
         version: def.version || 1,
         fieldCount: def.fields.length,
+        stageCount: hasStages(def) ? def.stages.length : 1,
         templateSha256,
         ui: def.ui || `/fill.html?form=${encodeURIComponent(def.id)}`,
       })),
