@@ -15,7 +15,7 @@
     "migrate": "node scripts/migrate.mjs",
     "create-admin": "node --disable-warning=ExperimentalWarning scripts/create-admin.mjs",
     "operator": "node --disable-warning=ExperimentalWarning scripts/operator.mjs",
-    "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec \"test/**/*.test.js\"",
+    "test": "node --env-file-if-exists=.env.test --disable-warning=ExperimentalWarning --test --test-reporter=spec \"test/**/*.test.js\"",
     "extract-fields": "node scripts/extract-fields.mjs",
     "build:form1-fields": "node scripts/build-form1-fields.mjs",
     "sample": "node scripts/sample.mjs",
