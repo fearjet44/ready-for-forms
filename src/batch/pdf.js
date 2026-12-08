@@ -36,7 +36,7 @@ export function signedFilename(serial, filename) {
     .replace(/[\\/:*?"<>|]+/g, '_')
     .replace(/\s+/g, ' ')
     .trim();
-  return `${serial}_${base || 'document'}.pdf`;
+  return serial ? `${serial}_${base || 'document'}.pdf` : `VOID_${base || 'document'}.pdf`;
 }
 
 /**

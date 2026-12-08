@@ -6,6 +6,7 @@ import {
   formatSerialPreview,
   validateSerialSchemeInput,
   validateSerialScopeInput,
+  validateVoidSerialInput,
 } from '/configure/configure-logic.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,17 +19,24 @@ const ALL_CONTROLS = [
   'globalPadding',
   'globalStart',
   'saveGlobalBtn',
+  'viewGlobalSerialsBtn',
   'tailScope',
   'tailPrefix',
   'tailPadding',
   'tailStart',
   'saveTailScopeBtn',
   'resetTailFormBtn',
+  'ledgerScopeFilter',
+  'ledgerStatusFilter',
+  'ledgerQuery',
+  'ledgerSearchBtn',
+  'ledgerResetBtn',
 ];
 
 let cfgReady = false;
 let currentSettings = null;
 let tailPrefixTouched = false;
+let voidModalState = null;
 
 function setMsg(el, kind, text, { scroll = false } = {}) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
@@ -119,7 +127,14 @@ function renderTailScopesTable(settings) {
     editBtn.className = 'secondary small';
     editBtn.textContent = 'Edit';
     editBtn.addEventListener('click', () => loadTailIntoForm(s));
-    actTd.append(editBtn);
+
+    const serialsBtn = document.createElement('button');
+    serialsBtn.type = 'button';
+    serialsBtn.className = 'secondary small';
+    serialsBtn.textContent = 'Serials';
+    serialsBtn.addEventListener('click', () => focusLedgerScope(s.scope));
+
+    actTd.append(editBtn, serialsBtn);
 
     tr.append(
       cell(s.scope, 'mono'),
@@ -248,6 +263,198 @@ function cell(text, className = '') {
   return td;
 }
 
+function pillCell(text, kind = '') {
+  const td = document.createElement('td');
+  const span = document.createElement('span');
+  span.className = kind ? `pill ${kind}` : 'pill';
+  span.textContent = text;
+  td.append(span);
+  return td;
+}
+
+function renderLedgerScopesFilter(scopes) {
+  const sel = $('ledgerScopeFilter');
+  const prev = sel.value;
+  sel.replaceChildren();
+  const allOpt = document.createElement('option');
+  allOpt.value = '';
+  allOpt.textContent = 'All scopes';
+  sel.append(allOpt);
+
+  for (const s of scopes || []) {
+    const opt = document.createElement('option');
+    opt.value = s.scope;
+    opt.textContent =
+      s.scope === 'global'
+        ? 'global (Organization)'
+        : s.isDocumentScope
+          ? `${s.scope} (Document)`
+          : s.scope;
+    sel.append(opt);
+  }
+  if (prev && (scopes || []).some((s) => s.scope === prev)) {
+    sel.value = prev;
+  } else {
+    sel.value = '';
+  }
+}
+
+function renderSerialLedger(serials) {
+  const body = $('serialLedgerBody');
+  body.replaceChildren();
+  if (!serials.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.className = 'hint';
+    td.textContent = 'No matching serials found.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+
+  for (const s of serials) {
+    const tr = document.createElement('tr');
+
+    const issuedParts = [s.issuedAt ? new Date(s.issuedAt).toLocaleString() : '—'];
+    if (s.issuedByName) issuedParts.push(s.issuedByName);
+
+    const linkedTd = document.createElement('td');
+    if (s.submissionId != null) {
+      const link = document.createElement('a');
+      link.href = `/records/?serial=${encodeURIComponent(s.formatted)}`;
+      link.textContent = `${s.submissionFormId || 'Submission'} #${s.submissionId}${s.submissionTail ? ` (${s.submissionTail})` : ''}`;
+      linkedTd.append(link);
+      if (s.submissionStatus === 'void') {
+        linkedTd.append(document.createTextNode(' · void'));
+      }
+    } else if (s.batchDocumentId != null) {
+      linkedTd.textContent = `Batch #${s.batchId ?? '?'} — ${s.batchDocumentFilename || `doc #${s.batchDocumentId}`} (${s.batchDocumentStatus || 'unknown'})`;
+    } else {
+      linkedTd.className = 'hint';
+      linkedTd.textContent = 'Manual / unlinked';
+    }
+
+    let voidText = '—';
+    if (s.status === 'void') {
+      const when = s.voidedAt ? ` (${new Date(s.voidedAt).toLocaleString()}${s.voidedByName ? ` · ${s.voidedByName}` : ''})` : '';
+      voidText = `${s.voidReason || '—'}${when}`;
+    }
+
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    if (s.status === 'issued') {
+      if (s.batchDocumentStatus === 'signing') {
+        const span = document.createElement('span');
+        span.className = 'hint';
+        span.textContent = 'Signing…';
+        actTd.append(span);
+      } else {
+        const voidBtn = document.createElement('button');
+        voidBtn.type = 'button';
+        voidBtn.className = 'danger small';
+        voidBtn.textContent = 'Void';
+        voidBtn.addEventListener('click', () => openVoidModal(s, voidBtn));
+        actTd.append(voidBtn);
+      }
+    } else {
+      const span = document.createElement('span');
+      span.className = 'hint';
+      span.textContent = 'Consumed';
+      actTd.append(span);
+    }
+
+    tr.append(
+      cell(s.formatted, 'mono'),
+      cell(s.scope, 'mono'),
+      pillCell(s.status, s.status === 'void' ? 'red' : 'green'),
+      cell(issuedParts.join(' · '), 'mono'),
+      linkedTd,
+      cell(voidText),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+async function refreshSerialLedger() {
+  const btn = $('ledgerSearchBtn');
+  btn.disabled = true;
+  try {
+    const params = new URLSearchParams();
+    const scopeVal = $('ledgerScopeFilter').value.trim();
+    const statusVal = $('ledgerStatusFilter').value.trim();
+    const queryVal = $('ledgerQuery').value.trim();
+    if (scopeVal) params.set('scope', scopeVal);
+    if (statusVal) params.set('status', statusVal);
+    if (queryVal) params.set('q', queryVal);
+    const qs = params.toString();
+
+    const res = await authFetch(`/api/admin/serials${qs ? `?${qs}` : ''}`);
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !Array.isArray(parsed.data?.serials)) {
+      setMsg($('ledgerMsg'), 'err', formatAdminApiError(parsed, 'Could not load serial ledger'));
+      return false;
+    }
+    renderLedgerScopesFilter(parsed.data.scopes || []);
+    renderSerialLedger(parsed.data.serials);
+    return true;
+  } catch (err) {
+    if (!err.authRequired) {
+      setMsg($('ledgerMsg'), 'err', err.message || 'Could not load serial ledger.');
+    }
+    return false;
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+}
+
+function focusLedgerScope(scopeName) {
+  if (!cfgReady) return;
+  const sel = $('ledgerScopeFilter');
+  if (scopeName && ![...sel.options].some((o) => o.value === scopeName)) {
+    const opt = document.createElement('option');
+    opt.value = scopeName;
+    opt.textContent = scopeName;
+    sel.append(opt);
+  }
+  sel.value = scopeName || '';
+  $('ledgerStatusFilter').value = '';
+  $('ledgerQuery').value = '';
+  setMsg($('ledgerMsg'), '', '');
+  $('serialLedgerCard').scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  void refreshSerialLedger();
+}
+
+function openVoidModal(serialObj, triggerEl = null) {
+  voidModalState = { serial: serialObj, triggerEl, busy: false };
+  $('voidModalForm').reset();
+  clearFieldInvalid('voidReason');
+  setMsg($('voidModalMsg'), '', '');
+  $('voidModalTitle').textContent = `Void serial ${serialObj.formatted}`;
+  const parts = [`Scope: ${serialObj.scope} (#${serialObj.number}).`];
+  if (serialObj.submissionId != null) {
+    parts.push(`Linked submission #${serialObj.submissionId} will also be marked void.`);
+  } else if (serialObj.batchDocumentId != null) {
+    parts.push(`Batch document "${serialObj.batchDocumentFilename || `#${serialObj.batchDocumentId}`}" will show its serial as voided.`);
+  }
+  $('voidModalDesc').textContent = parts.join(' ');
+  $('voidModalSubmitBtn').disabled = false;
+  $('voidModalCancelBtn').disabled = false;
+  $('voidSerialModal').hidden = false;
+  $('voidReason').focus?.();
+}
+
+function closeVoidModal({ restoreFocus = true } = {}) {
+  const prev = voidModalState?.triggerEl;
+  voidModalState = null;
+  $('voidSerialModal').hidden = true;
+  $('voidModalForm').reset();
+  clearFieldInvalid('voidReason');
+  setMsg($('voidModalMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
 // Synchronously register all listeners before async init().
 for (const id of ['globalPrefix', 'globalPadding', 'globalStart']) {
   $(id).addEventListener('input', () => {
@@ -292,6 +499,89 @@ $('resetTailFormBtn').addEventListener('click', () => {
   if (!cfgReady) return;
   resetTailForm();
   setMsg($('tailScopeMsg'), '', '');
+});
+
+$('viewGlobalSerialsBtn').addEventListener('click', () => {
+  focusLedgerScope('global');
+});
+
+$('ledgerFilterForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  setMsg($('ledgerMsg'), '', '');
+  if (!cfgReady) {
+    setMsg($('ledgerMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  void refreshSerialLedger();
+});
+
+$('ledgerResetBtn').addEventListener('click', () => {
+  if (!cfgReady) return;
+  $('ledgerScopeFilter').value = '';
+  $('ledgerStatusFilter').value = '';
+  $('ledgerQuery').value = '';
+  setMsg($('ledgerMsg'), '', '');
+  void refreshSerialLedger();
+});
+
+$('voidReason').addEventListener('input', () => clearFieldInvalid('voidReason'));
+
+$('voidModalForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!voidModalState || voidModalState.busy) return;
+  setMsg($('voidModalMsg'), '', '');
+  clearFieldInvalid('voidReason');
+
+  const { serial } = voidModalState;
+  const check = validateVoidSerialInput({
+    scope: serial.scope,
+    number: serial.number,
+    reason: $('voidReason').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('voidModalMsg'), 'err', check.message);
+    return;
+  }
+
+  voidModalState.busy = true;
+  $('voidModalSubmitBtn').disabled = true;
+  $('voidModalCancelBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/serials/void', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.serial) {
+      setMsg($('voidModalMsg'), 'err', formatAdminApiError(parsed, 'Could not void serial'));
+      return;
+    }
+    const v = parsed.data.serial;
+    if (parsed.data.settings) renderSettings(parsed.data.settings);
+    await refreshSerialLedger();
+    closeVoidModal();
+    setMsg($('ledgerMsg'), 'ok', `Voided serial ${v.formatted} permanently. Reason: "${v.voidReason}".`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('voidModalMsg'), 'err', err.message || 'Could not void serial');
+  } finally {
+    if (voidModalState) {
+      voidModalState.busy = false;
+      $('voidModalSubmitBtn').disabled = false;
+      $('voidModalCancelBtn').disabled = false;
+    }
+  }
+});
+
+$('voidModalCancelBtn').addEventListener('click', () => closeVoidModal());
+$('voidSerialModal').addEventListener('click', (e) => {
+  if (e.target === $('voidSerialModal') && !voidModalState?.busy) closeVoidModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && voidModalState && !voidModalState.busy && !$('voidSerialModal').hidden) {
+    closeVoidModal();
+  }
 });
 
 $('serialSchemeForm').addEventListener('submit', async (e) => {
@@ -476,6 +766,7 @@ async function init() {
     cfgReady = true;
     setControlsEnabled(true);
     await refreshSettings({ resetTail: true });
+    await refreshSerialLedger();
   } catch (err) {
     setMsg($('cfgErr'), 'err', err.message || 'Failed to initialize Org Configure.');
   }

@@ -295,6 +295,73 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal(n123.isDocumentScope, false);
         assert.ok(n123.updatedAt);
       });
+
+      it('voidSerial voids linked submissions, records audit entries, validates inputs, and never reuses the number', async () => {
+        const voider = await repo.createUser({ email: 'void-actor@example.com', displayName: 'Void Actor', role: 'admin' });
+        await repo.configureSerialScope({ scope: 'N888VH', prefix: '8VH ', padding: 4, startNumber: 10 });
+        const sub = await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N888VH',
+          status: 'emailed',
+          data: {},
+        });
+        const issued = await repo.allocateSerial({ scope: 'N888VH', submissionId: sub.id, issuedBy: voider.id });
+
+        await assert.rejects(repo.voidSerial({ scope: 'N888VH', number: -1, reason: 'bad' }), (e) => e.code === 'invalid_number');
+        await assert.rejects(repo.voidSerial({ scope: 'N888VH', number: 10, reason: 'x'.repeat(501) }), (e) => e.code === 'reason_too_long');
+
+        const voided = await repo.voidSerial({
+          scope: 'N888VH',
+          number: issued.number,
+          reason: '  Entered wrong leg times  ',
+          voidedBy: voider.id,
+        });
+        assert.equal(voided.status, 'void');
+        assert.equal(voided.voidReason, 'Entered wrong leg times');
+        assert.equal(voided.voidedBy, voider.id);
+
+        const refreshedSub = await repo.getSubmission(sub.id);
+        assert.equal(refreshedSub.status, 'void');
+        assert.equal(refreshedSub.serial, '8VH 0010');
+        assert.equal(refreshedSub.serialStatus, 'void');
+        assert.equal(refreshedSub.serialScope, 'N888VH');
+        assert.equal(refreshedSub.serialNumber, 10);
+        assert.equal(refreshedSub.serialVoidReason, 'Entered wrong leg times');
+        assert.equal(refreshedSub.serialVoidedAt, voided.voidedAt);
+
+        const serialAudit = await repo.listAudit({ entityType: 'serial', entityId: 'N888VH:10' });
+        assert.deepEqual(serialAudit.map((a) => a.action), ['serial.issue', 'serial.void']);
+        assert.equal(serialAudit[1].details.submissionId, sub.id);
+
+        const subAudit = await repo.listAudit({ entityType: 'submission', entityId: sub.id });
+        assert.deepEqual(subAudit.map((a) => a.action), ['submission.void']);
+        assert.equal(subAudit[0].details.reason, 'Entered wrong leg times');
+
+        const next = await repo.allocateSerial({ scope: 'N888VH', issuedBy: voider.id });
+        assert.equal(next.number, 11);
+      });
+
+      it('listSerialLedger filters by scope, status, and search query with joined metadata', async () => {
+        const allForTail = await repo.listSerialLedger({ scope: 'n888vh' });
+        assert.equal(allForTail.length, 2);
+        assert.deepEqual(allForTail.map((s) => s.number), [11, 10]);
+        assert.equal(allForTail[0].issuedByName, 'Void Actor');
+        assert.equal(allForTail[1].status, 'void');
+        assert.equal(allForTail[1].voidedByName, 'Void Actor');
+        assert.equal(allForTail[1].submissionFormId, 'tech-log-form1');
+        assert.equal(allForTail[1].submissionTail, 'N888VH');
+        assert.equal(allForTail[1].submissionStatus, 'void');
+
+        const voidOnly = await repo.listSerialLedger({ scope: 'N888VH', status: 'void' });
+        assert.deepEqual(voidOnly.map((s) => s.formatted), ['8VH 0010']);
+
+        const byQuery = await repo.listSerialLedger({ query: '8VH 0011' });
+        assert.deepEqual(byQuery.map((s) => s.formatted), ['8VH 0011']);
+
+        await assert.rejects(repo.listSerialLedger({ status: 'bogus' }), (e) => e.code === 'invalid_status');
+      });
     });
 
     describe('batch signing', () => {
@@ -459,6 +526,35 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal(b.hasSignature, true);
         assert.deepEqual(await repo.getBatchSignature(batch.id), png);
         assert.deepEqual((await repo.listAudit({ entityType: 'batch', entityId: batch.id })).map((a) => a.action), ['batch.create', 'batch.placement', 'batch.signature']);
+      });
+
+      it('voidSerial rejects actively signing batch documents and allows voiding signed ones', async () => {
+        const b5 = await repo.createBatch({ serialScope: 'DA' });
+        const dSigning = await repo.addBatchDocument({ batchId: b5.id, filename: 'Active.pdf', pdf: pdfBytes('act'), sha256: '4'.repeat(64), pageCount: 1 });
+        const dSigned = await repo.addBatchDocument({ batchId: b5.id, filename: 'Done.pdf', pdf: pdfBytes('done'), sha256: '5'.repeat(64), pageCount: 1 });
+
+        const signingClaim = await claim(dSigning.id);
+        assert.equal(signingClaim.state, 'claimed');
+        await assert.rejects(
+          repo.voidSerial({ scope: 'DA', number: signingClaim.serial.number, reason: 'In flight' }),
+          (e) => e.code === 'document_signing' && e.status === 409,
+        );
+
+        const signedClaim = await claim(dSigned.id);
+        assert.equal(signedClaim.state, 'claimed');
+        await complete(dSigned, signedClaim.serial, 'done-signed');
+
+        const voided = await repo.voidSerial({ scope: 'DA', number: signedClaim.serial.number, reason: 'Superseded letter' });
+        assert.equal(voided.status, 'void');
+
+        const docAudit = await repo.listAudit({ entityType: 'batch_document', entityId: dSigned.id });
+        assert.ok(docAudit.some((a) => a.action === 'batch.document.serial_void' && a.details.reason === 'Superseded letter'));
+
+        const [ledgerRow] = await repo.listSerialLedger({ scope: 'DA', query: signedClaim.serial.formatted });
+        assert.equal(ledgerRow.batchId, b5.id);
+        assert.equal(ledgerRow.batchDocumentFilename, 'Done.pdf');
+        assert.equal(ledgerRow.batchDocumentStatus, 'signed');
+        assert.equal(ledgerRow.voidReason, 'Superseded letter');
       });
     });
 

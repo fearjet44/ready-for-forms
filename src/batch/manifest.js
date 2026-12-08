@@ -31,11 +31,14 @@ const utc = (iso) => (iso ? new Date(iso).toISOString().replace(/\.\d{3}Z$/, 'Z'
 export function manifestCsv(documents, voided = new Map()) {
   const rows = documents.map((d) => {
     const signed = d.status === 'signed';
+    const serialVoided = signed && !d.serial;
+    const manifestStatus = !signed ? 'unsigned' : serialVoided ? 'void' : 'signed';
+    const manifestNote = !signed ? (d.status === 'skipped' ? 'skipped' : 'not signed') : serialVoided ? 'serial voided' : '';
     return [
       csvCell(d.position),
-      csvCell(signed ? d.serial : ''),
-      csvCell(signed ? 'signed' : 'unsigned'),
-      csvCell(signed ? '' : d.status === 'skipped' ? 'skipped' : 'not signed'),
+      csvCell(signed && d.serial ? d.serial : ''),
+      csvCell(manifestStatus),
+      csvCell(manifestNote),
       csvCell(d.filename, { text: true }),
       csvCell(d.originalSha256),
       csvCell(signed ? signedFilename(d.serial, d.filename) : '', { text: true }),

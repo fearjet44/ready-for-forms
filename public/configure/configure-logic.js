@@ -2,6 +2,7 @@
 
 export const SERIAL_SCHEMES = Object.freeze(['per-tail', 'global']);
 export const RESERVED_DOCUMENT_SCOPES = Object.freeze(['DA']);
+export const MAX_VOID_REASON_LENGTH = 500;
 
 const GLOBAL_SCOPE = 'global';
 const TAIL_RE = /^[A-Z0-9-]{1,10}$/;
@@ -129,4 +130,71 @@ export function validateSerialScopeInput({ scope, prefix = '', padding, startNum
       startNumber: parsedStart,
     },
   };
+}
+
+/**
+ * Validate a void-serial request payload before POST /api/admin/serials/void.
+ */
+export function validateVoidSerialInput({ scope, number, reason } = {}) {
+  const rawScope = String(scope ?? '').trim();
+  let normalizedScope;
+  if (rawScope.toLowerCase() === GLOBAL_SCOPE) {
+    normalizedScope = GLOBAL_SCOPE;
+  } else {
+    normalizedScope = rawScope.toUpperCase();
+    if (!TAIL_RE.test(normalizedScope)) {
+      return {
+        ok: false,
+        field: 'voidReason',
+        message: 'Invalid serial scope.',
+      };
+    }
+  }
+
+  const parsedNumber = parseStrictNonNegInt(number);
+  if (parsedNumber === null) {
+    return {
+      ok: false,
+      field: 'voidReason',
+      message: 'Serial number must be a non-negative whole number.',
+    };
+  }
+
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  if (!cleanReason) {
+    return {
+      ok: false,
+      field: 'voidReason',
+      message: 'Enter a reason for voiding this serial.',
+    };
+  }
+  if (cleanReason.length > MAX_VOID_REASON_LENGTH) {
+    return {
+      ok: false,
+      field: 'voidReason',
+      message: `Void reason must be ${MAX_VOID_REASON_LENGTH} characters or fewer.`,
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      scope: normalizedScope,
+      number: parsedNumber,
+      reason: cleanReason,
+    },
+  };
+}
+
+/**
+ * Only active MFA-verified admins may void issued serials from the UI.
+ */
+export function canVoidSerial(authState) {
+  return Boolean(
+    authState?.authenticated &&
+      authState?.user?.role === 'admin' &&
+      authState?.mfaConfigured &&
+      authState?.mfaVerified &&
+      !authState?.mfaEnrollmentRequired,
+  );
 }

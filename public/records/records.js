@@ -1,17 +1,70 @@
-import { authFetch, renderNav, requireAuth } from '/auth.js';
+import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
+import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
+import { canVoidSerial, validateVoidSerialInput } from '/configure/configure-logic.js';
 
 const $ = (id) => document.getElementById(id);
 
-function setMsg(el, kind, text) {
+let canVoid = false;
+let activeDetailId = null;
+let voidModalState = null;
+
+function setMsg(el, kind, text, { scroll = false } = {}) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
+  if (kind === 'err') el.setAttribute('role', 'alert');
+  else if (kind === 'ok') el.setAttribute('role', 'status');
   el.textContent = text;
+  if (scroll && kind && text) {
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }
 }
 
-const currentUser = await requireAuth();
-if (currentUser) {
-  renderNav(currentUser);
-  await loadFormsFilter();
-  await loadRecords();
+function clearFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.remove('invalid');
+  el.removeAttribute('aria-invalid');
+}
+
+function markFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.add('invalid');
+  el.setAttribute('aria-invalid', 'true');
+  el.focus?.();
+}
+
+function isVoidableRecord(r) {
+  return Boolean(canVoid && r?.serial && r?.serialStatus === 'issued' && r?.serialScope && r?.serialNumber != null);
+}
+
+function openVoidModal(record, triggerEl = null) {
+  voidModalState = {
+    scope: record.serialScope,
+    number: record.serialNumber,
+    formatted: record.serial,
+    submissionId: record.id,
+    triggerEl,
+    busy: false,
+  };
+  $('voidModalForm').reset();
+  clearFieldInvalid('voidReason');
+  setMsg($('voidModalMsg'), '', '');
+  $('voidModalTitle').textContent = `Void serial ${record.serial}`;
+  $('voidModalDesc').textContent = `Scope: ${record.serialScope} (#${record.serialNumber}). Record #${record.id} will also be marked void.`;
+  $('voidModalSubmitBtn').disabled = false;
+  $('voidModalCancelBtn').disabled = false;
+  $('voidSerialModal').hidden = false;
+  $('voidReason').focus?.();
+}
+
+function closeVoidModal({ restoreFocus = true } = {}) {
+  const prev = voidModalState?.triggerEl;
+  voidModalState = null;
+  $('voidSerialModal').hidden = true;
+  $('voidModalForm').reset();
+  clearFieldInvalid('voidReason');
+  setMsg($('voidModalMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
 }
 
 async function loadFormsFilter() {
@@ -99,6 +152,15 @@ function renderRecords(records) {
       actTd.append(pdfBtn);
     }
 
+    if (isVoidableRecord(r)) {
+      const voidBtn = document.createElement('button');
+      voidBtn.type = 'button';
+      voidBtn.className = 'danger small';
+      voidBtn.textContent = 'Void';
+      voidBtn.addEventListener('click', () => openVoidModal(r, voidBtn));
+      actTd.append(voidBtn);
+    }
+
     const shortHash = r.pdfSha256 ? `${r.pdfSha256.slice(0, 12)}…` : '—';
     const serialText = r.serial ? (r.serialStatus === 'void' ? `${r.serial} (void)` : r.serial) : '—';
     const statusKind = r.status === 'submitted' || r.status === 'emailed' ? 'green' : r.status === 'void' ? 'red' : 'amber';
@@ -131,10 +193,16 @@ async function openDetail(id) {
 }
 
 function renderDetail(record, audit) {
+  activeDetailId = record.id;
   $('detailTitle').textContent = `Record #${record.id} — ${record.formTitle || record.formId}`;
   const dlBtn = $('detailDownloadBtn');
   dlBtn.hidden = !record.hasPdf;
   dlBtn.onclick = record.hasPdf ? () => downloadPdf(record.id) : null;
+
+  const voidBtn = $('detailVoidBtn');
+  const voidable = isVoidableRecord(record);
+  voidBtn.hidden = !voidable;
+  voidBtn.onclick = voidable ? () => openVoidModal(record, voidBtn) : null;
 
   const meta = $('detailMeta');
   meta.replaceChildren();
@@ -142,6 +210,12 @@ function renderDetail(record, audit) {
     ['Status', record.status],
     ['Tail', record.tail || '—'],
     ['Serial', record.serial ? `${record.serial}${record.serialStatus === 'void' ? ' (void)' : ''}` : '—'],
+    ...(record.serialStatus === 'void'
+      ? [
+          ['Void reason', record.serialVoidReason || '—'],
+          ['Voided at', record.serialVoidedAt ? new Date(record.serialVoidedAt).toLocaleString() : '—'],
+        ]
+      : []),
     ['Signer', record.signerName || '—'],
     ['Signed at', record.signedAt ? new Date(record.signedAt).toLocaleString() : '—'],
     ['PDF SHA-256', record.pdfSha256 || '—'],
@@ -151,12 +225,20 @@ function renderDetail(record, audit) {
   ];
   for (const [label, value] of pairs) {
     const box = document.createElement('div');
-    box.className = label === 'Intent' || label === 'PDF SHA-256' || label === 'Signature SHA-256' ? 'field full' : 'field';
+    box.className =
+      label === 'Intent' || label === 'PDF SHA-256' || label === 'Signature SHA-256' || label === 'Void reason'
+        ? 'field full'
+        : 'field';
     const lbl = document.createElement('label');
     lbl.textContent = label;
     const val = document.createElement('div');
     val.className =
-      label === 'PDF SHA-256' || label === 'Signature SHA-256' || label === 'Serial' || label === 'Tail' || label === 'Signed at'
+      label === 'PDF SHA-256' ||
+      label === 'Signature SHA-256' ||
+      label === 'Serial' ||
+      label === 'Tail' ||
+      label === 'Signed at' ||
+      label === 'Voided at'
         ? 'readonly-val mono'
         : 'readonly-val';
     val.style.wordBreak = 'break-all';
@@ -219,8 +301,114 @@ $('clearBtn').addEventListener('click', () => {
 });
 
 $('closeDetailBtn').addEventListener('click', () => {
+  activeDetailId = null;
   $('detailCard').hidden = true;
 });
+
+$('voidReason').addEventListener('input', () => clearFieldInvalid('voidReason'));
+
+$('voidModalForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!voidModalState || voidModalState.busy) return;
+  setMsg($('voidModalMsg'), '', '');
+  clearFieldInvalid('voidReason');
+
+  const check = validateVoidSerialInput({
+    scope: voidModalState.scope,
+    number: voidModalState.number,
+    reason: $('voidReason').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('voidModalMsg'), 'err', check.message);
+    return;
+  }
+
+  const refreshId = activeDetailId;
+  voidModalState.busy = true;
+  $('voidModalSubmitBtn').disabled = true;
+  $('voidModalCancelBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/serials/void', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.serial) {
+      setMsg($('voidModalMsg'), 'err', formatAdminApiError(parsed, 'Could not void serial'));
+      return;
+    }
+    const v = parsed.data.serial;
+    closeVoidModal();
+    await loadRecords();
+    if (refreshId != null && !$('detailCard').hidden) {
+      await openDetail(refreshId);
+    }
+    setMsg($('recordsMsg'), 'ok', `Voided serial ${v.formatted} permanently. Reason: "${v.voidReason}".`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('voidModalMsg'), 'err', err.message || 'Could not void serial');
+  } finally {
+    if (voidModalState) {
+      voidModalState.busy = false;
+      $('voidModalSubmitBtn').disabled = false;
+      $('voidModalCancelBtn').disabled = false;
+    }
+  }
+});
+
+$('voidModalCancelBtn').addEventListener('click', () => closeVoidModal());
+$('voidSerialModal').addEventListener('click', (e) => {
+  if (e.target === $('voidSerialModal') && !voidModalState?.busy) closeVoidModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && voidModalState && !voidModalState.busy && !$('voidSerialModal').hidden) {
+    closeVoidModal();
+  }
+});
+
+function applySearchParamsFromUrl() {
+  const params = new URLSearchParams(location.search);
+  for (const [key, id] of [
+    ['formId', 'fForm'],
+    ['tail', 'fTail'],
+    ['serial', 'fSerial'],
+    ['status', 'fStatus'],
+    ['from', 'fFrom'],
+    ['to', 'fTo'],
+  ]) {
+    const val = params.get(key);
+    if (val) $(id).value = val;
+  }
+}
+
+async function init() {
+  try {
+    const authState = await fetchAuthState();
+    if (!authState) {
+      setMsg($('recordsMsg'), 'err', 'Unable to verify your session. Reload this page and sign in again.');
+      return;
+    }
+    if (!authState.authenticated && authState.mfaRequired) {
+      redirectToMfa();
+      return;
+    }
+    if (!authState.authenticated || !authState.user) {
+      redirectToLogin();
+      return;
+    }
+
+    canVoid = canVoidSerial(authState);
+    renderNav(authState.user);
+    await loadFormsFilter();
+    applySearchParamsFromUrl();
+    await loadRecords();
+  } catch (err) {
+    setMsg($('recordsMsg'), 'err', err.message || 'Could not load records.');
+  }
+}
+
+void init();
 
 function cell(text, className = '') {
   const td = document.createElement('td');

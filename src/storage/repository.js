@@ -13,6 +13,7 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  * @typedef {{ id: number, formId: string, formVersion: number, templateSha256: string, userId: number|null, tail: string|null, status: string, data: object, pdfSha256: string|null, hasPdf: boolean, serial: string|null, serialStatus: string|null, signerName: string|null, signedAt: string|null, signatureIntent: string|null, signatureSha256: string|null, createdAt: string, updatedAt: string }} Submission
  * @typedef {{ scope: string, prefix: string, padding: number, startNumber: number, nextNumber: number }} SerialScope
  * @typedef {{ id: number, scope: string, number: number, formatted: string, status: 'issued'|'void', submissionId: number|null, issuedBy: number|null, issuedAt: string, voidedAt: string|null, voidedBy: number|null, voidReason: string|null }} Serial
+ * @typedef {Serial & { issuedByName: string|null, voidedByName: string|null, submissionFormId: string|null, submissionTail: string|null, submissionStatus: string|null, batchId: number|null, batchDocumentFilename: string|null, batchDocumentStatus: string|null }} SerialLedgerEntry
  * @typedef {{ id: number, occurredAt: string, actorUserId: number|null, action: string, entityType: string, entityId: string|null, details: object, prevHash: string|null, entryHash: string|null }} AuditEntry
  * @typedef {{ ok: boolean, total: number, checked: number, chained: number, legacy: number, headId: number|null, headHash: string|null, brokenAt: object|null }} AuditChainReport
  *
@@ -38,6 +39,7 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  *   allocateSerial({ scope, submissionId?, issuedBy? }): Promise<Serial>
  *   voidSerial({ scope, number, reason, voidedBy? }): Promise<Serial>
  *   listSerials({ scope }): Promise<Serial[]>
+ *   listSerialLedger({ scope?, status?, query?, limit?, offset? }): Promise<SerialLedgerEntry[]>
  *   appendAudit({ actorUserId?, action, entityType, entityId?, details? }): Promise<AuditEntry>
  *   listAudit({ entityType?, entityId?, limit? }): Promise<AuditEntry[]>
  *   verifyAuditChain(): Promise<AuditChainReport>
@@ -90,6 +92,7 @@ export const REPOSITORY_METHODS = [
   'allocateSerial',
   'voidSerial',
   'listSerials',
+  'listSerialLedger',
   'appendAudit',
   'listAudit',
   'verifyAuditChain',
@@ -150,6 +153,8 @@ export const REPOSITORY_METHODS = [
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
 export const SELF_REGISTRATION_ROLES = Object.freeze(['viewer', 'pilot', 'mechanic']);
 export const SUBMISSION_STATUSES = ['draft', 'submitted', 'emailed', 'void'];
+export const SERIAL_STATUSES = ['issued', 'void'];
+export const MAX_VOID_REASON_LENGTH = 500;
 export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped'];
 
 /** Batch document columns without the PDF blobs, joined with the document's issued serial (if any). */
@@ -179,7 +184,11 @@ export const SUBMISSION_SELECT = `SELECT s.id, s.form_id, s.form_version, s.temp
     s.pdf_sha256, (s.signed_pdf IS NOT NULL) AS has_pdf,
     s.signer_name, s.signed_at, s.signature_intent, s.signature_sha256, s.created_at, s.updated_at,
     (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial,
-    (SELECT ser.status FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_status
+    (SELECT ser.status FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_status,
+    (SELECT ser.scope FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_scope,
+    (SELECT ser.number FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_number,
+    (SELECT ser.void_reason FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_void_reason,
+    (SELECT ser.voided_at FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_voided_at
   FROM submissions s`;
 
 /** Read migrations/<dialect>/NNN_name.sql in order. */
@@ -374,6 +383,10 @@ export const mapSubmission = (r) =>
     hasPdf: Boolean(r.has_pdf),
     serial: r.serial ?? null,
     serialStatus: r.serial_status ?? null,
+    serialScope: r.serial_scope ?? null,
+    serialNumber: toNum(r.serial_number),
+    serialVoidReason: r.serial_void_reason ?? null,
+    serialVoidedAt: toIso(r.serial_voided_at),
     signerName: r.signer_name ?? null,
     signedAt: toIso(r.signed_at),
     signatureIntent: r.signature_intent ?? null,
@@ -421,6 +434,28 @@ export const mapSerial = (r) =>
     voidedAt: toIso(r.voided_at),
     voidedBy: toNum(r.voided_by),
     voidReason: r.void_reason ?? null,
+  };
+
+export const SERIAL_LEDGER_SELECT = `SELECT s.*, ui.display_name AS issued_by_name, uv.display_name AS voided_by_name,
+    sub.form_id AS submission_form_id, sub.tail AS submission_tail, sub.status AS submission_status,
+    bd.batch_id AS batch_id, bd.filename AS batch_document_filename, bd.status AS batch_document_status
+  FROM serials s
+  LEFT JOIN users ui ON ui.id = s.issued_by
+  LEFT JOIN users uv ON uv.id = s.voided_by
+  LEFT JOIN submissions sub ON sub.id = s.submission_id
+  LEFT JOIN batch_documents bd ON bd.id = s.batch_document_id`;
+
+export const mapSerialLedger = (r) =>
+  r && {
+    ...mapSerial(r),
+    issuedByName: r.issued_by_name ?? null,
+    voidedByName: r.voided_by_name ?? null,
+    submissionFormId: r.submission_form_id ?? null,
+    submissionTail: r.submission_tail ?? null,
+    submissionStatus: r.submission_status ?? null,
+    batchId: toNum(r.batch_id),
+    batchDocumentFilename: r.batch_document_filename ?? null,
+    batchDocumentStatus: r.batch_document_status ?? null,
   };
 
 export const mapAudit = (r) =>

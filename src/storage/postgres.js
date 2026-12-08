@@ -16,13 +16,17 @@ import {
   mapScope,
   mapScopeSummary,
   mapSerial,
+  mapSerialLedger,
   mapSession,
   mapSignerProfile,
   mapSubmission,
   mapUser,
   mapUserAuth,
+  MAX_VOID_REASON_LENGTH,
   notFound,
+  SERIAL_LEDGER_SELECT,
   SERIAL_SCOPE_SUMMARY_SELECT,
+  SERIAL_STATUSES,
   SESSION_USER_JOIN_COLUMNS,
   sha256,
   SIGNER_SELECT,
@@ -754,26 +758,71 @@ export class PostgresRepository {
 
   async voidSerial({ scope, number, reason, voidedBy = null }) {
     const s = normalizeScope(scope);
-    if (!reason || !String(reason).trim()) throw new StorageError('A void reason is required', { code: 'reason_required' });
+    if (!Number.isSafeInteger(number) || number < 0) {
+      throw new StorageError('Serial number must be a non-negative integer', { code: 'invalid_number', status: 400 });
+    }
+    const trimmed = String(reason ?? '').trim();
+    if (!trimmed) throw new StorageError('A void reason is required', { code: 'reason_required', status: 400 });
+    if (trimmed.length > MAX_VOID_REASON_LENGTH) {
+      throw new StorageError(`Void reason must be ${MAX_VOID_REASON_LENGTH} characters or fewer`, { code: 'reason_too_long', status: 400 });
+    }
     return this.tx(async (c) => {
-      const { rows } = await c.query(
-        `UPDATE serials SET status = 'void', voided_at = now(), voided_by = $3, void_reason = $4
-         WHERE scope = $1 AND number = $2 AND status = 'issued' RETURNING *`,
-        [s, number, voidedBy, String(reason).trim()],
-      );
-      if (!rows.length) {
-        const existing = await c.query('SELECT status FROM serials WHERE scope = $1 AND number = $2', [s, number]);
-        if (!existing.rows.length) throw new StorageError(`Serial ${s}:${number} not found`, { code: 'not_found', status: 404 });
+      const existingRes = await c.query('SELECT * FROM serials WHERE scope = $1 AND number = $2 FOR UPDATE', [s, number]);
+      if (!existingRes.rows.length) {
+        throw new StorageError(`Serial ${s}:${number} not found`, { code: 'not_found', status: 404 });
+      }
+      const existing = existingRes.rows[0];
+      if (existing.status === 'void') {
         throw new StorageError(`Serial ${s}:${number} is already void`, { code: 'already_void', status: 409 });
       }
+      if (existing.batch_document_id != null) {
+        const docRes = await c.query('SELECT status FROM batch_documents WHERE id = $1 FOR UPDATE', [existing.batch_document_id]);
+        if (docRes.rows[0]?.status === 'signing') {
+          throw new StorageError('Cannot void a serial while its batch document is actively being signed', {
+            code: 'document_signing',
+            status: 409,
+          });
+        }
+      }
+      const { rows } = await c.query(
+        `UPDATE serials SET status = 'void', voided_at = now(), voided_by = $2, void_reason = $3
+         WHERE id = $1 AND status = 'issued' RETURNING *`,
+        [existing.id, voidedBy, trimmed],
+      );
       const serial = mapSerial(rows[0]);
       await insertAudit(c, {
         actorUserId: voidedBy,
         action: 'serial.void',
         entityType: 'serial',
         entityId: `${s}:${serial.number}`,
-        details: { formatted: serial.formatted, reason: serial.voidReason },
+        details: {
+          formatted: serial.formatted,
+          reason: serial.voidReason,
+          ...(serial.submissionId != null ? { submissionId: serial.submissionId } : {}),
+          ...(serial.batchDocumentId != null ? { batchDocumentId: serial.batchDocumentId } : {}),
+        },
       });
+      if (serial.submissionId != null) {
+        await c.query("UPDATE submissions SET status = 'void', updated_at = now() WHERE id = $1 AND status <> 'void'", [
+          serial.submissionId,
+        ]);
+        await insertAudit(c, {
+          actorUserId: voidedBy,
+          action: 'submission.void',
+          entityType: 'submission',
+          entityId: String(serial.submissionId),
+          details: { serial: serial.formatted, scope: serial.scope, number: serial.number, reason: serial.voidReason },
+        });
+      }
+      if (serial.batchDocumentId != null) {
+        await insertAudit(c, {
+          actorUserId: voidedBy,
+          action: 'batch.document.serial_void',
+          entityType: 'batch_document',
+          entityId: String(serial.batchDocumentId),
+          details: { serial: serial.formatted, scope: serial.scope, number: serial.number, reason: serial.voidReason },
+        });
+      }
       return serial;
     });
   }
@@ -781,6 +830,26 @@ export class PostgresRepository {
   async listSerials({ scope }) {
     const { rows } = await this.run('SELECT * FROM serials WHERE scope = $1 ORDER BY number', [normalizeScope(scope)]);
     return rows.map(mapSerial);
+  }
+
+  async listSerialLedger({ scope = null, status = null, query = null, limit = 100, offset = 0 } = {}) {
+    const normScope = scope != null && String(scope).trim() !== '' ? normalizeScope(scope) : null;
+    const normStatus = status != null && String(status).trim() !== '' ? String(status).trim() : null;
+    if (normStatus && !SERIAL_STATUSES.includes(normStatus)) {
+      throw new StorageError(`Invalid serial status "${normStatus}"`, { code: 'invalid_status', status: 400 });
+    }
+    const cleanQuery = query != null && String(query).trim() !== '' ? String(query).trim() : null;
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 200);
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const { rows } = await this.run(
+      `${SERIAL_LEDGER_SELECT}
+       WHERE ($1::text IS NULL OR s.scope = $1)
+         AND ($2::text IS NULL OR s.status = $2)
+         AND ($3::text IS NULL OR upper(s.formatted) LIKE '%' || upper($3) || '%' OR upper(s.scope) LIKE '%' || upper($3) || '%')
+       ORDER BY s.issued_at DESC, s.id DESC LIMIT $4 OFFSET $5`,
+      [normScope, normStatus, cleanQuery, safeLimit, safeOffset],
+    );
+    return rows.map(mapSerialLedger);
   }
 
   // Audit

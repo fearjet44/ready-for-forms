@@ -71,7 +71,7 @@
           </div>
           <span id="resultsMeta" class="hint mono"></span>
         </div>
-        <div id="recordsMsg" class="status" role="status"></div>
+        <div id="recordsMsg" class="status" role="status" aria-live="assertive"></div>
         <div class="table-wrap">
           <table class="admin-table">
             <thead>
@@ -100,6 +100,7 @@
           </div>
           <div class="actions">
             <button type="button" id="detailDownloadBtn" class="small" hidden>Download PDF</button>
+            <button type="button" id="detailVoidBtn" class="danger small" hidden>Void serial</button>
             <button type="button" id="closeDetailBtn" class="secondary small">Close</button>
           </div>
         </div>
@@ -121,6 +122,31 @@
         </div>
       </section>
     </main>
+
+    <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Irreversible Serial Control</div>
+        <h2 id="voidModalTitle">Void Serial</h2>
+        <p class="hint" id="voidModalDesc"></p>
+        <div class="warn-banner">
+          Voiding is permanent. The serial number stays consumed and will never be reused, any linked form submission is marked void, and your reason is permanently recorded in the audit log.
+        </div>
+        <form id="voidModalForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div class="fields single-col">
+            <div class="field">
+              <label for="voidReason">Reason for voiding <span class="req">*</span></label>
+              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry, wrong tail selected, or spoiled logbook page" required></textarea>
+            </div>
+          </div>
+          <div id="voidModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="voidModalSubmitBtn" class="danger">Void serial permanently</button>
+            <button type="button" class="secondary" id="voidModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <script type="module" src="/records/records.js"></script>
   </body>
 </html>

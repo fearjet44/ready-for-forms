@@ -8,8 +8,8 @@ renders the official PDF and emails it (via Postmark) to the right people. Forms
 by files, records go to Postgres, and serial numbers are allocated transactionally so a
 number is never issued twice.
 
-**Status: M0, Form 1 test-drive fixes, Batch Signing, and M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention) are complete.**
-M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones).
+**Status: M0, Form 1 test-drive fixes, Batch Signing, M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention), and M2 (Org Configure serial schemes, per-tail START settings, and UI void flow) are complete.**
+M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. M2 adds Org Configure (`/configure/`) for organization serial scheme (`per-tail` vs `global`), per-tail/global `START`/prefix/padding settings, and an MFA-gated UI void flow on `/configure/` and `/records/`. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones).
 
 ## Quick start
 
@@ -300,6 +300,7 @@ get it too.
   scope wins, so configure a tail's or global START ahead of time on `/configure/` (or via
   `npm run serial-scope -- N602AB --start 123`). Lowering `START` never moves an existing
   counter backwards.
+- **Voiding serials.** MFA-verified admins can inspect the serial ledger across all scopes (`GET /api/admin/serials` on `/configure/`) and void an issued serial from `/configure/` or `/records/` (`POST /api/admin/serials/void` with a required reason up to 500 characters). The number stays permanently consumed (`status = 'void'`, never reused), any linked submission is atomically marked `void` while keeping its audit trail and immutable PDF, and `serial.void` (plus `submission.void` or `batch.document.serial_void`) is recorded in `audit_log`.
 - **Failure handling.** If stamping fails after a number was issued, the number is voided with
   a reason (never reused) and the submission is marked `void`.
 - **Dry run.** `DRY_RUN` only controls email. Signing in dry run still issues a real number, so
@@ -377,13 +378,14 @@ GHCR image build workflow) so you can deploy it privately on your own Tailscale 
 Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones) and [GitHub Issues](https://github.com/fearjet44/ready-for-forms/issues). In short:
 
 - **Done:** M0 foundation; Form 1 test-drive fixes (single-select circled options, pax/cargo,
-  Returning signature, and the DRAFT/serial stamp); Batch Signing; and M1 logins, signing PINs
+  Returning signature, and the DRAFT/serial stamp); Batch Signing; M1 (logins, signing PINs
   with lockout, explicit intent, PDF flattening, canonical SHA-256 audit hash-chain + verifier,
-  and immutable PDF retention with `/records/`.
-- **Next:** M2 (org-level serial scheme and per-tail START on a configure page, void UI);
-  multi-step / multi-signature forms with a linked Release form that shares the page's serial;
-  M3 form setup and formulas; M4 full Tech Log and CSV export. Pluggable delivery destinations
-  (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the Later milestone.
+  and immutable PDF retention with `/records/`); and M2 (org-level serial scheme and per-tail
+  START on `/configure/`, plus MFA-gated serial void UI on `/configure/` and `/records/`).
+- **Next:** Multi-step / multi-signature forms with a linked Release form that shares the
+  page's serial; M3 form setup and formulas; M4 full Tech Log and CSV export. Pluggable delivery
+  destinations (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the
+  Later milestone.
 
 ## Data rules
 

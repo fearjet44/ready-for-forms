@@ -1,7 +1,15 @@
 import { json } from '../http.js';
+import { MAX_VOID_REASON_LENGTH } from '../storage/repository.js';
 import { isDocumentScope, normalizeScope, StorageError } from '../storage/serials.js';
 import { scopeDefaults } from './serial.js';
 import { formSerialDefaults, getOrgSerialSettings, updateOrgSerialSettings } from './serial-settings.js';
+
+function clampInt(raw, fallback, min, max) {
+  if (raw == null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) return fallback;
+  return Math.min(Math.max(n, min), max);
+}
 
 function parseStrictInt(value, { code, message, min = 0, max = Number.MAX_SAFE_INTEGER }) {
   if (typeof value === 'boolean' || value === null || value === undefined) {
@@ -124,6 +132,68 @@ export function serialRoutes({ repo, registry, requireAuth }) {
           previousNextNumber: existing?.nextNumber ?? null,
           settings: payload,
         });
+      }),
+    ],
+    [
+      'GET',
+      /^\/api\/admin\/serials$/,
+      adminHuman(async ({ url }) => {
+        const q = url.searchParams;
+        const scope = (q.get('scope') || '').trim() || null;
+        const status = (q.get('status') || '').trim() || null;
+        const query = (q.get('q') || '').trim() || null;
+        const limit = clampInt(q.get('limit'), 100, 1, 200);
+        const offset = clampInt(q.get('offset'), 0, 0, 1_000_000);
+        const [serials, scopes] = await Promise.all([
+          repo.listSerialLedger({ scope, status, query, limit, offset }),
+          repo.listSerialScopes(),
+        ]);
+        return json(200, { serials, scopes });
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/admin\/serials\/void$/,
+      adminHuman(async ({ auth, body }) => {
+        const rawScope = typeof body?.scope === 'string' ? body.scope.trim() : '';
+        if (!rawScope) {
+          throw new StorageError('Serial scope is required', { code: 'invalid_scope', status: 400 });
+        }
+        const scope = normalizeScope(rawScope);
+        const number = parseStrictInt(body?.number, {
+          code: 'invalid_number',
+          message: 'Serial number must be a non-negative whole number',
+          min: 0,
+        });
+        if (typeof body?.reason !== 'string' || !body.reason.trim()) {
+          throw new StorageError('A void reason is required', { code: 'reason_required', status: 400 });
+        }
+        const reason = body.reason.trim();
+        if (reason.length > MAX_VOID_REASON_LENGTH) {
+          throw new StorageError(`Void reason must be ${MAX_VOID_REASON_LENGTH} characters or fewer`, {
+            code: 'reason_too_long',
+            status: 400,
+          });
+        }
+        const serial = await repo.voidSerial({ scope, number, reason, voidedBy: auth.user.id });
+        let submission = null;
+        if (serial.submissionId != null) {
+          const sub = await repo.getSubmission(serial.submissionId);
+          if (sub) {
+            submission = {
+              id: sub.id,
+              status: sub.status,
+              serial: sub.serial,
+              serialStatus: sub.serialStatus,
+              serialScope: sub.serialScope,
+              serialNumber: sub.serialNumber,
+              serialVoidReason: sub.serialVoidReason,
+              serialVoidedAt: sub.serialVoidedAt,
+            };
+          }
+        }
+        const settings = await loadPayload();
+        return json(200, { serial, submission, settings });
       }),
     ],
   ];

@@ -113,6 +113,11 @@ for (const backend of batchBackends()) {
       assert.equal(listBody.records.length, 1);
       assert.equal(listBody.records[0].id, form1Sub.id);
       assert.equal(listBody.records[0].serial, '3AB 000001');
+      assert.equal(listBody.records[0].serialStatus, 'issued');
+      assert.equal(listBody.records[0].serialScope, 'N123AB');
+      assert.equal(listBody.records[0].serialNumber, 1);
+      assert.equal(listBody.records[0].serialVoidReason, null);
+      assert.equal(listBody.records[0].serialVoidedAt, null);
       assert.equal(listBody.records[0].hasPdf, true);
       assert.equal('data' in listBody.records[0], false);
 
@@ -130,6 +135,8 @@ for (const backend of batchBackends()) {
       assert.equal(detailRes.status, 200);
       const detail = await detailRes.json();
       assert.equal(detail.record.id, form1Sub.id);
+      assert.equal(detail.record.serialScope, 'N123AB');
+      assert.equal(detail.record.serialNumber, 1);
       assert.equal(detail.record.signerName, 'Line Pilot');
       assert.match(detail.record.signatureIntent, /certify/);
       assert.ok(detail.audit.some((a) => a.action === 'submission.dry_run'));

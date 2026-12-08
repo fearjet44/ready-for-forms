@@ -83,6 +83,7 @@
           <div id="globalPreview" class="serial-preview hint mono" aria-live="polite"></div>
           <div class="actions" style="margin-top: 12px">
             <button type="submit" id="saveGlobalBtn" disabled>Save global settings</button>
+            <button type="button" class="secondary" id="viewGlobalSerialsBtn" disabled>View global serials</button>
           </div>
           <div id="globalMsg" class="status" role="status" aria-live="assertive"></div>
         </form>
@@ -145,7 +146,82 @@
           <div id="tailScopeMsg" class="status" role="status" aria-live="assertive"></div>
         </form>
       </section>
+
+      <section class="card" id="serialLedgerCard">
+        <div class="micro">Serial Ledger &amp; Voiding</div>
+        <h2>Issued &amp; Voided Serials</h2>
+        <p class="hint">
+          Inspect issued serials across all scopes and permanently void spoiled or mistaken numbers with a required audit reason. Voided serial numbers remain consumed and are never reused.
+        </p>
+        <form id="ledgerFilterForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="ledgerScopeFilter">Scope</label>
+              <select id="ledgerScopeFilter" disabled>
+                <option value="">All scopes</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ledgerStatusFilter">Status</label>
+              <select id="ledgerStatusFilter" disabled>
+                <option value="">All statuses</option>
+                <option value="issued">issued</option>
+                <option value="void">void</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ledgerQuery">Serial search</label>
+              <input id="ledgerQuery" type="text" placeholder="e.g. 2AB 000001 or DA-0001" disabled />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="ledgerSearchBtn" disabled>Filter</button>
+            <button type="button" class="secondary" id="ledgerResetBtn" disabled>Reset</button>
+          </div>
+        </form>
+        <div id="ledgerMsg" class="status" role="status" aria-live="assertive"></div>
+        <div class="table-wrap" style="margin-top: 14px">
+          <table class="admin-table" id="serialLedgerTable">
+            <thead>
+              <tr>
+                <th>Serial</th>
+                <th>Scope</th>
+                <th>Status</th>
+                <th>Issued</th>
+                <th>Linked Record</th>
+                <th>Void Details</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="serialLedgerBody"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
+
+    <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Irreversible Serial Control</div>
+        <h2 id="voidModalTitle">Void Serial</h2>
+        <p class="hint" id="voidModalDesc"></p>
+        <div class="warn-banner">
+          Voiding is permanent. The serial number stays consumed and will never be reused, any linked form submission is marked void, and your reason is permanently recorded in the audit log.
+        </div>
+        <form id="voidModalForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div class="fields single-col">
+            <div class="field">
+              <label for="voidReason">Reason for voiding <span class="req">*</span></label>
+              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry, wrong tail selected, or spoiled logbook page" required></textarea>
+            </div>
+          </div>
+          <div id="voidModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="voidModalSubmitBtn" class="danger">Void serial permanently</button>
+            <button type="button" class="secondary" id="voidModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <script type="module" src="/configure/configure.js"></script>
   </body>

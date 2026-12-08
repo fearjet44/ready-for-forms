@@ -109,6 +109,7 @@ describe('names, dates and the manifest', () => {
     assert.equal(signedFilename('DA-0001', 'Duty Assignment – A. Testpilot.PDF'), 'DA-0001_Duty Assignment – A. Testpilot.pdf');
     assert.equal(signedFilename('DA-0002', 'what: "is" <this>?.pdf'), 'DA-0002_what_ _is_ _this_.pdf');
     assert.equal(signedFilename('DA-0003', 'no extension'), 'DA-0003_no extension.pdf');
+    assert.equal(signedFilename(null, 'Duty Assignment.pdf'), 'VOID_Duty Assignment.pdf');
   });
 
   it('dates the signature in the signer time zone', () => {
@@ -129,13 +130,15 @@ describe('names, dates and the manifest', () => {
       [
         { id: 1, position: 1, status: 'signed', serial: 'DA-0001', filename: 'A.pdf', originalSha256: 'a', signedSha256: 'b', signerName: 'A. Testpilot', signedAt: '2026-11-26T15:20:31.456Z' },
         { id: 2, position: 2, status: 'pending', serial: null, filename: '+B.pdf', originalSha256: 'c' },
+        { id: 3, position: 3, status: 'signed', serial: null, filename: 'C.pdf', originalSha256: 'd', signedSha256: 'e', signerName: 'A. Testpilot', signedAt: '2026-11-26T15:25:00.000Z' },
       ],
-      new Map([[2, ['DA-0002']]]),
+      new Map([[2, ['DA-0002']], [3, ['DA-0003']]]),
     );
     assert.ok(csv.startsWith('\uFEFFposition,serial,status,note,original_filename,original_sha256,signed_filename,signed_sha256,signer,signed_at_utc,voided_serials\r\n'));
     assert.deepEqual(parseCsv(csv), [
       { position: '1', serial: 'DA-0001', status: 'signed', note: '', original_filename: 'A.pdf', original_sha256: 'a', signed_filename: 'DA-0001_A.pdf', signed_sha256: 'b', signer: 'A. Testpilot', signed_at_utc: '2026-11-26T15:20:31Z', voided_serials: '' },
       { position: '2', serial: '', status: 'unsigned', note: 'not signed', original_filename: "'+B.pdf", original_sha256: 'c', signed_filename: '', signed_sha256: '', signer: '', signed_at_utc: '', voided_serials: 'DA-0002' },
+      { position: '3', serial: '', status: 'void', note: 'serial voided', original_filename: 'C.pdf', original_sha256: 'd', signed_filename: 'VOID_C.pdf', signed_sha256: 'e', signer: 'A. Testpilot', signed_at_utc: '2026-11-26T15:25:00Z', voided_serials: 'DA-0003' },
     ]);
   });
 });

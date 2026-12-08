@@ -156,7 +156,7 @@ After saving `.env`:
 
 ## 5. Managing serial numbers, audit integrity, and operator recovery
 
-MFA-verified administrators can choose the organization-wide serial scheme (**Per tail** or **Plain sequential (`global`)**) and configure per-tail or global **START**, **prefix**, and **padding** settings directly in the browser on `/configure/`. Lowering `START` never moves an existing counter backwards.
+MFA-verified administrators can choose the organization-wide serial scheme (**Per tail** or **Plain sequential (`global`)**) and configure per-tail or global **START**, **prefix**, and **padding** settings directly in the browser on `/configure/`. Lowering `START` never moves an existing counter backwards. From `/configure/` (the **Issued & Voided Serials** ledger) or `/records/`, MFA-verified administrators can also permanently void an issued serial with a required audit reason (preserving the consumed number and marking any linked form submission as `void`).
 
 Admins can also trigger hash-chain verification from the **Audit Chain Integrity** card on `/admin/`, and crews/auditors can inspect retained PDFs and submission histories at `/records/`.
 
