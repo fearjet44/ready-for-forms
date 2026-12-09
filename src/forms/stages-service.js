@@ -10,6 +10,7 @@ import { effectiveStageRoles, getHookSettings, getOrgStageRoleOverrides } from '
 import { evaluateFormFormulas } from './formulas.js';
 import { evaluateStageRules } from './rules.js';
 import { matchesSkipIf, resolveInstanceStages, supportsInstances } from './stages.js';
+import { resolveCarryForward } from './tech-log-service.js';
 import { decodePngDataUrl, normalizeValues } from './values.js';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -110,6 +111,19 @@ function assertEditableKeys({ raw, form, stages, fieldToStage, activeIndex }) {
 
 const tailOf = (form, values) => form.handler.record(form, values).tail;
 
+async function mergeCarryForward({ form, rawInput, body, repo }) {
+  if (!form?.def?.carryForward || body?.carryForward === false) return;
+  const scopeVal = rawInput?.[form.def.carryForward.scopeField];
+  if (typeof scopeVal !== 'string' || !scopeVal.trim()) return;
+  const cf = await resolveCarryForward({ form, tail: scopeVal, repo });
+  if (!cf.found) return;
+  for (const [targetField, val] of Object.entries(cf.values)) {
+    if (rawInput[targetField] === undefined || String(rawInput[targetField]).trim() === '') {
+      rawInput[targetField] = val;
+    }
+  }
+}
+
 /** Create an unsigned draft holding the first stage's values. No serial is issued. */
 export async function createDraft({ form, body, repo, registry = null, actorUserId = null, now = new Date() }) {
   const { stages, fieldToStage } = requireStaged(form);
@@ -148,6 +162,7 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
       if (rawInput.tail === undefined && parent.tail && form.fieldsByName.has('tail')) {
         rawInput.tail = parent.tail;
       }
+      await mergeCarryForward({ form, rawInput, body, repo });
       const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
       const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
       const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
@@ -179,6 +194,11 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
       const parentStages = resolveInstanceStages(parentForm.def);
       const parentScopeField = parentForm.def.serial?.scopeField || 'tail';
       const parentData = childTail && parentForm.fieldsByName.has(parentScopeField) ? { [parentScopeField]: childTail } : {};
+      if (parentForm.def.carryForward && body?.carryForward !== false && childTail) {
+        const cf = await resolveCarryForward({ form: parentForm, tail: childTail, repo });
+        if (cf.found) Object.assign(parentData, cf.values);
+        Object.assign(parentData, evaluateFormFormulas(parentForm.def, parentData));
+      }
       const parent = await repo.createSubmission({
         formId: parentForm.def.id,
         formVersion: parentForm.def.version || 1,
@@ -217,6 +237,7 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
       throw fail(400, `${form.def.title} must be linked to an existing ${link.parentForm} record`, 'parent_required');
     }
   } else {
+    await mergeCarryForward({ form, rawInput, body, repo });
     const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
     const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
     const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });

@@ -5,6 +5,7 @@ import {
   CONFIGURABLE_STAGE_ROLES,
   expandPrefixTemplate,
   formatSerialPreview,
+  validateCrewListInput,
   validateMelCalendarInput,
   validateSerialSchemeInput,
   validateSerialScopeInput,
@@ -38,6 +39,9 @@ const ALL_CONTROLS = [
   'melBasisLocal',
   'melTimeZone',
   'saveMelBasisBtn',
+  'crewEntries',
+  'crewIncludeUsers',
+  'saveCrewListBtn',
 ];
 
 let cfgReady = false;
@@ -747,6 +751,13 @@ function renderOrgSettings(data) {
   $('melTimeZone').value = maint.melTimeZone || '';
   syncMelTimeZoneEnabled();
 
+  const crew = data?.crew || { entries: [], includeActiveUsers: true, effectiveCrew: [] };
+  $('crewEntries').value = (crew.entries || []).join('\n');
+  $('crewIncludeUsers').checked = crew.includeActiveUsers !== false;
+  $('crewEffectivePreview').textContent = (crew.effectiveCrew || []).length
+    ? `Active suggestions (${crew.effectiveCrew.length}): ${crew.effectiveCrew.join(', ')}`
+    : 'No crew suggestions active yet.';
+
   const body = $('stageRolesBody');
   body.replaceChildren();
   const list = data?.stageRoles?.configurableStages || [];
@@ -931,6 +942,53 @@ $('melCalendarForm').addEventListener('submit', async (e) => {
     if (!err.authRequired) setMsg($('melBasisMsg'), 'err', err.message, { scroll: true });
   } finally {
     if (cfgReady) $('saveMelBasisBtn').disabled = false;
+  }
+});
+
+$('crewEntries').addEventListener('input', () => clearFieldInvalid('crewEntries'));
+
+$('crewListForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('crewListMsg'), '', '');
+  clearFieldInvalid('crewEntries');
+  if (!cfgReady) {
+    setMsg($('crewListMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const check = validateCrewListInput({
+    entriesText: $('crewEntries').value,
+    includeActiveUsers: $('crewIncludeUsers').checked,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field || 'crewEntries');
+    setMsg($('crewListMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveCrewListBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/org-settings/crew', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.crew) {
+      setMsg($('crewListMsg'), 'err', formatAdminApiError(parsed, 'Could not save crew pick list'), { scroll: true });
+      return;
+    }
+    renderOrgSettings(parsed.data);
+    setMsg(
+      $('crewListMsg'),
+      'ok',
+      `Saved crew roster (${parsed.data.crew.effectiveCrew.length} total pick-list suggestion${parsed.data.crew.effectiveCrew.length === 1 ? '' : 's'}).`,
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('crewListMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (cfgReady) $('saveCrewListBtn').disabled = false;
   }
 });
 

@@ -5,6 +5,8 @@ export const MEL_CALENDAR_BASES = Object.freeze(['utc', 'local']);
 export const CONFIGURABLE_STAGE_ROLES = Object.freeze(['admin', 'pilot', 'mechanic']);
 export const RESERVED_DOCUMENT_SCOPES = Object.freeze(['DA']);
 export const MAX_VOID_REASON_LENGTH = 500;
+export const MAX_CREW_ENTRIES = 200;
+export const MAX_CREW_NAME_LENGTH = 60;
 
 const GLOBAL_SCOPE = 'global';
 const TAIL_RE = /^[A-Z0-9-]{1,10}$/;
@@ -250,5 +252,48 @@ export function validateStageRolesInput(roles) {
   return {
     ok: true,
     value: CONFIGURABLE_STAGE_ROLES.filter((r) => roles.includes(r)),
+  };
+}
+
+/** Validate org crew pick-list input (one crew name per line, <= 200 entries, <= 60 chars each). */
+export function validateCrewListInput({ entriesText = '', includeActiveUsers = true } = {}) {
+  const lines = String(entriesText ?? '').split(/\r?\n/);
+  const seen = new Set();
+  const entries = [];
+  for (const line of lines) {
+    const clean = line.trim();
+    if (!clean) continue;
+    if (clean.length > MAX_CREW_NAME_LENGTH) {
+      return {
+        ok: false,
+        field: 'crewEntries',
+        message: `Crew entry "${clean.slice(0, 20)}…" exceeds ${MAX_CREW_NAME_LENGTH} characters.`,
+      };
+    }
+    if (/[\x00-\x1f\x7f]/.test(clean)) {
+      return {
+        ok: false,
+        field: 'crewEntries',
+        message: 'Crew entries cannot contain control characters.',
+      };
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entries.push(clean);
+  }
+  if (entries.length > MAX_CREW_ENTRIES) {
+    return {
+      ok: false,
+      field: 'crewEntries',
+      message: `Crew roster is limited to ${MAX_CREW_ENTRIES} entries.`,
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      entries,
+      includeActiveUsers: Boolean(includeActiveUsers),
+    },
   };
 }

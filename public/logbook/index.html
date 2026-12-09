@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Aircraft Logbook - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main class="wide">
+      <div class="micro">Fleet &amp; Airframe Continuity</div>
+      <h1>Aircraft Logbook</h1>
+      <div id="logbookMsg" class="status" role="status" aria-live="assertive"></div>
+
+      <section class="card">
+        <div class="micro">Select Airframe</div>
+        <h2>Fleet Tails</h2>
+        <div id="tailCards" class="tail-grid" aria-live="polite"></div>
+      </section>
+
+      <section id="tailDetailSection" hidden>
+        <section class="card">
+          <div class="title-row" style="margin-bottom: 12px">
+            <div>
+              <div class="micro">Current Aircraft Totals</div>
+              <h2 id="selectedTailHeading" style="margin: 0">—</h2>
+            </div>
+            <div class="actions">
+              <a id="newPageLink" class="btn-link" href="/fill.html?form=tech-log-form1">+ New Tech Log Page</a>
+            </div>
+          </div>
+          <div id="kpiGrid" class="kpi-grid"></div>
+        </section>
+
+        <section class="card">
+          <div class="micro">History Filters</div>
+          <h2>Chronological Tech Log Pages</h2>
+          <form id="historyFilterForm" autocomplete="off">
+            <div class="fields">
+              <div class="field">
+                <label for="hFrom">From date</label>
+                <input id="hFrom" type="date" />
+              </div>
+              <div class="field">
+                <label for="hTo">To date</label>
+                <input id="hTo" type="date" />
+              </div>
+              <div class="field">
+                <label for="hOrder">Order</label>
+                <select id="hOrder">
+                  <option value="desc">Newest first</option>
+                  <option value="asc">Oldest first</option>
+                </select>
+              </div>
+            </div>
+            <label class="check" for="hIncludeVoid" style="margin-top: 10px">
+              <input id="hIncludeVoid" type="checkbox" />
+              <span>Include voided pages</span>
+            </label>
+            <div class="actions" style="margin-top: 12px">
+              <button type="submit" id="hFilterBtn">Apply</button>
+              <button type="button" id="hResetBtn" class="secondary">Reset</button>
+            </div>
+          </form>
+
+          <div class="table-wrap" style="margin-top: 14px">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Serial</th>
+                  <th>Date</th>
+                  <th>Status</th>
+                  <th>Route / Legs</th>
+                  <th>Airframe / Landings / APU</th>
+                  <th>Release</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="historyBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script type="module" src="/logbook/logbook.js"></script>
+  </body>
+</html>

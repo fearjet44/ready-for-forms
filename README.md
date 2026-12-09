@@ -269,6 +269,7 @@ Forms whose lifecycle spans multiple signers declare `"stages"` (mutually exclus
   - **Serial stamp.** Per-tail serials, stamped at the top right above the grid (see
     [Serial numbers](#serial-numbers)). Previews show `DRAFT`. Supports `"drafts": true`
     and acts as the parent record for linked `aircraft-release` submissions.
+  - **Full workflow (M4).** Declarative `carryForward` carries `To Date` counters (`airframe_hours_total → airframe_hours_to_date`, `aircraft_landings_total → aircraft_landings_to_date`, `apu_total → apu_to_date`) forward automatically per tail from the latest signed page (including auto-created draft parents and void fallback); shared client + server `tech-log-form1` hooks (`public/tech-log-validation.js`, `src/forms/hooks/tech-log-form1.js`) enforce cross-field consistency (Hobbs monotonicity, flight ≤ block, takeoff/landing balance, PIC/SIC, weight & CG limits, 14 CFR 91.171 VOR tolerances) on sign/submit while keeping WIP drafts forgiving; crew & tail `pickList` suggestions (`/api/pick-lists`, configured under Org Configure's Crew Roster); and per-tail logbook history at `/logbook/` (`GET /api/tech-log/tails`, `GET /api/tech-log/tails/:tail/history`).
   - Version 2 of the definition: `pax_cargo_count`/`pax_cargo_type` became
     `pax_count`/`cargo_only`, and `accept_signature`/`accept_date` were removed.
 - **`aircraft-release`**: Aircraft Release & Acceptance (1-page portrait AcroForm template
@@ -445,9 +446,8 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   first-signature lockstep serial allocation, `autoCreateParent`, `copyFromParent`, and unified
   cascading voiding); and M3 calculated fields (`public/formulas.js` / `src/forms/formulas.js`
   supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs)
-  plus Excel workbook formula import (`npm run import-formulas`), and the M3 visual drag-to-place PDF field builder (`/builder/`).
-- **Next:** M4 full Tech Log
-  and CSV export. Pluggable delivery destinations (email, webhooks, cloud storage) and a
+  plus Excel workbook formula import (`npm run import-formulas`), the M3 visual drag-to-place PDF field builder (`/builder/`), and M4 full Tech Log Form 1 workflow (per-tail `To Date` carry-forward, shared cross-field validation, crew & tail pick lists, and `/logbook/` per-tail logbook history).
+- **Next:** M4 CSV export of Tech Log pages and legs. Pluggable delivery destinations (email, webhooks, cloud storage) and a
   read-only MCP/API are tracked under the Later milestone.
 
 ## Data rules

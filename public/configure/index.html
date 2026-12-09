@@ -260,6 +260,31 @@
         </div>
         <div id="stageRolesMsg" class="status" role="status" aria-live="assertive"></div>
       </section>
+
+      <section class="card" id="crewListCard">
+        <div class="micro">Forms — Crew Pick List</div>
+        <h2>Tech Log Crew Roster</h2>
+        <p class="hint">
+          Manage the pilot names suggested in Tech Log Form 1 <code>PIC</code> and <code>SIC</code> pick lists (one name per line, e.g. <code>A. Testpilot</code>). Pilots can still type any custom name when needed.
+        </p>
+        <form id="crewListForm" autocomplete="off" novalidate>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="crewEntries">Additional crew names (one per line, max 200)</label>
+              <textarea id="crewEntries" rows="5" placeholder="A. Testpilot&#10;B. Samplecopilot" disabled></textarea>
+            </div>
+            <label class="check" for="crewIncludeUsers">
+              <input id="crewIncludeUsers" type="checkbox" disabled />
+              <span>Automatically include active Pilot &amp; Admin user display names</span>
+            </label>
+          </div>
+          <div id="crewEffectivePreview" class="hint" style="margin-top: 10px"></div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="saveCrewListBtn" disabled>Save crew pick list</button>
+          </div>
+          <div id="crewListMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
     </main>
 
     <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" hidden>

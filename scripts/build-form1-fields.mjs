@@ -32,8 +32,8 @@ const LEG_ROWS = [
   ['duty_start', 'Duty Start', 191.7, 206.1, { section: 'duty' }],
   ['duty_total', 'Duty Total Time', 207.0, 220.3, { section: 'duty', calculated: { formula: (leg) => `TIME_DIFF(leg${leg}_duty_stop, leg${leg}_duty_start)`, format: 'TENTHS' } }],
   ['regulation', 'Regulation (91/135)', 222.3, 235.8, { section: 'personnel', choice: { baseline: 234.0, options: [['91', 17.3, 6.5], ['135', 35.3, 8.8]] } }],
-  ['pic', 'PIC', 237.6, 252.0, { section: 'personnel' }],
-  ['sic', 'SIC', 252.9, 267.3, { section: 'personnel' }],
+  ['pic', 'PIC', 237.6, 252.0, { section: 'personnel', pickList: 'crew' }],
+  ['sic', 'SIC', 252.9, 267.3, { section: 'personnel', pickList: 'crew' }],
   ['pf', 'Pilot Flying (P/S)', 268.2, 282.6, { section: 'personnel', choice: { baseline: 278.1, options: [['P', 18.6, OPTION_RY], ['S', 35.7, OPTION_RY]] } }],
   ['pax_count', '# Pax (P)', 283.5, 297.0, { section: 'personnel', widget: 'integer', min: 0, max: 999, fontSize: 8, x: [15.6, 35.1] }],
   ['cargo_only', 'Cargo only (C)', 283.5, 297.0, { section: 'personnel', widget: 'checkbox', x: [38.1, 48.1], circle: { baseline: 293.4, dx: 43.1 }, forcesZero: 'pax_count' }],
@@ -72,7 +72,7 @@ const LEG_ROWS = [
 
 // Header / right-panel fields: [name, label, section, x0, x1, top, bottom, extra]
 const HEADER = [
-  ['tail', 'Aircraft N#', 'aircraft', 48.6, 117.0, 84.6, 99.0, { align: 'center', fontSize: 9 }],
+  ['tail', 'Aircraft N#', 'aircraft', 48.6, 117.0, 84.6, 99.0, { align: 'center', fontSize: 9, pickList: 'tails' }],
   ['airframe_hours_to_date', 'Airframe Hours - To Date', 'aircraft', 118.8, 171.9, 114.6, 129.6],
   ['airframe_hours_this_page', 'Airframe Hours - This Page', 'aircraft', 118.8, 171.9, 130.5, 144.9, { type: 'calculated', formula: 'SUM(leg*_flight_total)', format: 'decimal', precision: 1 }],
   ['airframe_hours_total', 'Airframe Hours - Total', 'aircraft', 118.8, 171.9, 145.8, 159.3, { type: 'calculated', formula: 'airframe_hours_to_date + airframe_hours_this_page', format: 'decimal', precision: 1 }],
@@ -116,6 +116,7 @@ for (const [name, label, section, x0, x1, top, bottom, extra = {}] of HEADER) {
     ...(extra.lines ? { lines: extra.lines } : {}),
     ...(extra.fontSize ? { fontSize: extra.fontSize } : {}),
     ...(extra.align ? { align: extra.align } : {}),
+    ...(extra.pickList ? { pickList: extra.pickList } : {}),
   });
 }
 
@@ -135,6 +136,7 @@ for (let leg = 1; leg <= LEG_COUNT; leg++) {
       page: 0,
       rect: rect(left + dx0, left + dx1, top, bottom),
       align: 'center',
+      ...(extra.pickList ? { pickList: extra.pickList } : {}),
       ...(calc ? { formula: calc.formula(leg), format: calc.format, ...(calc.precision !== undefined ? { precision: calc.precision } : {}) } : {}),
     };
     if (extra.widget === 'integer') Object.assign(field, { min: extra.min, max: extra.max, fontSize: extra.fontSize });
@@ -165,6 +167,15 @@ const def = {
   flatten: true,
   retainPdf: true,
   drafts: true,
+  hooks: 'tech-log-form1',
+  carryForward: {
+    scopeField: 'tail',
+    fields: {
+      airframe_hours_to_date: 'airframe_hours_total',
+      aircraft_landings_to_date: 'aircraft_landings_total',
+      apu_to_date: 'apu_total',
+    },
+  },
   acroForm: {
     fieldCount: 0,
     note: 'Template has an /AcroForm dictionary with an empty /Fields array and no widget annotations; all fields are overlays measured from the printed grid.',

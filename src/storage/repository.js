@@ -27,6 +27,7 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  *   getForm(id): Promise<FormRecord|null>
  *   createSubmission({ formId, formVersion, templateSha256, userId?, tail?, status?, data, pdfSha256?, signedPdf? }): Promise<Submission>
  *   getSubmission(id): Promise<Submission|null>
+ *   getLatestSignedSubmission({ formId, tail }): Promise<Submission|null>
  *   listSubmissions({ formId?, tail?, status?, serial?, from?, to?, limit?, offset? }): Promise<Submission[]>
  *   setSubmissionStatus(id, status): Promise<Submission>
  *   setSubmissionPdf(id, pdfSha256, signedPdf?): Promise<Submission> records the final (stamped) PDF hash and optional retained PDF bytes
@@ -94,6 +95,7 @@ export const REPOSITORY_METHODS = [
   'getForm',
   'createSubmission',
   'getSubmission',
+  'getLatestSignedSubmission',
   'listSubmissions',
   'setSubmissionStatus',
   'setSubmissionPdf',

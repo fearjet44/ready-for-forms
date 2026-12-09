@@ -669,6 +669,22 @@ export class PostgresRepository {
     return mapSubmission(rows[0]) || null;
   }
 
+  async getLatestSignedSubmission({ formId, tail } = {}) {
+    const cleanForm = typeof formId === 'string' ? formId.trim() : '';
+    const cleanTail = typeof tail === 'string' ? tail.trim() : '';
+    if (!cleanForm || !cleanTail) return null;
+    const { rows } = await this.run(
+      `${SUBMISSION_SELECT}
+       WHERE s.form_id = $1
+         AND upper(s.tail) = upper($2)
+         AND s.status IN ('submitted', 'emailed')
+       ORDER BY COALESCE(s.signed_at, s.created_at) DESC, s.id DESC
+       LIMIT 1`,
+      [cleanForm, cleanTail],
+    );
+    return mapSubmission(rows[0]) || null;
+  }
+
   async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, parentSubmissionId = null, excludeWithChildForm = null, limit = 100, offset = 0 } = {}) {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
     const safeOffset = Math.max(0, Number(offset) || 0);

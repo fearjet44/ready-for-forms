@@ -20,10 +20,12 @@ import {
   evaluateStageFormRules,
   melOverdueBannerText,
 } from '/logic.js';
+import { validateTechLogForm1 } from '/tech-log-validation.js';
 
 const params = new URLSearchParams(location.search);
 const formId = params.get('form');
 const parentParam = params.get('parent');
+const tailParam = (params.get('tail') || '').trim().toUpperCase();
 let instanceId = params.get('instance');
 const $ = (id) => document.getElementById(id);
 let cfg = { defaultTo: '' };
@@ -35,6 +37,10 @@ let parentDetail = null;
 let availableParents = [];
 let lastUrl = null;
 let signedSerial = null;
+let pickLists = { crew: [], tails: [] };
+let lastCarryForward = null;
+let carrySeq = 0;
+const autoFilledCarry = new Map();
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
 
 function appendAll(node, ...children) {
@@ -63,11 +69,15 @@ $('preview').addEventListener('click', () => { if (formDef) void run('render'); 
 $('send').addEventListener('click', () => { if (formDef) void run('submit'); });
 $('saveDraft').addEventListener('click', () => { if (formDef) void saveDraft(); });
 $('discardDraft').addEventListener('click', () => { if (formDef) void discardDraft(); });
-$('form').addEventListener('change', () => {
+$('form').addEventListener('change', (e) => {
+  e.target?.classList?.remove('invalid');
+  e.target?.removeAttribute?.('aria-invalid');
   if (formDef) recomputeFormulas();
   if (isDraftableForm(formDef) && instanceState) updateStageActionBar();
 });
-$('form').addEventListener('input', () => {
+$('form').addEventListener('input', (e) => {
+  e.target?.classList?.remove('invalid');
+  e.target?.removeAttribute?.('aria-invalid');
   if (formDef) recomputeFormulas();
   if (isDraftableForm(formDef) && instanceState) updateStageActionBar();
 });
@@ -97,6 +107,15 @@ async function init() {
     r.ok ? r.json() : Promise.reject(new Error('Form not found')),
   );
   formDef = def;
+  if ((def.fields || []).some((f) => f.pickList)) {
+    try {
+      const plRes = await authFetch('/api/pick-lists');
+      if (plRes.ok) {
+        pickLists = await plRes.json();
+        renderPickDatalists();
+      }
+    } catch {}
+  }
 
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
@@ -135,7 +154,124 @@ async function init() {
     $('intentText').textContent = def.signing.intent || 'I intend to execute this electronic signature.';
     $('pinMissingHint').hidden = Boolean(user.hasPin);
   }
-  renderSingleStageFields(def);
+  const initialValues = !isDraftableForm(def) && tailParam && def.fields.some((f) => f.name === 'tail') ? { tail: tailParam } : {};
+  renderSingleStageFields(def, { values: initialValues });
+  if (def.carryForward) wireCarryForward({ autoTrigger: Boolean(initialValues[def.carryForward.scopeField]) });
+}
+
+function renderPickDatalists() {
+  for (const key of ['crew', 'tails']) {
+    const id = `picklist_${key}`;
+    let dl = document.getElementById(id);
+    if (!dl) {
+      dl = document.createElement('datalist');
+      dl.id = id;
+      $('main').append(dl);
+    }
+    dl.replaceChildren(
+      ...(pickLists[key] || []).map((val) => el('option', { value: val })),
+    );
+  }
+}
+
+function renderCarryForwardBanner(tail, cf, skippedManual = []) {
+  const banner = $('carryForwardBanner');
+  if (!banner) return;
+  if (!tail || !formDef?.carryForward) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  banner.hidden = false;
+  banner.replaceChildren();
+  const logHref = `/logbook/?tail=${encodeURIComponent(tail)}`;
+
+  if (!cf || !cf.found) {
+    banner.append(
+      el('span', { textContent: `First Tech Log page on record for ${tail} — enter starting To Date counters.` }),
+      el('a', { className: 'secondary small', href: logHref, textContent: `View ${tail} logbook →` }),
+    );
+    return;
+  }
+
+  const when = cf.source?.signedAt ? ` (${new Date(cf.source.signedAt).toLocaleDateString()})` : '';
+  const srcText = cf.source?.serial
+    ? `Carried To Date forward from ${cf.source.serial}${when}.`
+    : `Carried To Date forward from signed page #${cf.source?.submissionId}${when}.`;
+  banner.append(el('span', { textContent: srcText }));
+
+  const actions = el('div', { className: 'actions' });
+  if (skippedManual.length > 0) {
+    const applyBtn = el('button', { type: 'button', className: 'secondary small', textContent: 'Apply carried-forward values' });
+    applyBtn.addEventListener('click', () => {
+      for (const [fieldName, val] of Object.entries(cf.values || {})) {
+        const inp = inputNamed(fieldName);
+        if (inp && !inp.disabled) {
+          inp.value = val;
+          autoFilledCarry.set(fieldName, val);
+        }
+      }
+      recomputeFormulas();
+      renderCarryForwardBanner(tail, cf, []);
+    });
+    actions.append(applyBtn);
+  }
+  actions.append(el('a', { className: 'secondary small', href: logHref, textContent: `View ${tail} logbook →` }));
+  banner.append(actions);
+}
+
+async function lookupCarryForward(rawScope) {
+  if (!formDef?.carryForward) return;
+  const tail = String(rawScope || '').trim().toUpperCase();
+  if (!tail) {
+    lastCarryForward = null;
+    renderCarryForwardBanner('', null);
+    return;
+  }
+  const seq = ++carrySeq;
+  try {
+    const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/carry-forward?tail=${encodeURIComponent(tail)}`);
+    if (!res.ok || seq !== carrySeq) return;
+    const cf = await res.json();
+    if (seq !== carrySeq) return;
+    lastCarryForward = cf;
+
+    const skippedManual = [];
+    const targetNames = Object.keys(formDef.carryForward.fields || {});
+    for (const fieldName of targetNames) {
+      const inp = inputNamed(fieldName);
+      if (!inp || inp.disabled) continue;
+      const nextVal = cf.found ? cf.values?.[fieldName] || '' : '';
+      const curVal = inp.value.trim();
+      const prevAuto = autoFilledCarry.get(fieldName);
+      const isUnmodified = curVal === '' || (prevAuto !== undefined && curVal === prevAuto);
+      if (isUnmodified) {
+        inp.value = nextVal;
+        autoFilledCarry.set(fieldName, nextVal);
+      } else if (cf.found && nextVal && curVal !== nextVal) {
+        skippedManual.push(fieldName);
+      }
+    }
+    recomputeFormulas();
+    renderCarryForwardBanner(tail, cf, skippedManual);
+  } catch {}
+}
+
+function wireCarryForward({ autoTrigger = false } = {}) {
+  const scopeField = formDef?.carryForward?.scopeField;
+  if (!scopeField) return;
+  const inp = inputNamed(scopeField);
+  if (!inp || inp.disabled) return;
+  let lastLookedUp = '';
+  const trigger = () => {
+    const val = inp.value.trim().toUpperCase();
+    if (val === lastLookedUp && lastCarryForward) return;
+    lastLookedUp = val;
+    void lookupCarryForward(val);
+  };
+  inp.addEventListener('change', trigger);
+  inp.addEventListener('blur', trigger);
+  if (autoTrigger && inp.value.trim()) trigger();
 }
 
 function buildFreshSingleState(def) {
@@ -352,7 +488,11 @@ function renderDraftableSingleForm() {
   const { instance, stages } = instanceState;
   const stage = stages[0];
   const open = !instance || instance.status === 'draft' || instance.status === 'in_progress';
-  const savedData = instance ? instance.data || {} : prefillFromParent(def, parentDetail?.instance);
+  const baseData = instance ? instance.data || {} : prefillFromParent(def, parentDetail?.instance);
+  const savedData =
+    !instance && !isLinkedChildForm(def) && tailParam && def.fields.some((f) => f.name === 'tail') && !baseData.tail
+      ? { ...baseData, tail: tailParam }
+      : baseData;
   const parentSerial = instance?.serial || parentDetail?.instance?.serial || null;
   const isChild = isLinkedChildForm(def);
 
@@ -371,6 +511,12 @@ function renderDraftableSingleForm() {
     signaturePng: stage?.signaturePng || null,
     lockTail,
   });
+  if (open && def.carryForward) {
+    const hasCarryTargetAlready = Object.keys(def.carryForward.fields || {}).some((k) => Boolean(savedData[k]));
+    wireCarryForward({ autoTrigger: Boolean(savedData[def.carryForward.scopeField]) && !hasCarryTargetAlready });
+  } else {
+    renderCarryForwardBanner('', null);
+  }
   updateStageActionBar();
 }
 
@@ -684,6 +830,7 @@ function renderField(f, { value = undefined, disabled = false } = {}) {
     disabled: fieldDisabled,
     ...(isCalc ? { className: 'calc-field', readOnly: true, placeholder: 'Calculated automatically' } : {}),
   });
+  if (f.pickList && !fieldDisabled) input.setAttribute('list', `picklist_${f.pickList}`);
   return appendAll(wrap, label, input);
 }
 
@@ -724,6 +871,7 @@ function renderGrid(def, fields, { values = {}, disabled = false } = {}) {
           disabled: cellDisabled,
           ...(isCalc ? { className: 'calc-field', readOnly: true, placeholder: 'Auto' } : {}),
         });
+        if (f.pickList && !cellDisabled) cell.setAttribute('list', `picklist_${f.pickList}`);
       }
       if (f.widget === 'choice' && (val != null || cellDisabled)) {
         const hidden = cell.querySelector('input[type="hidden"]');
@@ -929,6 +1077,13 @@ async function run(action) {
     if (action === 'submit') {
       const ruleErrors = evaluateFormRules(formDef, body.values);
       if (ruleErrors.length) throw new Error(`Check: ${ruleErrors.join(', ')}`);
+      if (formDef?.hooks === 'tech-log-form1') {
+        const techCheck = validateTechLogForm1(body.values);
+        if (!techCheck.ok) {
+          markValidationIssues(techCheck.issues);
+          throw new Error(`Check: ${techCheck.errors.join(', ')}`);
+        }
+      }
       body.to = $('to').value;
       if (formDef?.signing) {
         if (formDef.signing.intent && !$('intentConfirm').checked) {
@@ -1020,6 +1175,13 @@ async function runStaged(action) {
         ? evaluateStageFormRules(formDef, active.index, { ...lockedPlain, ...values })
         : evaluateFormRules(formDef, values);
       if (ruleErrors.length) throw new Error(`Check: ${ruleErrors.join(', ')}`);
+      if (formDef?.hooks === 'tech-log-form1') {
+        const techCheck = validateTechLogForm1({ ...lockedPlain, ...values });
+        if (!techCheck.ok) {
+          markValidationIssues(techCheck.issues);
+          throw new Error(`Check: ${techCheck.errors.join(', ')}`);
+        }
+      }
     }
     if (!skipping && active.intent && !$('intentConfirm').checked) {
       throw new Error('Confirm the signature intent statement before signing.');
@@ -1086,6 +1248,24 @@ function deliverySummary(j) {
   if (j.dryRun) return `DRY RUN – nothing sent. Would email: ${(j.wouldEmail || []).join(', ') || '(none)'}\nSubject: ${j.subject}`;
   if (j.emailed && j.emailed.length) return `Sent to ${j.emailed.join(', ')}\nSubject: ${j.subject}`;
   return 'PDF ready – not emailed (no address). Download it below.';
+}
+
+function markValidationIssues(issues = []) {
+  for (const el of $('form').querySelectorAll('.invalid')) {
+    el.classList.remove('invalid');
+    el.removeAttribute('aria-invalid');
+  }
+  let firstInvalid = null;
+  for (const issue of issues) {
+    for (const name of issue.fields || []) {
+      const inp = inputNamed(name);
+      if (!inp) continue;
+      inp.classList.add('invalid');
+      inp.setAttribute('aria-invalid', 'true');
+      if (!firstInvalid) firstInvalid = inp;
+    }
+  }
+  firstInvalid?.focus?.();
 }
 
 function showStatus(kind, text = '') {

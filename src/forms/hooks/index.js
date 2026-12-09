@@ -1,4 +1,5 @@
 import mxDiscrepancyMel from './mx-discrepancy-mel.js';
+import techLogForm1 from './tech-log-form1.js';
 
 /**
  * Per-form pure stage hooks (`"hooks": "<id>"` in `form.json`).
@@ -11,6 +12,7 @@ import mxDiscrepancyMel from './mx-discrepancy-mel.js';
  */
 const HOOKS = {
   'mx-discrepancy-mel': mxDiscrepancyMel,
+  'tech-log-form1': techLogForm1,
 };
 
 export const HOOK_NAMES = Object.freeze(Object.keys(HOOKS));

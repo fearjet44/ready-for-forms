@@ -1,8 +1,11 @@
-import { StorageError } from '../storage/serials.js';
+import { GLOBAL_SCOPE, isDocumentScope, StorageError } from '../storage/serials.js';
 import { hasStages, resolveStages, STAGE_ROLES } from './stages.js';
 
 export const ORG_MAINTENANCE_SETTING_KEY = 'org.maintenance';
 export const ORG_STAGE_ROLES_SETTING_KEY = 'org.stage_roles';
+export const ORG_CREW_SETTING_KEY = 'org.crew';
+export const MAX_CREW_ENTRIES = 200;
+export const MAX_CREW_NAME_LENGTH = 60;
 export const MEL_CALENDAR_BASES = Object.freeze(['utc', 'local']);
 
 export function isValidIanaTimeZone(tz) {
@@ -268,4 +271,127 @@ export async function getHookSettings(repo = null) {
     melCalendarBasis: maint.melCalendarBasis,
     melTimeZone: maint.melTimeZone,
   };
+}
+
+function dedupeCaseInsensitive(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const clean = String(item ?? '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Read organization crew roster configuration (`org.crew`). */
+export async function getOrgCrewSettings(repo = null) {
+  const stored = repo ? await repo.getAppSetting(ORG_CREW_SETTING_KEY) : null;
+  const rawEntries = Array.isArray(stored?.value?.entries) ? stored.value.entries : [];
+  const entries = dedupeCaseInsensitive(rawEntries.filter((x) => typeof x === 'string')).slice(0, MAX_CREW_ENTRIES);
+  const includeActiveUsers = stored?.value?.includeActiveUsers !== false;
+  return {
+    entries,
+    includeActiveUsers,
+    source: stored ? 'admin' : 'default',
+    updatedAt: stored?.updatedAt ?? null,
+    updatedBy: stored?.updatedBy ?? null,
+  };
+}
+
+/** Update organization crew roster (`org.crew`) and append `settings.crew_list` audit entry. */
+export async function updateOrgCrewSettings(repo, { entries, includeActiveUsers = true, actorUserId = null } = {}) {
+  if (!Array.isArray(entries)) {
+    throw new StorageError('entries must be an array of crew names', { code: 'invalid_crew_entries', status: 400 });
+  }
+  if (typeof includeActiveUsers !== 'boolean') {
+    throw new StorageError('includeActiveUsers must be a boolean', { code: 'invalid_crew_include_users', status: 400 });
+  }
+
+  const seen = new Set();
+  const cleanEntries = [];
+  for (const raw of entries) {
+    if (typeof raw !== 'string') {
+      throw new StorageError('Each crew entry must be a non-empty string', { code: 'invalid_crew_entry', status: 400 });
+    }
+    const clean = raw.trim();
+    if (!clean) {
+      throw new StorageError('Crew entries cannot be blank', { code: 'invalid_crew_entry', status: 400 });
+    }
+    if (clean.length > MAX_CREW_NAME_LENGTH) {
+      throw new StorageError(`Crew entry "${clean.slice(0, 20)}…" exceeds ${MAX_CREW_NAME_LENGTH} characters`, {
+        code: 'crew_entry_too_long',
+        status: 400,
+      });
+    }
+    if (/[\x00-\x1f\x7f]/.test(clean)) {
+      throw new StorageError('Crew entries cannot contain control characters', { code: 'invalid_crew_entry', status: 400 });
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleanEntries.push(clean);
+  }
+  if (cleanEntries.length > MAX_CREW_ENTRIES) {
+    throw new StorageError(`Crew roster is limited to ${MAX_CREW_ENTRIES} entries`, { code: 'too_many_crew_entries', status: 400 });
+  }
+
+  const current = await getOrgCrewSettings(repo);
+  const value = { entries: cleanEntries, includeActiveUsers };
+  await repo.setAppSetting(ORG_CREW_SETTING_KEY, value, { updatedBy: actorUserId });
+  await repo.appendAudit({
+    actorUserId,
+    action: 'settings.crew_list',
+    entityType: 'setting',
+    entityId: ORG_CREW_SETTING_KEY,
+    details: {
+      count: cleanEntries.length,
+      includeActiveUsers,
+      previousCount: current.entries.length,
+      previousIncludeActiveUsers: current.includeActiveUsers,
+    },
+  });
+  return getOrgCrewSettings(repo);
+}
+
+/** Combine configured crew entries + active pilot/admin display names (deduped case-insensitively). */
+export async function resolveCrewPickList(repo = null) {
+  if (!repo) return [];
+  const settings = await getOrgCrewSettings(repo);
+  const userNames = [];
+  if (settings.includeActiveUsers !== false) {
+    const users = await repo.listUsers();
+    for (const u of users) {
+      if (u.active === false) continue;
+      if (u.role !== 'pilot' && u.role !== 'admin') continue;
+      const name = String(u.displayName || '').trim();
+      if (name) userNames.push(name);
+    }
+    userNames.sort((a, b) => a.localeCompare(b));
+  }
+  return dedupeCaseInsensitive([...settings.entries, ...userNames]);
+}
+
+/** Combine non-global, non-document serial scopes + Tech Log tails, sorted uppercase. */
+export async function resolveTailPickList(repo = null) {
+  if (!repo) return [];
+  const [scopes, subs] = await Promise.all([
+    repo.listSerialScopes(),
+    repo.listSubmissions({ formId: 'tech-log-form1', limit: 500 }),
+  ]);
+  const tails = new Set();
+  for (const s of scopes) {
+    const sc = String(s.scope || '').trim();
+    if (!sc || sc.toLowerCase() === GLOBAL_SCOPE || isDocumentScope(sc)) continue;
+    tails.add(sc.toUpperCase());
+  }
+  for (const sub of subs) {
+    const t = String(sub.tail || '').trim();
+    if (!t || t.toLowerCase() === GLOBAL_SCOPE || isDocumentScope(t)) continue;
+    tails.add(t.toUpperCase());
+  }
+  return [...tails].sort((a, b) => a.localeCompare(b));
 }

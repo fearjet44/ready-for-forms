@@ -60,6 +60,7 @@ const HTML_PAGES = [
   '../public/builder/index.html',
   '../public/admin/index.html',
   '../public/records/index.html',
+  '../public/logbook/index.html',
 ];
 
 describe('Cockpit Glass theme module and UI contracts', () => {

@@ -1,8 +1,11 @@
 import { json } from '../http.js';
 import {
+  getOrgCrewSettings,
   getOrgMaintenanceSettings,
   getOrgStageRoleOverrides,
   listConfigurableStages,
+  resolveCrewPickList,
+  updateOrgCrewSettings,
   updateOrgMaintenanceSettings,
   updateOrgStageRoleOverrides,
 } from './org-settings.js';
@@ -16,9 +19,11 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
 
   async function loadPayload() {
-    const [maintenance, stageRoles] = await Promise.all([
+    const [maintenance, stageRoles, crewSettings, effectiveCrew] = await Promise.all([
       getOrgMaintenanceSettings(repo),
       getOrgStageRoleOverrides(repo, { registry, logger }),
+      getOrgCrewSettings(repo),
+      resolveCrewPickList(repo),
     ]);
     return {
       maintenance,
@@ -28,6 +33,10 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
         updatedBy: stageRoles.updatedBy,
         allowedRoles: [...STAGE_ROLES],
         configurableStages: listConfigurableStages(registry, stageRoles.overrides),
+      },
+      crew: {
+        ...crewSettings,
+        effectiveCrew,
       },
     };
   }
@@ -53,6 +62,18 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
         await updateOrgStageRoleOverrides(repo, registry, body, {
           actorUserId: auth.user.id,
           logger,
+        });
+        return json(200, await loadPayload());
+      }),
+    ],
+    [
+      'PUT',
+      /^\/api\/admin\/org-settings\/crew$/,
+      adminHuman(async ({ auth, body }) => {
+        await updateOrgCrewSettings(repo, {
+          entries: body?.entries,
+          includeActiveUsers: body?.includeActiveUsers ?? true,
+          actorUserId: auth.user.id,
         });
         return json(200, await loadPayload());
       }),

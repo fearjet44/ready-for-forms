@@ -15,6 +15,7 @@ export const FIELD_TYPES = new Set(['input', 'calculated']);
 export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signature', 'choice', 'radio', 'select', 'integer']);
 // acroform: written into a named template field; overlay: drawn at rect; data: captured but not drawn on the template.
 export const SOURCES = new Set(['acroform', 'overlay', 'data']);
+export const PICK_LIST_SOURCES = Object.freeze(['crew', 'tails']);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const CELL_REF_RE = /^(?:(?:'(?:[^']|'')+'|[A-Za-z0-9_.-]+)!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*$/;
 
@@ -88,6 +89,14 @@ export function validateFormDefinition(def, { dirName } = {}) {
         errors.push(`${where}: cell must be a valid A1 cell reference`);
       }
     }
+    if (f.pickList !== undefined) {
+      if (typeof f.pickList !== 'string' || !PICK_LIST_SOURCES.includes(f.pickList)) {
+        errors.push(`${where}: pickList must be one of ${PICK_LIST_SOURCES.join(', ')}`);
+      }
+      if (f.type !== 'input' || f.widget !== 'text') {
+        errors.push(`${where}: pickList is only allowed on input text fields`);
+      }
+    }
   }
   if (def.signing !== undefined) {
     const sig = (def.fields || []).find((f) => f.name === def.signing?.field);
@@ -107,6 +116,9 @@ export function validateFormDefinition(def, { dirName } = {}) {
     else if (def.drafts && hasStages(def)) errors.push('drafts is only for single-stage forms (multi-stage forms always support drafts)');
     else if (def.drafts && def.handler && def.handler !== 'generic') errors.push('drafts require the generic form handler');
   }
+  if (def.carryForward !== undefined) {
+    errors.push(...carryForwardConfigErrors(def));
+  }
   errors.push(...serialConfigErrors(def));
   errors.push(...stageConfigErrors(def));
   errors.push(...ruleConfigErrors(def));
@@ -118,6 +130,34 @@ export function validateFormDefinition(def, { dirName } = {}) {
     throw err;
   }
   return def;
+}
+
+function carryForwardConfigErrors(def) {
+  const cf = def.carryForward;
+  if (!cf || typeof cf !== 'object' || Array.isArray(cf)) {
+    return ['carryForward must be an object'];
+  }
+  const errors = [];
+  const byName = new Map((def.fields || []).map((f) => [f.name, f]));
+  const scope = typeof cf.scopeField === 'string' ? byName.get(cf.scopeField) : null;
+  if (!scope || scope.type !== 'input') {
+    errors.push('carryForward.scopeField must name an existing input field');
+  }
+  if (!cf.fields || typeof cf.fields !== 'object' || Array.isArray(cf.fields) || !Object.keys(cf.fields).length) {
+    errors.push('carryForward.fields must be a non-empty object mapping targetField -> sourceField');
+  } else {
+    for (const [target, source] of Object.entries(cf.fields)) {
+      const tField = byName.get(target);
+      if (!tField || tField.type !== 'input') {
+        errors.push(`carryForward.fields target "${target}" must name an existing input field`);
+      }
+      const sField = typeof source === 'string' ? byName.get(source) : null;
+      if (!sField) {
+        errors.push(`carryForward.fields source "${source}" for "${target}" is not a field`);
+      }
+    }
+  }
+  return errors;
 }
 
 function loadForm(formsDir, dirName) {

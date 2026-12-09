@@ -5,6 +5,9 @@ import { DRAFT_SERIAL, issueSerial, resolveSerialOwner, scopeDefaults, serialDat
 import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { evaluateFormFormulas } from './forms/formulas.js';
 import { evaluateRules } from './forms/rules.js';
+import { resolveCarryForward } from './forms/tech-log-service.js';
+import { runValidateStage } from './forms/hooks/index.js';
+import { getHookSettings } from './forms/org-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
 import { hasStages, resolveInstanceStages } from './forms/stages.js';
@@ -17,12 +20,12 @@ function rejectStaged(form) {
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
-function check(form, body, { serialScheme = null, serialOwnerDef = null } = {}) {
+function check(form, body, { serialScheme = null, serialOwnerDef = null, hookSettings = {}, submittedAt = new Date() } = {}) {
   const v = form.handler.validate(form, body.values);
   const r = validateRecipients(body.to);
   const errors = [...v.errors, ...r.errors];
   const data = v.ok ? { ...v.data, ...evaluateFormFormulas(form.def, v.data) } : null;
-  if (v.ok) errors.push(...signErrors(form.def, data, body, { serialScheme, serialOwnerDef }));
+  if (v.ok) errors.push(...signErrors(form, data, body, { serialScheme, serialOwnerDef, hookSettings, submittedAt }));
   if (errors.length) {
     throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
   }
@@ -30,9 +33,11 @@ function check(form, body, { serialScheme = null, serialOwnerDef = null } = {}) 
 }
 
 /** Submitting is the sign action: forms with a signing stage need its signature, intent, and serial scope. */
-function signErrors(def, data, body, { serialScheme = null, serialOwnerDef = null } = {}) {
+function signErrors(form, data, body, { serialScheme = null, serialOwnerDef = null, hookSettings = {}, submittedAt = new Date() } = {}) {
+  const def = form.def;
   const errors = [];
   errors.push(...evaluateRules(def, data));
+  errors.push(...runValidateStage({ form, stage: resolveInstanceStages(def).stages[0], values: data, locked: {}, now: submittedAt, settings: hookSettings }));
   if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
   if (def.signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
   const ownerDef = serialOwnerDef || def;
@@ -86,7 +91,8 @@ export async function submitForm({
   if ((serialDef || linked) && !repo) throw Object.assign(new Error('Serial numbers and linked forms need a database'), { status: 503 });
   const serialOwner = serialDef ? resolveSerialOwner(form, registry) : null;
   const serialScheme = serialDef && repo ? (await getOrgSerialSettings(repo)).scheme : null;
-  const { data, to } = check(form, body, { serialScheme, serialOwnerDef: serialOwner?.def || form.def });
+  const hookSettings = await getHookSettings(repo);
+  const { data, to } = check(form, body, { serialScheme, serialOwnerDef: serialOwner?.def || form.def, hookSettings, submittedAt });
   const signing = form.def.signing || null;
   if (signing?.requirePin && authService) {
     await authService.verifyUserPin(actorUserId, body.pin, {
@@ -119,6 +125,11 @@ export async function submitForm({
         const parentStages = resolveInstanceStages(parentForm.def);
         const parentScopeField = parentForm.def.serial?.scopeField || 'tail';
         const parentData = tail && parentForm.fieldsByName.has(parentScopeField) ? { [parentScopeField]: tail } : {};
+        if (parentForm.def.carryForward && body?.carryForward !== false && tail) {
+          const cf = await resolveCarryForward({ form: parentForm, tail, repo });
+          if (cf.found) Object.assign(parentData, cf.values);
+          Object.assign(parentData, evaluateFormFormulas(parentForm.def, parentData));
+        }
         const parent = await repo.createSubmission({
           formId: parentForm.def.id,
           formVersion: parentForm.def.version || 1,

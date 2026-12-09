@@ -16,6 +16,7 @@ import { serialRoutes } from './forms/serial-routes.js';
 import { hasStages } from './forms/stages.js';
 import { stageRoutes } from './forms/stage-routes.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
+import { techLogRoutes } from './forms/tech-log-routes.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
 import { recordsRoutes } from './records/routes.js';
@@ -232,6 +233,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
     ...builderRoutes({ config, registry, repo, requireAuth }),
     ...stageRoutes({ config, repo, registry, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
+    ...techLogRoutes({ repo, registry, requireAuth }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 

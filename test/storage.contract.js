@@ -91,6 +91,59 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.deepEqual(await repo.listSubmissions({ tail: 'N999ZZ' }), []);
       });
 
+      it('getLatestSignedSubmission ignores drafts/in_progress/void, matches tail case-insensitively, and falls back after void', async () => {
+        assert.equal(await repo.getLatestSignedSubmission({ formId: 'tech-log-form1', tail: '' }), null);
+        assert.equal(await repo.getLatestSignedSubmission({ formId: 'tech-log-form1', tail: 'N888LG' }), null);
+
+        await repo.upsertForm({ id: 'tech-log-form1', title: 'Form 1', version: 2, templateSha256: 'b'.repeat(64) });
+        const draft = await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N888LG',
+          status: 'draft',
+          data: { airframe_hours_total: '9999.9' },
+        });
+        assert.equal(await repo.getLatestSignedSubmission({ formId: 'tech-log-form1', tail: 'n888lg' }), null);
+
+        const p1 = await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N888LG',
+          status: 'submitted',
+          data: { airframe_hours_total: '100.5' },
+          signedAt: '2026-11-01T10:00:00.000Z',
+        });
+        const p2 = await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N888LG',
+          status: 'emailed',
+          data: { airframe_hours_total: '102.3' },
+          signedAt: '2026-11-02T10:00:00.000Z',
+        });
+        await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N888LG',
+          status: 'in_progress',
+          data: { airframe_hours_total: '888.8' },
+        });
+
+        const latestBeforeVoid = await repo.getLatestSignedSubmission({ formId: 'tech-log-form1', tail: 'n888lg' });
+        assert.equal(latestBeforeVoid.id, p2.id);
+        assert.equal(latestBeforeVoid.data.airframe_hours_total, '102.3');
+
+        await repo.voidSubmission({ id: p2.id, reason: 'Spoiled page' });
+        const latestAfterVoid = await repo.getLatestSignedSubmission({ formId: 'tech-log-form1', tail: 'N888LG' });
+        assert.equal(latestAfterVoid.id, p1.id);
+        assert.equal(latestAfterVoid.data.airframe_hours_total, '100.5');
+        assert.notEqual(latestAfterVoid.id, draft.id);
+      });
+
       it('stores signedPdf optionally, records final hash/PDF once, and enforces submission immutability', async () => {
         const directBytes = Buffer.from('%PDF-1.7\n% direct\n');
         const direct = await repo.createSubmission({

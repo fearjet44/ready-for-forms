@@ -69,6 +69,7 @@ export function renderNav(user, headerEl = document.querySelector('header.top'))
     ['Forms', '/'],
     ['Batch', '/batch/'],
     ['Records', '/records/'],
+    ['Logbook', '/logbook/'],
     ['Account', '/account.html'],
   ];
   if (user.role === 'admin') {
