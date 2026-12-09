@@ -3,6 +3,7 @@ import { deliver, validateRecipients } from './mail/deliver.js';
 import { isLinkedForm } from './forms/links.js';
 import { DRAFT_SERIAL, issueSerial, resolveSerialOwner, scopeDefaults, serialDataErrors, serialScopeFor } from './forms/serial.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
+import { evaluateFormFormulas } from './forms/formulas.js';
 import { evaluateRules } from './forms/rules.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
@@ -20,11 +21,12 @@ function check(form, body, { serialScheme = null, serialOwnerDef = null } = {}) 
   const v = form.handler.validate(form, body.values);
   const r = validateRecipients(body.to);
   const errors = [...v.errors, ...r.errors];
-  if (v.ok) errors.push(...signErrors(form.def, v.data, body, { serialScheme, serialOwnerDef }));
+  const data = v.ok ? { ...v.data, ...evaluateFormFormulas(form.def, v.data) } : null;
+  if (v.ok) errors.push(...signErrors(form.def, data, body, { serialScheme, serialOwnerDef }));
   if (errors.length) {
     throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
   }
-  return { data: v.data, to: r.to };
+  return { data, to: r.to };
 }
 
 /** Submitting is the sign action: forms with a signing stage need its signature, intent, and serial scope. */
@@ -42,7 +44,8 @@ export async function renderForm(form, body, submittedAt = new Date(), { repo = 
   rejectStaged(form);
   const v = form.handler.validate(form, body.values);
   if (!v.ok) throw Object.assign(new Error('Check: ' + v.errors.join(', ')), { status: 400, errors: v.errors });
-  let pdf = await form.handler.buildPdf(form, v.data, submittedAt);
+  const data = { ...v.data, ...evaluateFormFormulas(form.def, v.data) };
+  let pdf = await form.handler.buildPdf(form, data, submittedAt);
   let serial = form.def.serial ? DRAFT_SERIAL : '';
   if (form.def.serial) {
     let stampText = '';
@@ -55,7 +58,7 @@ export async function renderForm(form, body, submittedAt = new Date(), { repo = 
     }
     pdf = await stampSerial(pdf, form.def.serial.stamp, stampText);
   }
-  return { pdf, filename: form.handler.message(form, { ...v.data, serial }).filename };
+  return { pdf, filename: form.handler.message(form, { ...data, serial }).filename };
 }
 
 /**

@@ -580,6 +580,13 @@ input.invalid { outline: 2px solid var(--red); outline-offset: -2px; }
   color: var(--amber);
 }
 
+.calc-field {
+  font-family: var(--mono);
+  font-weight: 600;
+  opacity: 0.92;
+  cursor: default;
+}
+
 /* Buttons */
 .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 

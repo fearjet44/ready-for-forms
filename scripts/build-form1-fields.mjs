@@ -30,7 +30,7 @@ const LEG_ROWS = [
   ['date', 'Date', 161.1, 174.6, { section: 'duty' }],
   ['duty_stop', 'Duty Stop', 175.5, 190.8, { section: 'duty' }],
   ['duty_start', 'Duty Start', 191.7, 206.1, { section: 'duty' }],
-  ['duty_total', 'Duty Total Time', 207.0, 220.3, { section: 'duty' }],
+  ['duty_total', 'Duty Total Time', 207.0, 220.3, { section: 'duty', calculated: { formula: (leg) => `TIME_DIFF(leg${leg}_duty_stop, leg${leg}_duty_start)`, format: 'TENTHS' } }],
   ['regulation', 'Regulation (91/135)', 222.3, 235.8, { section: 'personnel', choice: { baseline: 234.0, options: [['91', 17.3, 6.5], ['135', 35.3, 8.8]] } }],
   ['pic', 'PIC', 237.6, 252.0, { section: 'personnel' }],
   ['sic', 'SIC', 252.9, 267.3, { section: 'personnel' }],
@@ -41,10 +41,10 @@ const LEG_ROWS = [
   ['destination', 'Destination', 314.1, 328.5, { section: 'flight' }],
   ['block_in', 'Block IN', 329.4, 343.8, { section: 'flight' }],
   ['block_out', 'Block OUT', 344.7, 359.1, { section: 'flight' }],
-  ['block_total', 'Total Block', 360.0, 373.5, { section: 'flight' }],
+  ['block_total', 'Total Block', 360.0, 373.5, { section: 'flight', calculated: { formula: (leg) => `TIME_DIFF(leg${leg}_block_in, leg${leg}_block_out)`, format: 'TENTHS' } }],
   ['hobbs_in', 'Hobbs IN', 375.3, 388.8, { section: 'flight' }],
   ['hobbs_out', 'Hobbs OUT', 390.6, 405.0, { section: 'flight' }],
-  ['flight_total', 'Total Flight', 405.9, 420.3, { section: 'flight' }],
+  ['flight_total', 'Total Flight', 405.9, 420.3, { section: 'flight', calculated: { formula: (leg) => `leg${leg}_hobbs_in - leg${leg}_hobbs_out`, format: 'decimal', precision: 1 } }],
   ['fuel_used', 'Fuel Used', 421.2, 435.6, { section: 'flight' }],
   ['fuel_remaining', 'Fuel Remaining', 436.5, 450.0, { section: 'flight' }],
   ['takeoffs_day', 'Takeoffs Day', 451.8, 465.3, { section: 'flight', x: [20.9, 34] }],
@@ -74,11 +74,11 @@ const LEG_ROWS = [
 const HEADER = [
   ['tail', 'Aircraft N#', 'aircraft', 48.6, 117.0, 84.6, 99.0, { align: 'center', fontSize: 9 }],
   ['airframe_hours_to_date', 'Airframe Hours - To Date', 'aircraft', 118.8, 171.9, 114.6, 129.6],
-  ['airframe_hours_this_page', 'Airframe Hours - This Page', 'aircraft', 118.8, 171.9, 130.5, 144.9],
-  ['airframe_hours_total', 'Airframe Hours - Total', 'aircraft', 118.8, 171.9, 145.8, 159.3],
+  ['airframe_hours_this_page', 'Airframe Hours - This Page', 'aircraft', 118.8, 171.9, 130.5, 144.9, { type: 'calculated', formula: 'SUM(leg*_flight_total)', format: 'decimal', precision: 1 }],
+  ['airframe_hours_total', 'Airframe Hours - Total', 'aircraft', 118.8, 171.9, 145.8, 159.3, { type: 'calculated', formula: 'airframe_hours_to_date + airframe_hours_this_page', format: 'decimal', precision: 1 }],
   ['aircraft_landings_to_date', 'Aircraft Landings - To Date', 'aircraft', 172.8, 225.9, 114.6, 129.6],
-  ['aircraft_landings_this_page', 'Aircraft Landings - This Page', 'aircraft', 172.8, 225.9, 130.5, 144.9],
-  ['aircraft_landings_total', 'Aircraft Landings - Total', 'aircraft', 172.8, 225.9, 145.8, 159.3],
+  ['aircraft_landings_this_page', 'Aircraft Landings - This Page', 'aircraft', 172.8, 225.9, 130.5, 144.9, { type: 'calculated', formula: 'SUM(leg*_landings_day, leg*_landings_night)', format: 'decimal', precision: 0 }],
+  ['aircraft_landings_total', 'Aircraft Landings - Total', 'aircraft', 172.8, 225.9, 145.8, 159.3, { type: 'calculated', formula: 'aircraft_landings_to_date + aircraft_landings_this_page', format: 'decimal', precision: 0 }],
   ['vor_date_of_check', 'VOR Ck - Date of Check', 'vor', 280.8, 441.0, 84.6, 99.0],
   ['vor_place', 'VOR Ck - Place', 'vor', 280.8, 358.0, 99.9, 114.3],
   ['vor_check_type', 'VOR Ck - Type', 'vor', 363.0, 441.0, 99.9, 114.3],
@@ -90,7 +90,7 @@ const HEADER = [
   ['sic_holds', 'Holding - SIC Holds', 'holding', 496.8, 549.0, 99.9, 114.3],
   ['apu_to_date', 'APU - To Date', 'apu', 496.8, 549.0, 114.6, 129.6],
   ['apu_this_page', 'APU - This Page', 'apu', 496.8, 549.0, 130.5, 144.9],
-  ['apu_total', 'APU - Total', 'apu', 496.8, 549.0, 145.8, 159.3],
+  ['apu_total', 'APU - Total', 'apu', 496.8, 549.0, 145.8, 159.3, { type: 'calculated', formula: 'apu_to_date + apu_this_page', format: 'decimal', precision: 1 }],
   ['remarks', 'Remarks', 'remarks', 552.0, 745.5, 176.4, 388.8, { widget: 'multiline', lines: 14, fontSize: 8 }],
   // The printed Accepting block (signature 596-745 x 434-463, date 608-746 x 467-481) is left
   // blank on purpose: aircraft acceptance becomes its own Release form (see issue #29).
@@ -104,12 +104,15 @@ for (const [name, label, section, x0, x1, top, bottom, extra = {}] of HEADER) {
   fields.push({
     name,
     label,
-    type: 'input',
+    type: extra.type || 'input',
     widget: extra.widget || 'text',
     source: 'overlay',
     section,
     page: 0,
     rect: rect(x0, x1, top, bottom),
+    ...(extra.formula !== undefined ? { formula: extra.formula } : {}),
+    ...(extra.format !== undefined ? { format: extra.format } : {}),
+    ...(extra.precision !== undefined ? { precision: extra.precision } : {}),
     ...(extra.lines ? { lines: extra.lines } : {}),
     ...(extra.fontSize ? { fontSize: extra.fontSize } : {}),
     ...(extra.align ? { align: extra.align } : {}),
@@ -120,10 +123,11 @@ for (let leg = 1; leg <= LEG_COUNT; leg++) {
   const left = LEG_LEFT[leg - 1];
   for (const [row, label, top, bottom, extra] of LEG_ROWS) {
     const [dx0, dx1] = extra.x || [0, LEG_WIDTH];
+    const calc = extra.calculated;
     const field = {
       name: `leg${leg}_${row}`,
       label: `Leg ${leg} - ${label}`,
-      type: 'input',
+      type: calc ? 'calculated' : 'input',
       widget: extra.choice ? 'choice' : extra.widget || 'text',
       source: 'overlay',
       section: extra.section,
@@ -131,6 +135,7 @@ for (let leg = 1; leg <= LEG_COUNT; leg++) {
       page: 0,
       rect: rect(left + dx0, left + dx1, top, bottom),
       align: 'center',
+      ...(calc ? { formula: calc.formula(leg), format: calc.format, ...(calc.precision !== undefined ? { precision: calc.precision } : {}) } : {}),
     };
     if (extra.widget === 'integer') Object.assign(field, { min: extra.min, max: extra.max, fontSize: extra.fontSize });
     if (extra.circle) field.circle = { cx: r(left + extra.circle.dx), cy: glyphCy(extra.circle.baseline), rx: OPTION_RY, ry: OPTION_RY };
@@ -157,7 +162,9 @@ const def = {
   version: 2,
   template: 'template.pdf',
   templateSha256: createHash('sha256').update(readFileSync(new URL('../forms/tech-log-form1/template.pdf', import.meta.url))).digest('hex'),
-  flatten: false,
+  flatten: true,
+  retainPdf: true,
+  drafts: true,
   acroForm: {
     fieldCount: 0,
     note: 'Template has an /AcroForm dictionary with an empty /Fields array and no widget annotations; all fields are overlays measured from the printed grid.',
@@ -167,7 +174,11 @@ const def = {
     body: 'Attached is Tech Log Form 1 {serial} for {tail}.',
     filename: 'tech-log-form1-{tail}-{serial}-{leg1_date}.pdf',
   },
-  signing: { field: 'return_signature' },
+  signing: {
+    field: 'return_signature',
+    requirePin: true,
+    intent: 'I certify that the flight and aircraft times, cycles, and entries on this Tech Log Form 1 are accurate and complete, and I intend to execute this electronic signature.',
+  },
   serial: {
     scopeField: 'tail',
     prefix: '{tail:3} ',

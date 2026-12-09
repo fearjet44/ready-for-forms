@@ -7,6 +7,7 @@ import { DRAFT_SERIAL, resolveSerialOwner, scopeDefaults, serialDataErrors, seri
 import { getOrgSerialSettings } from './serial-settings.js';
 import { runComputeStage, runValidateStage } from './hooks/index.js';
 import { effectiveStageRoles, getHookSettings, getOrgStageRoleOverrides } from './org-settings.js';
+import { evaluateFormFormulas } from './formulas.js';
 import { evaluateStageRules } from './rules.js';
 import { matchesSkipIf, resolveInstanceStages, supportsInstances } from './stages.js';
 import { decodePngDataUrl, normalizeValues } from './values.js';
@@ -148,7 +149,9 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
         rawInput.tail = parent.tail;
       }
       const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
-      const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+      const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
+      const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
+      const computed = { ...formulaComputed, ...hookComputed };
       const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
       instance = await repo.createLinkedSubmission({
         parentSubmissionId,
@@ -168,7 +171,9 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
     } else if (link.autoCreateParent) {
       if (!parentForm) throw fail(500, `Parent form "${link.parentForm}" is not registered`, 'parent_not_registered');
       const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
-      const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+      const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
+      const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
+      const computed = { ...formulaComputed, ...hookComputed };
       const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
       const childTail = tailOf(form, stored);
       const parentStages = resolveInstanceStages(parentForm.def);
@@ -213,7 +218,9 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
     }
   } else {
     const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
-    const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+    const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
+    const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
+    const computed = { ...formulaComputed, ...hookComputed };
     const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
     instance = await repo.createSubmission({
       formId: form.def.id,
@@ -253,7 +260,9 @@ export async function updateDraft({ form, instanceId, body, repo, actorUserId = 
   const values = normalizeValues(form.def, body?.values ?? {}, { allowedFields: new Set(active.fieldNames), enforceRequired: false });
   const locked = await lockedValues({ repo, instance, signatures, stages });
   const hookSettings = await getHookSettings(repo);
-  const computed = runComputeStage({ form, stage: active, values, locked, now, settings: hookSettings });
+  const formulaComputed = evaluateFormFormulas(form.def, { ...locked, ...values }, { allowedFields: active.fieldNames });
+  const hookComputed = runComputeStage({ form, stage: active, values: { ...values, ...formulaComputed }, locked, now, settings: hookSettings });
+  const computed = { ...formulaComputed, ...hookComputed };
   const activeStored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
   const base = Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) !== active.index));
   const merged = { ...base, ...activeStored };
@@ -279,7 +288,9 @@ export async function renderInstancePreview({ form, instanceId, body, repo, now 
     : saved;
   const locked = await lockedValues({ repo, instance, signatures, stages });
   const hookSettings = await getHookSettings(repo);
-  const computed = runComputeStage({ form, stage: active, values: activeInputs, locked, now, settings: hookSettings });
+  const formulaComputed = evaluateFormFormulas(form.def, { ...locked, ...activeInputs }, { allowedFields: active.fieldNames });
+  const hookComputed = runComputeStage({ form, stage: active, values: { ...activeInputs, ...formulaComputed }, locked, now, settings: hookSettings });
+  const computed = { ...formulaComputed, ...hookComputed };
   const values = { ...locked, ...activeInputs, ...computed };
   let pdf = await form.handler.buildPdf(form, values, now);
   const serial = instance.serialStatus === 'issued' ? instance.serial : null;
@@ -329,7 +340,9 @@ export async function signStage({
   const savedActive = stripCalculated(def, plainOf(Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) === idx))));
   const inputData = normalizeValues(def, { ...savedActive, ...(body?.values || {}) }, { allowedFields: new Set(stage.fieldNames), enforceRequired: true });
   const hookSettings = await getHookSettings(repo);
-  const computed = runComputeStage({ form, stage, values: inputData, locked, now, settings: hookSettings });
+  const formulaComputed = evaluateFormFormulas(def, { ...locked, ...inputData }, { allowedFields: stage.fieldNames });
+  const hookComputed = runComputeStage({ form, stage, values: { ...inputData, ...formulaComputed }, locked, now, settings: hookSettings });
+  const computed = { ...formulaComputed, ...hookComputed };
   const data = { ...inputData, ...computed };
   const allValues = { ...locked, ...data };
   const errors = [];

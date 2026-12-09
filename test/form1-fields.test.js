@@ -27,8 +27,20 @@ describe('tech-log-form1 field map', () => {
     }
   });
 
-  it("marks every field type 'input' (calculated fields arrive in M3)", () => {
-    assert.ok(def.fields.every((f) => f.type === 'input'));
+  it('marks the 29 Form 1 total fields as calculated with declarative formulas', () => {
+    const calc = def.fields.filter((f) => f.type === 'calculated');
+    assert.equal(calc.length, 29);
+    assert.equal(def.fields.filter((f) => f.type === 'input').length, 250);
+    for (const f of calc) {
+      assert.equal(typeof f.formula, 'string');
+      assert.ok(f.formula.length > 0);
+    }
+    assert.equal(def.fields.find((f) => f.name === 'leg1_block_total').format, 'TENTHS');
+    assert.equal(def.fields.find((f) => f.name === 'leg1_duty_total').format, 'TENTHS');
+    assert.equal(def.fields.find((f) => f.name === 'leg1_flight_total').format, 'decimal');
+    assert.equal(def.fields.find((f) => f.name === 'leg1_flight_total').precision, 1);
+    assert.equal(def.fields.find((f) => f.name === 'airframe_hours_this_page').formula, 'SUM(leg*_flight_total)');
+    assert.equal(def.fields.find((f) => f.name === 'aircraft_landings_this_page').precision, 0);
   });
 
   it('keeps every rect on the page and leg columns left-to-right', () => {

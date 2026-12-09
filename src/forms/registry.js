@@ -7,6 +7,7 @@ import { hooksFor } from './hooks/index.js';
 import { acroNamesOf } from './values.js';
 import { serialConfigErrors } from './serial.js';
 import { ruleConfigErrors } from './rules.js';
+import { formulaConfigErrors } from './formulas.js';
 import { linkConfigErrors, linkedChildrenOf, validateRegistryLinks } from './links.js';
 import { hasStages, stageConfigErrors, supportsInstances } from './stages.js';
 
@@ -103,6 +104,7 @@ export function validateFormDefinition(def, { dirName } = {}) {
   errors.push(...serialConfigErrors(def));
   errors.push(...stageConfigErrors(def));
   errors.push(...ruleConfigErrors(def));
+  errors.push(...formulaConfigErrors(def));
   errors.push(...linkConfigErrors(def));
   if (errors.length) {
     const err = new Error(`Invalid form definition${dirName ? ` in ${dirName}` : ''}:\n  - ${errors.join('\n  - ')}`);

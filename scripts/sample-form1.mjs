@@ -39,7 +39,7 @@ const draftPath = path.join(cfg.outDir, draft.filename);
 writeFileSync(draftPath, draft.pdf);
 console.log(`draft preview: ${draftPath}`);
 
-const signed = await submitForm({ form, body: { values, to: '' }, config: cfg, repo });
+const signed = await submitForm({ form, body: { values, to: '', intentConfirmed: true }, config: cfg, repo });
 if (signed.status !== 200) throw new Error(signed.body.error);
 console.log(`signed: ${path.join(cfg.outDir, signed.body.filename)} (serial ${signed.body.serial})`);
 await repo.close();

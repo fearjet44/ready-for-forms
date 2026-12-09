@@ -243,7 +243,10 @@ Forms whose lifecycle spans multiple signers declare `"stages"` (mutually exclus
   **empty** and the page has no widget annotations, so there are **0 AcroForm field names**
   to extract. Instead, `form.json` defines **279 overlay fields**: 23 header and sign-off
   fields, plus 8 legs × 32 rows. Their rects were measured from the template's ruled lines.
-  All are `type: "input"` for now. Takeoffs and landings are split into day and night counts,
+  29 total fields use `type: "calculated"` with declarative `formula` expressions
+  (`TIME_DIFF` with Form 1's minutes-to-tenths `TENTHS` table for Duty Total & Total Block,
+  `Hobbs IN - OUT` decimal hours for Total Flight, `SUM` across legs, and
+  `This Page + To Date = Total` for Airframe Hours, Landings, and APU). Takeoffs and landings are split into day and night counts,
   and CG limits into FWD and AFT.
   - **Circled options.** Regulation (91 / 135) and Pilot Flying (P / S) are single-select,
     like radio buttons. On the iPad they are toggle buttons, and tapping the selected one
@@ -436,10 +439,11 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   basis & configurable stage signers); and Linked forms sharing a lockstep serial + separate
   **Aircraft Release & Acceptance** form (`aircraft-release` linked 1:1 to `tech-log-form1`,
   first-signature lockstep serial allocation, `autoCreateParent`, `copyFromParent`, and unified
-  cascading voiding).
-- **Next:** M3 form setup and formulas; M4 full Tech Log and CSV export. Pluggable delivery
-  destinations (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the
-  Later milestone.
+  cascading voiding); and M3 calculated fields (`public/formulas.js` / `src/forms/formulas.js`
+  supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs).
+- **Next:** M3 Excel formula import & visual drag-to-place PDF field builder; M4 full Tech Log
+  and CSV export. Pluggable delivery destinations (email, webhooks, cloud storage) and a
+  read-only MCP/API are tracked under the Later milestone.
 
 ## Data rules
 

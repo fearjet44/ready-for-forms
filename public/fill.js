@@ -1,4 +1,5 @@
 import { authFetch, renderNav, requireAuth } from '/auth.js';
+import { evaluateFormFormulas } from '/formulas.js';
 import { SIGNATURE_IMAGE_ACCEPT, drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
   submitLabel,
@@ -62,8 +63,14 @@ $('preview').addEventListener('click', () => { if (formDef) void run('render'); 
 $('send').addEventListener('click', () => { if (formDef) void run('submit'); });
 $('saveDraft').addEventListener('click', () => { if (formDef) void saveDraft(); });
 $('discardDraft').addEventListener('click', () => { if (formDef) void discardDraft(); });
-$('form').addEventListener('change', () => { if (isDraftableForm(formDef) && instanceState) updateStageActionBar(); });
-$('form').addEventListener('input', () => { if (isDraftableForm(formDef) && instanceState) updateStageActionBar(); });
+$('form').addEventListener('change', () => {
+  if (formDef) recomputeFormulas();
+  if (isDraftableForm(formDef) && instanceState) updateStageActionBar();
+});
+$('form').addEventListener('input', () => {
+  if (formDef) recomputeFormulas();
+  if (isDraftableForm(formDef) && instanceState) updateStageActionBar();
+});
 
 async function init() {
   const user = await requireAuth();
@@ -216,6 +223,7 @@ function renderSingleStageFields(def, { values = {}, disabled = false, signature
   if (gridFields.length) form.append(renderGrid(def, gridFields, { values, disabled }));
   if (!disabled) {
     for (const f of def.fields) if (f.whenChecked) wireWhenChecked(f);
+    recomputeFormulas();
   }
 }
 
@@ -489,6 +497,7 @@ function renderStagedForm() {
     }
   }
 
+  recomputeFormulas();
   updateStageActionBar();
 }
 
@@ -563,6 +572,34 @@ function showSerial(serial, { inherited = false, signed = false } = {}) {
   $('serialValue').textContent = serialStampText(serial);
   $('serialStamp').classList.toggle('draft', !serial);
   $('serialNote').textContent = serialNoteText({ serial, inherited, signed });
+}
+
+function recomputeFormulas() {
+  if (!formDef?.fields?.some((f) => f.type === 'calculated' && typeof f.formula === 'string')) return;
+  const open = !instanceState?.instance || instanceState.instance.status === 'draft' || instanceState.instance.status === 'in_progress';
+  if (!open) return;
+
+  const activeStage = hasFormStages(formDef) ? instanceState?.stages?.find((s) => s.state === 'active') : null;
+  const map = hasFormStages(formDef) ? stageFieldMap(formDef) : null;
+  const lockedPlain =
+    activeStage && instanceState?.instance?.data
+      ? Object.fromEntries(
+          Object.entries(instanceState.instance.data).filter(
+            ([k, v]) => map.get(k) < activeStage.index && !(v && typeof v === 'object' && v.signed === true),
+          ),
+        )
+      : {};
+  const current = collectValues({ activeStageIndex: activeStage ? activeStage.index : null });
+  const computed = evaluateFormFormulas(formDef, { ...lockedPlain, ...current }, {
+    allowedFields: activeStage ? activeStage.fields : null,
+  });
+
+  for (const f of formDef.fields) {
+    if (f.type !== 'calculated' || typeof f.formula !== 'string') continue;
+    if (activeStage && map.get(f.name) !== activeStage.index) continue;
+    const inp = inputNamed(f.name);
+    if (inp) inp.value = computed[f.name] ?? '';
+  }
 }
 
 const inputNamed = (name) => $('form').querySelector(`[name="${CSS.escape(name)}"]`);
@@ -645,7 +682,7 @@ function renderField(f, { value = undefined, disabled = false } = {}) {
     value: value ?? '',
     autocomplete: 'off',
     disabled: fieldDisabled,
-    ...(isCalc ? { readOnly: true, placeholder: 'Calculated automatically' } : {}),
+    ...(isCalc ? { className: 'calc-field', readOnly: true, placeholder: 'Calculated automatically' } : {}),
   });
   return appendAll(wrap, label, input);
 }
@@ -670,18 +707,30 @@ function renderGrid(def, fields, { values = {}, disabled = false } = {}) {
         continue;
       }
       const val = values[f.name];
+      const isCalc = f.type === 'calculated';
+      const cellDisabled = disabled || isCalc;
       let cell;
       if (f.widget === 'choice') cell = renderChoice(f, { compact: true });
-      else if (f.widget === 'integer') cell = integerInput(f, { ariaLabel: f.label, value: val ?? '', disabled });
+      else if (f.widget === 'integer') cell = integerInput(f, { ariaLabel: f.label, value: val ?? '', disabled: cellDisabled });
       else if (f.widget === 'checkbox') {
-        cell = el('label', { className: 'cell-check' }, el('input', { type: 'checkbox', name: f.name, ariaLabel: f.label, checked: Boolean(val), disabled }));
-      } else cell = el('input', { type: 'text', name: f.name, autocomplete: 'off', ariaLabel: f.label, value: val ?? '', disabled });
-      if (f.widget === 'choice' && (val != null || disabled)) {
+        cell = el('label', { className: 'cell-check' }, el('input', { type: 'checkbox', name: f.name, ariaLabel: f.label, checked: Boolean(val), disabled: cellDisabled }));
+      } else {
+        cell = el('input', {
+          type: 'text',
+          name: f.name,
+          autocomplete: 'off',
+          ariaLabel: f.label,
+          value: val ?? '',
+          disabled: cellDisabled,
+          ...(isCalc ? { className: 'calc-field', readOnly: true, placeholder: 'Auto' } : {}),
+        });
+      }
+      if (f.widget === 'choice' && (val != null || cellDisabled)) {
         const hidden = cell.querySelector('input[type="hidden"]');
         if (val != null) hidden.value = String(val);
-        hidden.disabled = disabled;
+        hidden.disabled = cellDisabled;
         for (const [idx, b] of [...cell.querySelectorAll('button.opt')].entries()) {
-          b.disabled = disabled;
+          b.disabled = cellDisabled;
           b.setAttribute('aria-checked', String(choiceSelected(hidden.value, f.options[idx].value)));
         }
       }
