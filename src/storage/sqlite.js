@@ -832,69 +832,146 @@ export class SqliteRepository {
         if (!linked) throw new StorageError('The issued serial is no longer available', { code: 'serial_unavailable', status: 409 });
         serial = mapSerial(linked);
       }
-      const sig = this.get(
-        `INSERT INTO submission_signatures (submission_id, stage_index, stage_id, signer_user_id, signer_name, signed_at, signature_intent,
+      const kind = p.kind ?? 'signed';
+      const skipCondition = kind === 'skipped' && p.skipIf ? JSON.stringify(p.skipIf) : null;
+      const sigSha = p.signatureSha256 ?? null;
+      const sigPng = p.signaturePng ? Buffer.from(p.signaturePng) : null;
+      const insertSigSql = `INSERT INTO submission_signatures (submission_id, stage_index, stage_id, kind, skip_condition, signer_user_id, signer_name, signed_at, signature_intent,
            signature_sha256, signature_png, stage_data, fields_hash, prev_hash, stage_hash, pdf_sha256, signed_pdf)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
+      const sig = this.get(
+        insertSigSql,
         p.submissionId,
         p.expectedStageIndex,
         p.stageId,
+        kind,
+        skipCondition,
         p.signerUserId ?? null,
         p.signerName,
         p.signedAt,
         p.signatureIntent ?? null,
-        p.signatureSha256,
-        Buffer.from(p.signaturePng),
-        JSON.stringify(p.stageData),
+        sigSha,
+        sigPng,
+        JSON.stringify(p.stageData ?? {}),
         p.fieldsHash,
         p.prevHash ?? null,
         p.stageHash,
         p.pdfSha256,
         p.signedPdf ? Buffer.from(p.signedPdf) : null,
       );
-      const setTail = locked.status === 'draft' && p.tail !== undefined;
-      this.db
-        .prepare(
-          `UPDATE submissions SET data = ?, status = ?, current_stage_index = ?, current_stage_id = ?, signer_name = ?, signed_at = ?,
-             signature_intent = ?, signature_sha256 = ?, pdf_sha256 = ?, signed_pdf = ?, ${setTail ? 'tail = ?,' : ''} updated_at = ${NOW}
-           WHERE id = ?`,
-        )
-        .run(
-          JSON.stringify(p.data),
-          p.nextStatus,
-          p.expectedStageIndex + 1,
-          p.nextStageId ?? null,
-          p.signerName,
-          p.signedAt,
-          p.signatureIntent ?? null,
-          p.signatureSha256,
-          p.pdfSha256,
-          p.signedPdf ? Buffer.from(p.signedPdf) : null,
-          ...(setTail ? [p.tail] : []),
-          p.submissionId,
-        );
       this.insertAudit({
         actorUserId: p.signerUserId ?? null,
-        action: 'submission.stage_signed',
+        action: p.auditAction ?? (kind === 'skipped' ? 'form.stage_skip' : 'submission.stage_signed'),
         entityType: 'submission',
         entityId: String(p.submissionId),
         details: {
           formId: locked.form_id,
           stageId: p.stageId,
           stageIndex: p.expectedStageIndex,
+          ...(kind === 'skipped' ? { kind, skipIf: p.skipIf ?? null } : {}),
           signerName: p.signerName,
           signedAt: p.signedAt,
           signatureIntent: p.signatureIntent ?? null,
-          signatureSha256: p.signatureSha256,
+          signatureSha256: sigSha,
           pdfSha256: p.pdfSha256,
           stageHash: p.stageHash,
           ...(serial ? { serial: serial.formatted } : {}),
           ...(p.auditDetails || {}),
         },
       });
+      const autoSkips = Array.isArray(p.autoSkips) ? p.autoSkips : [];
+      const autoSkipped = [];
+      for (const a of autoSkips) {
+        const autoRow = this.get(
+          insertSigSql,
+          p.submissionId,
+          a.stageIndex,
+          a.stageId,
+          'skipped',
+          a.skipIf ? JSON.stringify(a.skipIf) : null,
+          null,
+          a.signerName,
+          a.signedAt,
+          null,
+          null,
+          null,
+          JSON.stringify(a.stageData ?? {}),
+          a.fieldsHash,
+          a.prevHash ?? null,
+          a.stageHash,
+          a.pdfSha256,
+          a.signedPdf ? Buffer.from(a.signedPdf) : null,
+        );
+        this.insertAudit({
+          actorUserId: null,
+          action: 'form.stage_autoskip',
+          entityType: 'submission',
+          entityId: String(p.submissionId),
+          details: {
+            formId: locked.form_id,
+            stageId: a.stageId,
+            stageIndex: a.stageIndex,
+            kind: 'skipped',
+            skipIf: a.skipIf ?? null,
+            signerName: a.signerName,
+            signedAt: a.signedAt,
+            pdfSha256: a.pdfSha256,
+            stageHash: a.stageHash,
+            ...(a.auditDetails || {}),
+          },
+        });
+        autoSkipped.push(mapSubmissionSignature(this.get(`${SUBMISSION_SIGNATURE_SELECT} WHERE id = ?`, autoRow.id)));
+      }
+      const lastAuto = autoSkips.length ? autoSkips[autoSkips.length - 1] : null;
+      const nextStageIndex = p.nextStageIndex ?? (lastAuto ? lastAuto.stageIndex + 1 : p.expectedStageIndex + 1);
+      const finalPdfSha256 = lastAuto ? lastAuto.pdfSha256 : p.pdfSha256;
+      const finalSignedPdf = lastAuto
+        ? (lastAuto.signedPdf ? Buffer.from(lastAuto.signedPdf) : null)
+        : (p.signedPdf ? Buffer.from(p.signedPdf) : null);
+      const setTail = locked.status === 'draft' && p.tail !== undefined;
+      if (kind === 'signed') {
+        this.db
+          .prepare(
+            `UPDATE submissions SET data = ?, status = ?, current_stage_index = ?, current_stage_id = ?, signer_name = ?, signed_at = ?,
+               signature_intent = ?, signature_sha256 = ?, pdf_sha256 = ?, signed_pdf = ?, ${setTail ? 'tail = ?,' : ''} updated_at = ${NOW}
+             WHERE id = ?`,
+          )
+          .run(
+            JSON.stringify(p.data),
+            p.nextStatus,
+            nextStageIndex,
+            p.nextStageId ?? null,
+            p.signerName,
+            p.signedAt,
+            p.signatureIntent ?? null,
+            sigSha,
+            finalPdfSha256,
+            finalSignedPdf,
+            ...(setTail ? [p.tail] : []),
+            p.submissionId,
+          );
+      } else {
+        this.db
+          .prepare(
+            `UPDATE submissions SET data = ?, status = ?, current_stage_index = ?, current_stage_id = ?,
+               pdf_sha256 = ?, signed_pdf = ?, ${setTail ? 'tail = ?,' : ''} updated_at = ${NOW}
+             WHERE id = ?`,
+          )
+          .run(
+            JSON.stringify(p.data),
+            p.nextStatus,
+            nextStageIndex,
+            p.nextStageId ?? null,
+            finalPdfSha256,
+            finalSignedPdf,
+            ...(setTail ? [p.tail] : []),
+            p.submissionId,
+          );
+      }
       return {
         submission: mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, p.submissionId)),
         signature: mapSubmissionSignature(this.get(`${SUBMISSION_SIGNATURE_SELECT} WHERE id = ?`, sig.id)),
+        autoSkipped,
       };
     });
   }
@@ -936,7 +1013,7 @@ export class SqliteRepository {
 
   async verifyStageChains() {
     const rows = this.all(
-      `SELECT sg.id, sg.submission_id, sg.stage_index, sg.stage_id, sg.signer_user_id, sg.signer_name, sg.signed_at, sg.signature_intent,
+      `SELECT sg.id, sg.submission_id, sg.stage_index, sg.stage_id, sg.kind, sg.skip_condition, sg.signer_user_id, sg.signer_name, sg.signed_at, sg.signature_intent,
          sg.signature_sha256, sg.stage_data, sg.fields_hash, sg.prev_hash, sg.stage_hash, sg.pdf_sha256, s.form_id, s.form_version
        FROM submission_signatures sg JOIN submissions s ON s.id = sg.submission_id
        ORDER BY sg.submission_id ASC, sg.stage_index ASC`,

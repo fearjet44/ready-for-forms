@@ -948,6 +948,12 @@ table.admin-table select {
   opacity: 0.72;
 }
 
+.stage-step.skipped {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  opacity: 0.88;
+}
+
 .stage-step-num {
   width: 26px;
   height: 26px;
@@ -988,11 +994,13 @@ table.admin-table select {
   border-color: rgba(34, 197, 94, 0.35);
 }
 
-.stage-upcoming-card {
+.stage-upcoming-card,
+.stage-skipped-card {
   opacity: 0.78;
 }
 
-.stage-upcoming-card summary {
+.stage-upcoming-card summary,
+.stage-skipped-card summary {
   cursor: pointer;
   font-weight: 700;
   font-size: 15px;

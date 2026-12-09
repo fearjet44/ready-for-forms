@@ -1,14 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateFormDefinition } from '../src/forms/registry.js';
-import { hasStages, resolveStages, stageConfigErrors } from '../src/forms/stages.js';
+import { hasStages, matchesSkipIf, resolveStages, stageConfigErrors } from '../src/forms/stages.js';
 import { normalizeValues } from '../src/forms/values.js';
 import { computeStageFieldsHash, computeStageHash, verifyAllStageChains, verifySubmissionStageChain } from '../src/storage/stage-chain.js';
 import {
   canContinueInstance,
   hasFormStages,
   instanceProgressText,
+  isElectiveSkipActive,
   isUnserializedVoidable,
+  matchesSkipCondition,
   stageFieldMap,
   stageSignerHint,
   statusPillKind,
@@ -94,6 +96,54 @@ describe('stages config validation and resolution', () => {
     const badWhen = baseStagedDef();
     badWhen.fields.push(field('cargo', 'checkbox', { section: 'sec1', whenChecked: { notes2: '0' } }));
     assert.ok(stageConfigErrors(badWhen).some((e) => /same stage/.test(e)));
+  });
+
+  it('validates skipIf: rejects first/last stage, non-scalar equals, and later-stage trigger fields', () => {
+    const fourStage = () => ({
+      id: 'four-stage',
+      title: 'Four Stage',
+      template: 'template.pdf',
+      fields: [
+        field('tail', 'text', { required: true }),
+        field('sig0', 'signature'),
+        field('notDeferred', 'checkbox'),
+        field('melItem', 'text'),
+        field('sig1', 'signature'),
+        field('picAck', 'text'),
+        field('sig2', 'signature'),
+        field('rtsNote', 'text'),
+        field('sig3', 'signature'),
+      ],
+      stages: [
+        { id: 'report', fields: ['tail', 'sig0'], signature: 'sig0' },
+        { id: 'defer', fields: ['notDeferred', 'melItem', 'sig1'], signature: 'sig1', skipIf: { field: 'notDeferred', equals: true } },
+        { id: 'pic', fields: ['picAck', 'sig2'], signature: 'sig2', skipIf: { field: 'notDeferred', equals: true } },
+        { id: 'rts', fields: ['rtsNote', 'sig3'], signature: 'sig3' },
+      ],
+    });
+
+    assert.deepEqual(stageConfigErrors(fourStage()), []);
+    const { stages } = resolveStages(fourStage());
+    assert.equal(stages[1].skipMode, 'elective');
+    assert.equal(stages[2].skipMode, 'auto');
+
+    const firstSkip = fourStage();
+    firstSkip.stages[0].skipIf = { field: 'tail', equals: 'N123AB' };
+    assert.ok(stageConfigErrors(firstSkip).some((e) => /not allowed on the first stage/.test(e)));
+
+    const lastSkip = fourStage();
+    lastSkip.stages[3].skipIf = { field: 'notDeferred', equals: true };
+    assert.ok(stageConfigErrors(lastSkip).some((e) => /not allowed on the last stage/.test(e)));
+
+    const laterField = fourStage();
+    laterField.stages[1].skipIf = { field: 'rtsNote', equals: 'done' };
+    assert.ok(stageConfigErrors(laterField).some((e) => /must belong to this stage or an earlier one/.test(e)));
+
+    for (const badEquals of [null, undefined, {}, ['x'], Number.NaN]) {
+      const nonScalar = fourStage();
+      nonScalar.stages[1].skipIf = { field: 'notDeferred', equals: badEquals };
+      assert.ok(stageConfigErrors(nonScalar).some((e) => /boolean, string, or number/.test(e)));
+    }
   });
 });
 
@@ -198,6 +248,62 @@ describe('stage hash chain verification', () => {
     tamperedPrev[1].prevHash = '0'.repeat(64);
     assert.equal(verifySubmissionStageChain(sub, tamperedPrev).brokenAt.reason, 'prev_hash_mismatch');
   });
+
+  it('verifies chains containing skipped stages while keeping pre-migration signed hashes unchanged', () => {
+    const base = makeChain();
+    // Pre-migration signed row (without kind or skipIf property) still verifies unchanged
+    assert.equal(verifySubmissionStageChain(sub, [base[0]]).ok, true);
+
+    const skipCond = { field: 'notDeferred', equals: true };
+    const skipData = { notDeferred: true };
+    const f1 = computeStageFieldsHash({
+      stageId: 'defer',
+      stageIndex: 1,
+      prevHash: base[0].stageHash,
+      stageData: skipData,
+      signatureSha256: null,
+      kind: 'skipped',
+      skipIf: skipCond,
+    });
+    const h1 = computeStageHash({
+      submissionId: sub.id,
+      formId: sub.formId,
+      formVersion: sub.formVersion,
+      stageId: 'defer',
+      stageIndex: 1,
+      prevHash: base[0].stageHash,
+      fieldsHash: f1,
+      signerUserId: 2,
+      signerName: 'Line Mechanic',
+      signedAt: '2026-12-07T00:30:00.000Z',
+      signatureIntent: null,
+      signatureSha256: null,
+      pdfSha256: 'e'.repeat(64),
+      kind: 'skipped',
+      skipIf: skipCond,
+    });
+    const skippedRow = {
+      stageIndex: 1,
+      stageId: 'defer',
+      kind: 'skipped',
+      skipIf: skipCond,
+      signerUserId: 2,
+      signerName: 'Line Mechanic',
+      signedAt: '2026-12-07T00:30:00.000Z',
+      signatureIntent: null,
+      signatureSha256: null,
+      stageData: skipData,
+      fieldsHash: f1,
+      prevHash: base[0].stageHash,
+      stageHash: h1,
+      pdfSha256: 'e'.repeat(64),
+    };
+    assert.equal(verifySubmissionStageChain(sub, [base[0], skippedRow]).ok, true);
+
+    const tamperedSkip = structuredClone([base[0], skippedRow]);
+    tamperedSkip[1].skipIf = { field: 'notDeferred', equals: false };
+    assert.equal(verifySubmissionStageChain(sub, tamperedSkip).brokenAt.reason, 'fields_hash_mismatch');
+  });
 });
 
 describe('public/logic.js multi-stage UI helpers', () => {
@@ -231,5 +337,26 @@ describe('public/logic.js multi-stage UI helpers', () => {
     assert.equal(isUnserializedVoidable({ id: 1, serial: null, status: 'submitted' }, { canVoid: true }), true);
     assert.equal(isUnserializedVoidable({ id: 1, serial: '3AB 000001', status: 'submitted' }, { canVoid: true }), false);
     assert.equal(isUnserializedVoidable({ id: 1, serial: null, status: 'void' }, { canVoid: true }), false);
+
+    const fields = [field('notDeferred', 'checkbox'), field('count', 'integer')];
+    assert.equal(matchesSkipIf({ field: 'notDeferred', equals: true }, { notDeferred: true }, fields), true);
+    assert.equal(matchesSkipIf({ field: 'notDeferred', equals: true }, {}, fields), false);
+    assert.equal(matchesSkipCondition({ field: 'count', equals: 0 }, { count: '0' }, fields), true);
+    assert.equal(
+      isElectiveSkipActive(
+        { skipIf: { field: 'notDeferred', equals: true }, skipMode: 'elective', fields: ['notDeferred'] },
+        { notDeferred: true },
+        fields,
+      ),
+      true,
+    );
+    assert.equal(
+      isElectiveSkipActive(
+        { skipIf: { field: 'notDeferred', equals: true }, skipMode: 'auto', fields: ['picAck'] },
+        { notDeferred: true },
+        fields,
+      ),
+      false,
+    );
   });
 });

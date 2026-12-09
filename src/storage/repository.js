@@ -213,7 +213,7 @@ export const SUBMISSION_SELECT = `SELECT s.id, s.form_id, s.form_version, s.temp
   FROM submissions s`;
 
 /** Signed-stage metadata (never the signature_png / signed_pdf blobs). */
-export const SUBMISSION_SIGNATURE_SELECT = `SELECT id, submission_id, stage_index, stage_id, signer_user_id, signer_name, signed_at,
+export const SUBMISSION_SIGNATURE_SELECT = `SELECT id, submission_id, stage_index, stage_id, kind, skip_condition, signer_user_id, signer_name, signed_at,
     signature_intent, signature_sha256, stage_data, fields_hash, prev_hash, stage_hash, pdf_sha256,
     (signed_pdf IS NOT NULL) AS has_pdf, created_at
   FROM submission_signatures`;
@@ -444,11 +444,13 @@ export const mapSubmissionSignature = (r) =>
     submissionId: Number(r.submission_id),
     stageIndex: Number(r.stage_index),
     stageId: r.stage_id,
+    kind: r.kind ?? 'signed',
+    skipIf: toJsonOrNull(r.skip_condition),
     signerUserId: toNum(r.signer_user_id),
     signerName: r.signer_name,
     signedAt: toIso(r.signed_at),
     signatureIntent: r.signature_intent ?? null,
-    signatureSha256: r.signature_sha256,
+    signatureSha256: r.signature_sha256 ?? null,
     stageData: toJson(r.stage_data),
     fieldsHash: r.fields_hash,
     prevHash: r.prev_hash ?? null,

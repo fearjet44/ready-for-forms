@@ -52,7 +52,7 @@ describe('HTTP app (DRY_RUN default, DEFAULT_TO_EMAIL set)', () => {
   it('GET /api/forms and /api/forms/:id require login and serve form defs', async () => {
     assert.equal((await fetch(`${s.base}/api/forms`)).status, 401);
     const { forms } = await (await s.get('/api/forms')).json();
-    assert.deepEqual(forms.map((f) => f.id), ['cdc-attachment-a', 'tech-log-form1']);
+    assert.deepEqual(forms.map((f) => f.id), ['cdc-attachment-a', 'mx-discrepancy-mel', 'tech-log-form1']);
     const def = await (await s.get('/api/forms/tech-log-form1')).json();
     assert.equal(def.fields.length, 279);
     assert.equal((await s.get('/api/forms/nope')).status, 404);

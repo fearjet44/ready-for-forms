@@ -13,6 +13,7 @@ import { fakeSignaturePng } from './fixtures/values.js';
 import { createAuthClient, hexText, loginAdminWithMfa, pageContent, seedMfaAdmin, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 
 const text = (name, label, rect, extra = {}) => ({ name, label, type: 'input', widget: 'text', source: 'overlay', page: 0, rect, ...extra });
+const check = (name, label, rect, extra = {}) => ({ name, label, type: 'input', widget: 'checkbox', source: 'overlay', page: 0, rect, ...extra });
 const sig = (name, rect) => ({ name, label: name, type: 'input', widget: 'signature', source: 'overlay', page: 0, rect });
 
 const serialStaged = {
@@ -62,11 +63,62 @@ const plainStaged = {
   ],
 };
 
+const skippableStaged = {
+  id: 'staged-skippable',
+  title: 'Staged Skippable Demo',
+  version: 1,
+  template: 'template.pdf',
+  retainPdf: true,
+  serial: { scopeField: 'tail', prefix: '{tail:3} ', padding: 6, stamp: { page: 0, rect: [400, 740, 160, 30] } },
+  fields: [
+    text('tail', 'Tail', [50, 700, 100, 14], { required: true }),
+    sig('report_sig', [50, 660, 120, 24]),
+    check('notDeferred', 'Not deferred', [50, 620, 12, 12]),
+    text('melItem', 'MEL Item', [80, 620, 120, 14], { required: true }),
+    sig('defer_sig', [50, 580, 120, 24]),
+    text('picAck', 'PIC Ack', [50, 540, 120, 14], { required: true }),
+    sig('pic_sig', [50, 500, 120, 24]),
+    text('qaNote', 'QA Note', [50, 460, 120, 14], { required: true }),
+    sig('qa_sig', [50, 420, 120, 24]),
+    text('rtsNote', 'RTS Note', [50, 380, 120, 14], { required: true }),
+    sig('rts_sig', [50, 340, 120, 24]),
+  ],
+  stages: [
+    { id: 'report', title: 'Report', fields: ['tail', 'report_sig'], signature: 'report_sig', requirePin: true },
+    {
+      id: 'defer',
+      title: 'Defer',
+      fields: ['notDeferred', 'melItem', 'defer_sig'],
+      signature: 'defer_sig',
+      roles: ['mechanic', 'admin'],
+      requirePin: true,
+      skipIf: { field: 'notDeferred', equals: true },
+    },
+    {
+      id: 'pic-accept',
+      title: 'PIC Accept',
+      fields: ['picAck', 'pic_sig'],
+      signature: 'pic_sig',
+      roles: ['pilot', 'admin'],
+      skipIf: { field: 'notDeferred', equals: true },
+    },
+    {
+      id: 'qa-check',
+      title: 'QA Check',
+      fields: ['qaNote', 'qa_sig'],
+      signature: 'qa_sig',
+      roles: ['admin'],
+      skipIf: { field: 'notDeferred', equals: true },
+    },
+    { id: 'rts', title: 'Return to Service', fields: ['rtsNote', 'rts_sig'], signature: 'rts_sig', roles: ['mechanic', 'admin'], requirePin: true },
+  ],
+};
+
 async function writeForms(dir) {
   const doc = await PDFDocument.create({ updateMetadata: false });
   doc.addPage([612, 792]);
   const template = Buffer.from(await doc.save());
-  for (const def of [serialStaged, plainStaged]) {
+  for (const def of [serialStaged, plainStaged, skippableStaged]) {
     mkdirSync(path.join(dir, def.id));
     writeFileSync(path.join(dir, def.id, 'template.pdf'), template);
     writeFileSync(path.join(dir, def.id, 'form.json'), JSON.stringify(def));
@@ -343,6 +395,76 @@ for (const backend of batchBackends()) {
       assert.equal(voided.status, 'void');
       assert.equal(voided.voidReason, 'Entered on the wrong form');
       assert.equal((await adminC.post(`/api/admin/submissions/${id}/void`, { reason: 'again' })).status, 409);
+    });
+
+    it('supports elective skip + multi-stage auto-skip cascade with continuous hash chain and audit events', async () => {
+      const S = '/api/forms/staged-skippable';
+      const skipIp = { headers: { 'x-forwarded-for': '10.0.0.9' } };
+      const created = await pilotC.post(
+        `${S}/instances`,
+        { values: { tail: 'N888SK', report_sig: SIG }, sign: true, pin: '5678' },
+        skipIp,
+      );
+      assert.equal(created.status, 200);
+      const id = (await created.json()).instance.id;
+
+      // Cannot skip a stage that isn't active, or with wrong role, missing trigger, other fields filled, or missing PIN
+      assert.equal((await pilotC.post(`${S}/instances/${id}/stages/pic-accept/skip`, { values: {} }, skipIp)).status, 409);
+      assert.equal((await pilotC.post(`${S}/instances/${id}/stages/defer/skip`, { values: { notDeferred: true }, pin: '5678' }, skipIp)).status, 403);
+      assert.equal((await mechC.post(`${S}/instances/${id}/stages/defer/skip`, { values: { notDeferred: false }, pin: '2468' }, skipIp)).status, 400);
+      const halfFilled = await mechC.post(
+        `${S}/instances/${id}/stages/defer/skip`,
+        { values: { notDeferred: true, melItem: '34-41-01' }, pin: '2468' },
+        skipIp,
+      );
+      assert.equal(halfFilled.status, 400);
+      assert.match((await halfFilled.json()).error, /must be empty to skip/);
+      assert.equal((await mechC.post(`${S}/instances/${id}/stages/defer/skip`, { values: { notDeferred: true } }, skipIp)).status, 400);
+
+      // Elective skip on stage 1 (defer) cascades auto-skip across stages 2 (pic-accept) and 3 (qa-check)
+      const skipped = await mechC.post(
+        `${S}/instances/${id}/stages/defer/skip`,
+        { values: { notDeferred: true }, pin: '2468' },
+        skipIp,
+      );
+      assert.equal(skipped.status, 200);
+      const sb = await skipped.json();
+      assert.equal(sb.stage.kind, 'skipped');
+      assert.equal(sb.stage.signerUserId, mech.id);
+      assert.equal(sb.stage.signerName, 'Line Mechanic');
+      assert.equal(sb.stage.signatureSha256, null);
+      assert.equal(sb.autoSkipped.length, 2);
+      assert.deepEqual(sb.autoSkipped.map((a) => a.stageId), ['pic-accept', 'qa-check']);
+      assert.equal(sb.autoSkipped[0].signerUserId, null);
+      assert.equal(sb.autoSkipped[0].signerName, 'system (skipIf: notDeferred=true)');
+      assert.equal(sb.instance.currentStageIndex, 4);
+      assert.equal(sb.instance.currentStageId, 'rts');
+      assert.equal(sb.stageVerification.ok, true);
+
+      const detail = await (await mechC.get(`${S}/instances/${id}`)).json();
+      assert.deepEqual(detail.stages.map((s) => s.state), ['signed', 'skipped', 'skipped', 'skipped', 'active']);
+      assert.equal(detail.stages[1].signaturePng, null);
+
+      const finished = await mechC.post(
+        `${S}/instances/${id}/stages/rts/sign`,
+        { values: { rtsNote: 'Replaced sensor per AMM', rts_sig: SIG }, pin: '2468' },
+        skipIp,
+      );
+      assert.equal(finished.status, 200);
+      const fb = await finished.json();
+      assert.equal(fb.final, true);
+      assert.equal(fb.stages.length, 5);
+      assert.equal(fb.stageVerification.ok, true);
+
+      const rec = await (await pilotC.get(`/api/records/${id}`)).json();
+      assert.equal(rec.stageVerification.ok, true);
+      assert.ok(rec.audit.some((a) => a.action === 'form.stage_skip'));
+      assert.equal(rec.audit.filter((a) => a.action === 'form.stage_autoskip').length, 2);
+      // Skipped stage PDFs are retained and hash-verified, with trigger checkbox drawn
+      const skipPdfRes = await pilotC.get(`/api/records/${id}/stages/1/pdf`);
+      assert.equal(skipPdfRes.status, 200);
+      const skipPdfContent = await pageContent(Buffer.from(await skipPdfRes.arrayBuffer()));
+      assert.ok(skipPdfContent.includes(hexText('X')));
     });
 
     it('verifies stage chains globally and reports tampering from /api/audit/verify', async () => {

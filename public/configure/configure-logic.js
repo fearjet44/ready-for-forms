@@ -1,6 +1,8 @@
 // Pure validation and preview helpers shared by /configure/configure.js and Node tests. No DOM access.
 
 export const SERIAL_SCHEMES = Object.freeze(['per-tail', 'global']);
+export const MEL_CALENDAR_BASES = Object.freeze(['utc', 'local']);
+export const CONFIGURABLE_STAGE_ROLES = Object.freeze(['admin', 'pilot', 'mechanic']);
 export const RESERVED_DOCUMENT_SCOPES = Object.freeze(['DA']);
 export const MAX_VOID_REASON_LENGTH = 500;
 
@@ -197,4 +199,56 @@ export function canVoidSerial(authState) {
       authState?.mfaVerified &&
       !authState?.mfaEnrollmentRequired,
   );
+}
+
+export function validateMelCalendarInput({ melCalendarBasis, melTimeZone = '' } = {}) {
+  const basis = typeof melCalendarBasis === 'string' ? melCalendarBasis.trim().toLowerCase() : '';
+  if (!MEL_CALENDAR_BASES.includes(basis)) {
+    return {
+      ok: false,
+      field: 'melBasisUtc',
+      message: `MEL calendar basis must be one of: ${MEL_CALENDAR_BASES.join(', ')}.`,
+    };
+  }
+  const cleanTz = typeof melTimeZone === 'string' ? melTimeZone.trim() : '';
+  if (basis === 'local') {
+    if (!cleanTz) {
+      return {
+        ok: false,
+        field: 'melTimeZone',
+        message: 'Enter an IANA time zone (for example, America/Denver) when using local calendar days.',
+      };
+    }
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: cleanTz });
+    } catch {
+      return {
+        ok: false,
+        field: 'melTimeZone',
+        message: `"${cleanTz}" is not a valid IANA time zone (try America/Denver or America/New_York).`,
+      };
+    }
+    return { ok: true, value: { melCalendarBasis: 'local', melTimeZone: cleanTz } };
+  }
+  return { ok: true, value: { melCalendarBasis: 'utc', melTimeZone: null } };
+}
+
+export function validateStageRolesInput(roles) {
+  if (!Array.isArray(roles) || !roles.length) {
+    return {
+      ok: false,
+      message: 'Choose at least one role allowed to sign this stage.',
+    };
+  }
+  const invalid = roles.filter((r) => !CONFIGURABLE_STAGE_ROLES.includes(r));
+  if (invalid.length) {
+    return {
+      ok: false,
+      message: `Invalid role(s): ${invalid.join(', ')}.`,
+    };
+  }
+  return {
+    ok: true,
+    value: CONFIGURABLE_STAGE_ROLES.filter((r) => roles.includes(r)),
+  };
 }

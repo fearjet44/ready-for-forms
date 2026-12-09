@@ -105,3 +105,138 @@ export function canContinueInstance(user) {
 export function isUnserializedVoidable(record, { canVoid } = {}) {
   return Boolean(canVoid && record && !record.serial && record.status !== 'void' && record.status !== 'draft');
 }
+
+export function matchesSkipCondition(skipIf, values, fields = []) {
+  if (!skipIf || typeof skipIf !== 'object') return false;
+  const { field, equals } = skipIf;
+  const f = Array.isArray(fields) ? fields.find((x) => x.name === field) : null;
+  const raw = values ? values[field] : undefined;
+  if (f?.widget === 'checkbox' || typeof equals === 'boolean') return (raw === true) === equals;
+  if (typeof equals === 'number') {
+    if (raw === undefined || raw === null || raw === '') return false;
+    return Number(raw) === equals;
+  }
+  return String(raw ?? '') === equals;
+}
+
+export function isElectiveSkipActive(stage, values, fields = []) {
+  if (!stage?.skipIf) return false;
+  const ownsTrigger =
+    stage.skipMode === 'elective' || (stage.skipMode == null && Array.isArray(stage.fields) && stage.fields.includes(stage.skipIf.field));
+  return Boolean(ownsTrigger && matchesSkipCondition(stage.skipIf, values, fields));
+}
+
+function ruleScalarMatch(actual, expected, isCheckbox) {
+  if (isCheckbox || typeof expected === 'boolean') return (actual === true) === expected;
+  if (typeof expected === 'number') {
+    if (actual === '' || actual === undefined || actual === null) return false;
+    return Number(actual) === expected;
+  }
+  return String(actual ?? '') === expected;
+}
+
+function ruleWhenMatches(when, values, byName) {
+  if (!when) return true;
+  const fieldDef = byName.get(when.field);
+  const isCheckbox = fieldDef?.widget === 'checkbox';
+  const raw = values ? values[when.field] : undefined;
+  const actual = isCheckbox ? raw === true : (raw === undefined || raw === null ? '' : raw);
+  if ('equals' in when) return ruleScalarMatch(actual, when.equals, isCheckbox);
+  if ('notEquals' in when) return !ruleScalarMatch(actual, when.notEquals, isCheckbox);
+  if ('in' in when) return when.in.some((item) => ruleScalarMatch(actual, item, isCheckbox));
+  return false;
+}
+
+function ruleFieldPresent(fieldDef, values, name) {
+  const raw = values ? values[name] : undefined;
+  if (fieldDef?.widget === 'checkbox') return raw === true;
+  return raw !== undefined && raw !== null && String(raw).trim() !== '';
+}
+
+function evalClientRule(rule, values, byName) {
+  if (rule.when && !ruleWhenMatches(rule.when, values, byName)) return [];
+  const present = rule.fields.filter((name) => ruleFieldPresent(byName.get(name), values, name));
+  if (rule.type === 'exactlyOne') {
+    return present.length !== 1 ? [rule.message || `Choose exactly one of: ${rule.fields.join(', ')}`] : [];
+  }
+  if (rule.type === 'atMostOne') {
+    return present.length > 1 ? [rule.message || `Choose at most one of: ${rule.fields.join(', ')}`] : [];
+  }
+  if (rule.type === 'requiredWhen') {
+    const missing = rule.fields.filter((name) => !present.includes(name));
+    if (!missing.length) return [];
+    return rule.message ? [rule.message] : missing.map((name) => `${name} is required`);
+  }
+  if (rule.type === 'forbiddenWhen') {
+    if (!present.length) return [];
+    return rule.message ? [rule.message] : present.map((name) => `${name} is not allowed`);
+  }
+  return [];
+}
+
+/** Client-side mirror of `src/forms/rules.js` `evaluateRules`. */
+export function evaluateFormRules(def, values) {
+  if (!Array.isArray(def?.rules) || !def.rules.length) return [];
+  const byName = new Map((def.fields || []).map((f) => [f.name, f]));
+  const errors = [];
+  for (const r of def.rules) errors.push(...evalClientRule(r, values, byName));
+  return errors;
+}
+
+/** Client-side mirror of `src/forms/rules.js` `evaluateStageRules`. */
+export function evaluateStageFormRules(def, stageIndex, allValues) {
+  if (!Array.isArray(def?.rules) || !def.rules.length) return [];
+  const map = stageFieldMap(def);
+  const byName = new Map((def.fields || []).map((f) => [f.name, f]));
+  const errors = [];
+  for (const r of def.rules) {
+    if (map.get(r.fields[0]) !== stageIndex) continue;
+    errors.push(...evalClientRule(r, allValues, byName));
+  }
+  return errors;
+}
+
+/**
+ * Display-only overdue banner check for open MX-101 records: reads stored `deferralExpires`
+ * (`MM/DD/YYYY 2359Z` or `MM/DD/YYYY 2359 L`), returning an overdue message or `''`.
+ */
+export function melOverdueBannerText(data = {}, settings = {}, now = new Date()) {
+  if (!data || data.notDeferred === true || data.rieUsed === true || !data.deferralExpires) return '';
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})\s+2359(?:\s*(Z|L))?$/i.exec(String(data.deferralExpires).trim());
+  if (!m) return '';
+  const expYear = Number(m[3]);
+  const expMonth = Number(m[1]);
+  const expDay = Number(m[2]);
+  const basis = (m[4] || 'Z').toUpperCase() === 'L' ? 'local' : 'utc';
+  const dt = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(dt.getTime())) return '';
+
+  let curYear = dt.getUTCFullYear();
+  let curMonth = dt.getUTCMonth() + 1;
+  let curDay = dt.getUTCDate();
+  if (basis === 'local') {
+    const tz = settings?.melTimeZone || undefined;
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        ...(tz ? { timeZone: tz } : {}),
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(dt);
+      const get = (t) => Number(parts.find((p) => p.type === t)?.value);
+      curYear = get('year');
+      curMonth = get('month');
+      curDay = get('day');
+    } catch {
+      curYear = dt.getFullYear();
+      curMonth = dt.getMonth() + 1;
+      curDay = dt.getDate();
+    }
+  }
+  const overdue =
+    curYear > expYear ||
+    (curYear === expYear && curMonth > expMonth) ||
+    (curYear === expYear && curMonth === expMonth && curDay > expDay);
+  if (!overdue) return '';
+  return `MEL deferral overdue — repair interval expired ${data.deferralExpires}. Return to Service cannot be signed unless a Repair Interval Extension (RIE) applies.`;
+}

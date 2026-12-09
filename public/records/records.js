@@ -295,8 +295,18 @@ function renderDetail(record, audit, stages = [], stageVerification = null) {
       } else {
         actTd.textContent = '—';
       }
+      const stageTd = document.createElement('td');
+      stageTd.className = 'mono';
+      stageTd.textContent = `#${s.stageIndex + 1} (${s.stageId})`;
+      if (s.kind === 'skipped') {
+        const sk = document.createElement('span');
+        sk.className = 'pill';
+        sk.style.marginLeft = '6px';
+        sk.textContent = 'Skipped';
+        stageTd.append(sk);
+      }
       tr.append(
-        cell(`#${s.stageIndex + 1} (${s.stageId})`, 'mono'),
+        stageTd,
         cell(s.signerName || '—'),
         cell(s.signedAt ? new Date(s.signedAt).toLocaleString() : '—', 'mono'),
         codeCell(s.fieldsHash ? `${s.fieldsHash.slice(0, 10)}…` : '—', s.fieldsHash || ''),

@@ -2,10 +2,13 @@ import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } 
 import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
 import {
   computeEffectiveNextNumber,
+  CONFIGURABLE_STAGE_ROLES,
   expandPrefixTemplate,
   formatSerialPreview,
+  validateMelCalendarInput,
   validateSerialSchemeInput,
   validateSerialScopeInput,
+  validateStageRolesInput,
   validateVoidSerialInput,
 } from '/configure/configure-logic.js';
 
@@ -31,6 +34,10 @@ const ALL_CONTROLS = [
   'ledgerQuery',
   'ledgerSearchBtn',
   'ledgerResetBtn',
+  'melBasisUtc',
+  'melBasisLocal',
+  'melTimeZone',
+  'saveMelBasisBtn',
 ];
 
 let cfgReady = false;
@@ -723,6 +730,206 @@ $('tailScopeForm').addEventListener('submit', async (e) => {
   }
 });
 
+function syncMelTimeZoneEnabled() {
+  if (!cfgReady) return;
+  $('melTimeZone').disabled = !$('melBasisLocal').checked;
+  if (!$('melBasisLocal').checked) clearFieldInvalid('melTimeZone');
+}
+
+function renderOrgSettings(data) {
+  const maint = data?.maintenance || { melCalendarBasis: 'utc', melTimeZone: null };
+  $('melBasisUtc').checked = maint.melCalendarBasis !== 'local';
+  $('melBasisLocal').checked = maint.melCalendarBasis === 'local';
+  $('melTimeZone').value = maint.melTimeZone || '';
+  syncMelTimeZoneEnabled();
+
+  const body = $('stageRolesBody');
+  body.replaceChildren();
+  const list = data?.stageRoles?.configurableStages || [];
+  if (!list.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.className = 'hint';
+    td.textContent = 'No forms currently declare configurable stage signers.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+
+  for (const item of list) {
+    const tr = document.createElement('tr');
+    const rolesTd = document.createElement('td');
+    const rolesWrap = document.createElement('div');
+    rolesWrap.className = 'scope-list';
+    const boxes = new Map();
+    for (const role of CONFIGURABLE_STAGE_ROLES) {
+      const lbl = document.createElement('label');
+      lbl.className = 'check';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = role;
+      box.checked = item.effectiveRoles.includes(role);
+      box.disabled = !cfgReady;
+      boxes.set(role, box);
+      const span = document.createElement('span');
+      span.textContent = role;
+      lbl.append(box, span);
+      rolesWrap.append(lbl);
+    }
+    rolesTd.append(rolesWrap);
+
+    const policyText = item.hasOverride
+      ? `Override (default: ${item.defaultRoles.join(', ')})`
+      : `Default (${item.defaultRoles.join(', ')})`;
+
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'small';
+    saveBtn.textContent = 'Save';
+    saveBtn.disabled = !cfgReady;
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'secondary small';
+    resetBtn.textContent = 'Reset to default';
+    resetBtn.disabled = !cfgReady || !item.hasOverride;
+
+    saveBtn.addEventListener('click', () => {
+      const picked = CONFIGURABLE_STAGE_ROLES.filter((r) => boxes.get(r)?.checked);
+      void saveStageRoleOverride({ formId: item.formId, stageId: item.stageId, roles: picked, buttons: [saveBtn, resetBtn] });
+    });
+    resetBtn.addEventListener('click', () => {
+      void saveStageRoleOverride({ formId: item.formId, stageId: item.stageId, roles: null, buttons: [saveBtn, resetBtn] });
+    });
+
+    actTd.append(saveBtn, resetBtn);
+    tr.append(
+      cell(item.formTitle || item.formId),
+      cell(`${item.stageTitle} (${item.stageId})`),
+      rolesTd,
+      pillCell(policyText, item.hasOverride ? 'amber' : 'green'),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+async function saveStageRoleOverride({ formId, stageId, roles, buttons = [] }) {
+  setMsg($('stageRolesMsg'), '', '');
+  if (!cfgReady) return;
+  let payload;
+  if (roles === null) {
+    payload = { formId, stageId, roles: null };
+  } else {
+    const check = validateStageRolesInput(roles);
+    if (!check.ok) {
+      setMsg($('stageRolesMsg'), 'err', check.message, { scroll: true });
+      return;
+    }
+    payload = { formId, stageId, roles: check.value };
+  }
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    const res = await authFetch('/api/admin/org-settings/stage-roles', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.stageRoles) {
+      setMsg($('stageRolesMsg'), 'err', formatAdminApiError(parsed, 'Could not save stage signer roles'), { scroll: true });
+      return;
+    }
+    renderOrgSettings(parsed.data);
+    setMsg(
+      $('stageRolesMsg'),
+      'ok',
+      roles === null
+        ? `Reset ${formId}.${stageId} signer roles to default.`
+        : `Saved ${formId}.${stageId} signer roles: ${payload.roles.join(', ')}.`,
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('stageRolesMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (cfgReady) buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+async function refreshOrgSettings() {
+  try {
+    const res = await authFetch('/api/admin/org-settings');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.maintenance) {
+      setMsg($('cfgErr'), 'err', formatAdminApiError(parsed, 'Could not load maintenance & form configuration'));
+      return false;
+    }
+    renderOrgSettings(parsed.data);
+    return true;
+  } catch (err) {
+    if (!err.authRequired) {
+      setMsg($('cfgErr'), 'err', err.message || 'Could not load maintenance & form configuration.');
+    }
+    return false;
+  }
+}
+
+$('melBasisUtc').addEventListener('change', syncMelTimeZoneEnabled);
+$('melBasisLocal').addEventListener('change', syncMelTimeZoneEnabled);
+$('melTimeZone').addEventListener('input', () => clearFieldInvalid('melTimeZone'));
+
+$('melCalendarForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('melBasisMsg'), '', '');
+  clearFieldInvalid('melBasisUtc');
+  clearFieldInvalid('melTimeZone');
+  if (!cfgReady) {
+    setMsg($('melBasisMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const basis = $('melBasisLocal').checked ? 'local' : $('melBasisUtc').checked ? 'utc' : '';
+  const check = validateMelCalendarInput({
+    melCalendarBasis: basis,
+    melTimeZone: $('melTimeZone').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('melBasisMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveMelBasisBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/org-settings/maintenance', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.maintenance) {
+      setMsg($('melBasisMsg'), 'err', formatAdminApiError(parsed, 'Could not save MEL calendar basis'), { scroll: true });
+      return;
+    }
+    renderOrgSettings(parsed.data);
+    const m = parsed.data.maintenance;
+    setMsg(
+      $('melBasisMsg'),
+      'ok',
+      m.melCalendarBasis === 'local'
+        ? `MEL calendar-day basis set to local (${m.melTimeZone}, 2359 L).`
+        : 'MEL calendar-day basis set to UTC (2359Z).',
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('melBasisMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (cfgReady) $('saveMelBasisBtn').disabled = false;
+  }
+});
+
 async function init() {
   try {
     const authState = await fetchAuthState();
@@ -767,6 +974,7 @@ async function init() {
     setControlsEnabled(true);
     await refreshSettings({ resetTail: true });
     await refreshSerialLedger();
+    await refreshOrgSettings();
   } catch (err) {
     setMsg($('cfgErr'), 'err', err.message || 'Failed to initialize Org Configure.');
   }

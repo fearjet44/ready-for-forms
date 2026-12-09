@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from './mail/deliver.js';
 import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './forms/serial.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
+import { evaluateRules } from './forms/rules.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
 import { hasStages } from './forms/stages.js';
@@ -28,6 +29,7 @@ function check(form, body, { serialScheme = null } = {}) {
 /** Submitting is the sign action: forms with a signing stage need its signature, intent, and serial scope. */
 function signErrors(def, data, body, { serialScheme = null } = {}) {
   const errors = [];
+  errors.push(...evaluateRules(def, data));
   if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
   if (def.signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
   return [...errors, ...serialDataErrors(def, data, { scheme: serialScheme })];

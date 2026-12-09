@@ -16,6 +16,31 @@ const STAGE_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 
 export const hasStages = (def) => Array.isArray(def?.stages) && def.stages.length > 0;
 
+export const isSkipScalar = (v) =>
+  typeof v === 'boolean' || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
+
+/**
+ * Evaluate a stage's `skipIf: { field, equals }` against normalized/plain values.
+ * Unchecked checkboxes normalize to omitted (`undefined`), treated as `false`.
+ */
+export function matchesSkipIf(skipIf, values, fieldsByName = null) {
+  if (!skipIf || typeof skipIf !== 'object') return false;
+  const { field, equals } = skipIf;
+  const f =
+    fieldsByName instanceof Map
+      ? fieldsByName.get(field)
+      : Array.isArray(fieldsByName)
+        ? fieldsByName.find((x) => x.name === field)
+        : null;
+  const raw = values ? values[field] : undefined;
+  if (f?.widget === 'checkbox' || typeof equals === 'boolean') return (raw === true) === equals;
+  if (typeof equals === 'number') {
+    if (raw === undefined || raw === null || raw === '') return false;
+    return Number(raw) === equals;
+  }
+  return String(raw ?? '') === equals;
+}
+
 /**
  * Normalize stage descriptors and the field -> stage map. Lenient: unowned/overlapping
  * fields are reported by stageConfigErrors; here the first owning stage wins.
@@ -33,6 +58,10 @@ export function resolveStages(def) {
         if (!fieldToStage.has(f.name)) fieldToStage.set(f.name, index);
       }
     }
+    const skipIf =
+      s?.skipIf && typeof s.skipIf === 'object' && !Array.isArray(s.skipIf)
+        ? { field: s.skipIf.field, equals: s.skipIf.equals }
+        : null;
     return {
       index,
       id: s?.id,
@@ -41,11 +70,19 @@ export function resolveStages(def) {
       intent: s?.intent || null,
       requirePin: s?.requirePin === true,
       roles: Array.isArray(s?.roles) ? s.roles : [...STAGE_ROLES],
+      rolesConfigurable: s?.rolesConfigurable === true,
       allowSameSigner: s?.allowSameSigner !== false,
       deliver: s?.deliver === true,
+      skipIf,
+      skipMode: null,
       fieldNames,
     };
   });
+  for (const s of stages) {
+    if (s.skipIf) {
+      s.skipMode = fieldToStage.get(s.skipIf.field) === s.index ? 'elective' : 'auto';
+    }
+  }
   return { stages, fieldToStage };
 }
 
@@ -70,12 +107,26 @@ export function stageConfigErrors(def) {
     else seenIds.add(s.id);
     if (s.title !== undefined && (typeof s.title !== 'string' || !s.title.trim())) errors.push(`${where}: title must be a non-empty string`);
     if (s.intent !== undefined && (typeof s.intent !== 'string' || !s.intent.trim())) errors.push(`${where}: intent must be a non-empty string`);
-    for (const key of ['requirePin', 'allowSameSigner', 'deliver']) {
+    for (const key of ['requirePin', 'allowSameSigner', 'deliver', 'rolesConfigurable']) {
       if (s[key] !== undefined && typeof s[key] !== 'boolean') errors.push(`${where}: ${key} must be a boolean`);
     }
     if (s.roles !== undefined) {
       if (!Array.isArray(s.roles) || !s.roles.length || s.roles.some((r) => !STAGE_ROLES.includes(r))) {
         errors.push(`${where}: roles must be a non-empty subset of ${STAGE_ROLES.join(', ')}`);
+      }
+    }
+    if (s.skipIf !== undefined) {
+      if (!s.skipIf || typeof s.skipIf !== 'object' || Array.isArray(s.skipIf)) {
+        errors.push(`${where}: skipIf must be an object { field, equals }`);
+      } else {
+        if (i === 0) errors.push(`${where}: skipIf is not allowed on the first stage`);
+        if (i === def.stages.length - 1) errors.push(`${where}: skipIf is not allowed on the last stage`);
+        if (typeof s.skipIf.field !== 'string' || !byName.has(s.skipIf.field)) {
+          errors.push(`${where}: skipIf.field must name an existing field`);
+        }
+        if (!isSkipScalar(s.skipIf.equals)) {
+          errors.push(`${where}: skipIf.equals must be a boolean, string, or number`);
+        }
       }
     }
     if (s.fields !== undefined && (!Array.isArray(s.fields) || s.fields.some((n) => !byName.has(n)))) {
@@ -107,6 +158,12 @@ export function stageConfigErrors(def) {
     if (fieldToStage.get(s.signature) !== s.index) errors.push(`stage "${s.id}": signature field "${s.signature}" must belong to the stage`);
     const extra = s.fieldNames.filter((n) => n !== s.signature && byName.get(n).widget === 'signature');
     if (extra.length) errors.push(`stage "${s.id}": only its own signature field may use the signature widget (also: ${extra.join(', ')})`);
+    if (s.skipIf) {
+      const owner = fieldToStage.get(s.skipIf.field);
+      if (owner !== undefined && owner > s.index) {
+        errors.push(`stage "${s.id}": skipIf.field "${s.skipIf.field}" must belong to this stage or an earlier one`);
+      }
+    }
   }
   if (def.handler && def.handler !== 'generic') errors.push('stages require the generic form handler');
   if (def.serial?.scopeField) {

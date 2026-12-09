@@ -10,6 +10,10 @@ import {
   hasFormStages,
   stageFieldMap,
   stageSignerHint,
+  isElectiveSkipActive,
+  evaluateFormRules,
+  evaluateStageFormRules,
+  melOverdueBannerText,
 } from '/logic.js';
 
 const params = new URLSearchParams(location.search);
@@ -50,6 +54,8 @@ $('preview').addEventListener('click', () => { if (formDef) void run('render'); 
 $('send').addEventListener('click', () => { if (formDef) void run('submit'); });
 $('saveDraft').addEventListener('click', () => { if (formDef) void saveDraft(); });
 $('discardDraft').addEventListener('click', () => { if (formDef) void discardDraft(); });
+$('form').addEventListener('change', () => { if (hasFormStages(formDef) && instanceState) updateStageActionBar(); });
+$('form').addEventListener('input', () => { if (hasFormStages(formDef) && instanceState) updateStageActionBar(); });
 
 async function init() {
   const user = await requireAuth();
@@ -122,6 +128,8 @@ function buildFreshStageState(def) {
       requirePin: s.requirePin === true,
       intent: s.intent || null,
       allowSameSigner: s.allowSameSigner !== false,
+      skipIf: s.skipIf || null,
+      skipMode: s.skipIf ? (map.get(s.skipIf.field) === idx ? 'elective' : 'auto') : null,
       fields: def.fields.filter((f) => map.get(f.name) === idx).map((f) => f.name),
       signed: null,
       signaturePng: null,
@@ -150,24 +158,38 @@ function renderStagedForm() {
 
   signaturePads.clear();
   $('form').replaceChildren();
+  $('intentConfirm').checked = false;
 
   if (instance?.serial) showSerial(instance.serial);
   else if (def.serial) showSerial(null);
+
+  const open = !instance || instance.status === 'draft' || instance.status === 'in_progress';
+  const overdueMsg = open ? melOverdueBannerText(savedData, instanceState.settings || {}) : '';
+  const banner = $('overdueBanner');
+  if (banner) {
+    banner.hidden = !overdueMsg;
+    banner.textContent = overdueMsg;
+  }
 
   const stepper = $('stageStepper');
   stepper.replaceChildren();
   stepper.hidden = false;
   for (const s of stages) {
-    const cls = s.state === 'signed' ? 'done' : s.state === 'active' ? 'active' : 'upcoming';
-    const meta = s.signed
-      ? `Signed by ${s.signed.signerName} · ${new Date(s.signed.signedAt).toLocaleString()}`
-      : s.state === 'active'
-        ? 'Active stage'
-        : 'Locked until previous stage';
+    const cls =
+      s.state === 'signed' ? 'done' : s.state === 'skipped' ? 'skipped' : s.state === 'active' ? 'active' : 'upcoming';
+    const meta =
+      s.state === 'signed' && s.signed
+        ? `Signed by ${s.signed.signerName} · ${new Date(s.signed.signedAt).toLocaleString()}`
+        : s.state === 'skipped' && s.signed
+          ? `Skipped by ${s.signed.signerName} · ${new Date(s.signed.signedAt).toLocaleString()}`
+          : s.state === 'active'
+            ? 'Active stage'
+            : 'Locked until previous stage';
+    const num = s.state === 'signed' ? '✓' : s.state === 'skipped' ? '—' : String(s.index + 1);
     stepper.append(
       appendAll(
         el('div', { className: `stage-step ${cls}` }),
-        el('div', { className: 'stage-step-num', textContent: s.signed ? '✓' : String(s.index + 1) }),
+        el('div', { className: 'stage-step-num', textContent: num }),
         appendAll(
           el('div'),
           el('div', { className: 'stage-step-title', textContent: `Stage ${s.index + 1}: ${s.title}` }),
@@ -191,6 +213,23 @@ function renderStagedForm() {
       );
       const body = el('div', { className: 'fields', style: 'margin-top: 12px' });
       for (const f of stageFields.filter((x) => !x.grid)) body.append(renderField(f, { value: savedData[f.name], disabled: true }));
+      details.append(summary, body);
+      $('form').append(details);
+      continue;
+    }
+
+    if (s.state === 'skipped') {
+      const details = el('details', { className: 'card stage-skipped-card' });
+      const skippedLabel = s.signed?.signerName ? `Skipped · ${s.signed.signerName}` : 'Skipped';
+      const summary = appendAll(
+        el('summary'),
+        el('span', { textContent: `Stage ${s.index + 1}: ${s.title}` }),
+        el('span', { className: 'pill', textContent: skippedLabel }),
+      );
+      const body = el('div', { className: 'fields', style: 'margin-top: 12px' });
+      for (const f of stageFields.filter((x) => !x.grid && x.widget !== 'signature')) {
+        body.append(renderField(f, { value: savedData[f.name], disabled: true }));
+      }
       details.append(summary, body);
       $('form').append(details);
       continue;
@@ -268,8 +307,10 @@ function updateStageActionBar() {
     return;
   }
 
+  const activeValues = collectValues({ activeStageIndex: active.index });
+  const skipping = isElectiveSkipActive(active, activeValues, formDef?.fields || []);
   const isFinal = active.index === stages.length - 1;
-  const delivers = isFinal || active.deliver;
+  const delivers = !skipping && (isFinal || active.deliver);
   $('sendHeading').textContent = `Stage ${active.index + 1}: ${active.title}`;
   $('toRow').hidden = !delivers;
   $('saveDraft').hidden = false;
@@ -278,11 +319,11 @@ function updateStageActionBar() {
   const canDiscard = instance?.status === 'draft' && (instance.userId === currentUser?.id || currentUser?.role === 'admin');
   $('discardDraft').hidden = !canDiscard;
 
-  const needsSignBlock = Boolean(active.intent || active.requirePin);
+  const showIntent = !skipping && Boolean(active.intent);
+  const needsSignBlock = Boolean(showIntent || active.requirePin);
   $('signBlock').hidden = !needsSignBlock;
-  $('intentRow').hidden = !active.intent;
-  $('intentText').textContent = active.intent || '';
-  $('intentConfirm').checked = false;
+  $('intentRow').hidden = !showIntent;
+  $('intentText').textContent = showIntent ? active.intent || '' : '';
   $('pinRow').hidden = !active.requirePin;
   $('pinMissingHint').hidden = !active.requirePin || Boolean(currentUser?.hasPin);
 
@@ -291,7 +332,7 @@ function updateStageActionBar() {
   $('signHint').textContent = hint.reason;
   $('send').hidden = false;
   $('send').disabled = !hint.canSign;
-  $('send').textContent = `Sign Stage ${active.index + 1}: ${active.title}`;
+  $('send').textContent = skipping ? `Skip Stage ${active.index + 1}: ${active.title}` : `Sign Stage ${active.index + 1}: ${active.title}`;
   $('preview').hidden = false;
 }
 
@@ -347,18 +388,20 @@ function integerInput(f, props = {}) {
 
 function renderField(f, { value = undefined, disabled = false } = {}) {
   const id = `f_${f.name}`;
+  const isCalc = f.type === 'calculated';
+  const fieldDisabled = disabled || isCalc;
   const label = el('label', { htmlFor: id }, f.label, f.required ? el('span', { className: 'req', textContent: ' *' }) : null);
   const wrap = el('div', { className: `field${f.widget === 'multiline' || f.widget === 'signature' ? ' full' : ''}` });
 
   if (f.widget === 'checkbox') {
-    const input = el('input', { type: 'checkbox', id, name: f.name, checked: Boolean(value), disabled });
+    const input = el('input', { type: 'checkbox', id, name: f.name, checked: Boolean(value), disabled: fieldDisabled });
     return appendAll(wrap, el('label', { className: 'check' }, input, el('span', { textContent: f.label })));
   }
-  if (f.widget === 'signature') return appendAll(wrap, label, signaturePad(f, id, { disabled }));
-  if (f.widget === 'multiline') return appendAll(wrap, label, el('textarea', { id, name: f.name, value: value ?? '', disabled }));
+  if (f.widget === 'signature') return appendAll(wrap, label, signaturePad(f, id, { disabled: fieldDisabled }));
+  if (f.widget === 'multiline') return appendAll(wrap, label, el('textarea', { id, name: f.name, value: value ?? '', disabled: fieldDisabled }));
   if (f.widget === 'select') {
     const opts = f.options.map((o) => (typeof o === 'object' ? o : { value: o, label: o }));
-    const sel = appendAll(el('select', { id, name: f.name, disabled }), opts.map((o) => el('option', { value: o.value, textContent: o.label || o.value || '—' })));
+    const sel = appendAll(el('select', { id, name: f.name, disabled: fieldDisabled }), opts.map((o) => el('option', { value: o.value, textContent: o.label || o.value || '—' })));
     if (value != null) sel.value = String(value);
     return appendAll(wrap, label, sel);
   }
@@ -366,14 +409,22 @@ function renderField(f, { value = undefined, disabled = false } = {}) {
     return appendAll(
       wrap,
       label,
-      f.options.map((o) => el('label', { className: 'check' }, el('input', { type: 'radio', name: f.name, value: o.value, checked: value === o.value, disabled }), el('span', { textContent: o.label || o.value }))),
+      f.options.map((o) => el('label', { className: 'check' }, el('input', { type: 'radio', name: f.name, value: o.value, checked: value === o.value, disabled: fieldDisabled }), el('span', { textContent: o.label || o.value }))),
     );
   }
 
-  if (f.widget === 'choice') return appendAll(wrap, label, renderChoice(f, { value: value ?? '', disabled }));
-  if (f.widget === 'integer') return appendAll(wrap, label, integerInput(f, { id, value: value ?? '', disabled }));
+  if (f.widget === 'choice') return appendAll(wrap, label, renderChoice(f, { value: value ?? '', disabled: fieldDisabled }));
+  if (f.widget === 'integer') return appendAll(wrap, label, integerInput(f, { id, value: value ?? '', disabled: fieldDisabled }));
 
-  const input = el('input', { type: f.widget === 'date' ? 'date' : 'text', id, name: f.name, value: value ?? '', autocomplete: 'off', disabled });
+  const input = el('input', {
+    type: f.widget === 'date' && !isCalc ? 'date' : 'text',
+    id,
+    name: f.name,
+    value: value ?? '',
+    autocomplete: 'off',
+    disabled: fieldDisabled,
+    ...(isCalc ? { readOnly: true, placeholder: 'Calculated automatically' } : {}),
+  });
   return appendAll(wrap, label, input);
 }
 
@@ -508,7 +559,8 @@ function signaturePad(f, id, { disabled = false } = {}) {
 
 function collectValues({ activeStageIndex = null } = {}) {
   const map = activeStageIndex != null ? stageFieldMap(formDef) : null;
-  const allow = (name) => map == null || map.get(name) === activeStageIndex;
+  const calc = new Set((formDef?.fields || []).filter((f) => f.type === 'calculated').map((f) => f.name));
+  const allow = (name) => !calc.has(name) && (map == null || map.get(name) === activeStageIndex);
   const values = {};
   for (const input of $('form').querySelectorAll('input, textarea, select')) {
     if (!input.name || !allow(input.name)) continue;
@@ -555,6 +607,10 @@ async function saveDraft() {
     if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
     instanceState = j;
     syncUrlInstance(j.instance.id);
+    for (const f of (formDef?.fields || []).filter((x) => x.type === 'calculated')) {
+      const inp = inputNamed(f.name);
+      if (inp) inp.value = j.instance.data?.[f.name] ?? '';
+    }
     updateStageActionBar();
     showStatus('ok', `Saved ${j.instance.status === 'in_progress' ? 'progress' : 'draft'} (#${j.instance.id}).`);
   } catch (err) {
@@ -596,6 +652,8 @@ async function run(action) {
   try {
     const body = { values: collectValues() };
     if (action === 'submit') {
+      const ruleErrors = evaluateFormRules(formDef, body.values);
+      if (ruleErrors.length) throw new Error(`Check: ${ruleErrors.join(', ')}`);
       body.to = $('to').value;
       if (formDef?.signing) {
         if (formDef.signing.intent && !$('intentConfirm').checked) {
@@ -673,20 +731,33 @@ async function runStaged(action) {
       return showStatus('ok', 'Preview opened in a new tab.');
     }
 
-    if (active.intent && !$('intentConfirm').checked) {
+    const skipping = isElectiveSkipActive(active, values, formDef?.fields || []);
+    if (!skipping) {
+      const map = stageFieldMap(formDef);
+      const lockedPlain = Object.fromEntries(
+        Object.entries(instanceState.instance?.data || {}).filter(
+          ([k, v]) => map.get(k) < active.index && !(v && typeof v === 'object' && v.signed === true),
+        ),
+      );
+      const ruleErrors = evaluateStageFormRules(formDef, active.index, { ...lockedPlain, ...values });
+      if (ruleErrors.length) throw new Error(`Check: ${ruleErrors.join(', ')}`);
+    }
+    if (!skipping && active.intent && !$('intentConfirm').checked) {
       throw new Error('Confirm the signature intent statement before signing.');
     }
     const pin = $('signPin').value.trim();
     if (active.requirePin && !pin) throw new Error('Enter your signing PIN.');
 
-    const body = { values, intentConfirmed: Boolean($('intentConfirm').checked) };
+    const body = skipping ? { values } : { values, intentConfirmed: Boolean($('intentConfirm').checked) };
     if (pin) body.pin = pin;
-    if (active.deliver || active.index === instanceState.stages.length - 1) body.to = $('to').value;
-    if (!instanceId) body.sign = true;
+    if (!skipping && (active.deliver || active.index === instanceState.stages.length - 1)) body.to = $('to').value;
+    if (!instanceId && !skipping) body.sign = true;
 
-    const endpoint = instanceId
-      ? `/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/stages/${encodeURIComponent(active.id)}/sign`
-      : `/api/forms/${encodeURIComponent(formId)}/instances`;
+    const endpoint = skipping
+      ? `/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/stages/${encodeURIComponent(active.id)}/skip`
+      : instanceId
+        ? `/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/stages/${encodeURIComponent(active.id)}/sign`
+        : `/api/forms/${encodeURIComponent(formId)}/instances`;
     const res = await authFetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -701,8 +772,13 @@ async function runStaged(action) {
     const detail = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
     if (detail.ok) instanceState = await detail.json();
     renderStagedForm();
-    const prefix = `Signed Stage ${active.index + 1} (${active.title})${j.serial ? ` · Serial ${j.serial}` : ''}.`;
-    showStatus('ok', j.delivered ? `${prefix}\n${deliverySummary(j)}` : `${prefix} Next stage unlocked.`);
+    if (skipping) {
+      const cascaded = j.autoSkipped?.length ? ` (also skipped: ${j.autoSkipped.map((x) => x.stageId).join(', ')})` : '';
+      showStatus('ok', `Skipped Stage ${active.index + 1} (${active.title})${cascaded}. Next stage unlocked.`);
+    } else {
+      const prefix = `Signed Stage ${active.index + 1} (${active.title})${j.serial ? ` · Serial ${j.serial}` : ''}.`;
+      showStatus('ok', j.delivered ? `${prefix}\n${deliverySummary(j)}` : `${prefix} Next stage unlocked.`);
+    }
   } catch (err) {
     showStatus('err', err.message);
   } finally {

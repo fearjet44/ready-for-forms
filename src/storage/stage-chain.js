@@ -5,14 +5,15 @@ const sha = (payload) => createHash('sha256').update(canonicalJson(payload)).dig
 const numOrNull = (v) => (v == null ? null : Number(v));
 
 /** Hash of one stage's locked field values, linked to the previous stage. */
-export function computeStageFieldsHash({ stageId, stageIndex, prevHash = null, stageData, signatureSha256 }) {
+export function computeStageFieldsHash({ stageId, stageIndex, prevHash = null, stageData, signatureSha256 = null, kind = 'signed', skipIf = null }) {
   return sha({
     v: 1,
     stageId,
     stageIndex: Number(stageIndex),
     prevHash: prevHash ?? null,
     fields: stageData ?? {},
-    signatureSha256,
+    signatureSha256: signatureSha256 ?? null,
+    ...(kind === 'skipped' ? { kind: 'skipped', skipIf: skipIf ?? null } : {}),
   });
 }
 
@@ -29,8 +30,10 @@ export function computeStageHash({
   signerName,
   signedAt,
   signatureIntent = null,
-  signatureSha256,
+  signatureSha256 = null,
   pdfSha256,
+  kind = 'signed',
+  skipIf = null,
 }) {
   return sha({
     v: 1,
@@ -45,8 +48,9 @@ export function computeStageHash({
     signerName,
     signedAt: String(signedAt),
     signatureIntent: signatureIntent ?? null,
-    signatureSha256,
+    signatureSha256: signatureSha256 ?? null,
     pdfSha256,
+    ...(kind === 'skipped' ? { kind: 'skipped', skipIf: skipIf ?? null } : {}),
   });
 }
 
@@ -67,6 +71,8 @@ export function verifySubmissionStageChain(submission, stages) {
   });
   for (let i = 0; i < stages.length; i++) {
     const s = stages[i];
+    const kind = s.kind ?? 'signed';
+    if (kind !== 'signed' && kind !== 'skipped') return fail(i, 'invalid_stage_kind', { actual: kind });
     if (Number(s.stageIndex) !== i) return fail(i, 'stage_index_gap', { expected: i, actual: Number(s.stageIndex) });
     if ((s.prevHash ?? null) !== expectedPrev) return fail(i, 'prev_hash_mismatch', { expected: expectedPrev, actual: s.prevHash ?? null });
     const fieldsHash = computeStageFieldsHash({
@@ -74,7 +80,9 @@ export function verifySubmissionStageChain(submission, stages) {
       stageIndex: s.stageIndex,
       prevHash: s.prevHash,
       stageData: s.stageData,
-      signatureSha256: s.signatureSha256,
+      signatureSha256: s.signatureSha256 ?? null,
+      kind,
+      skipIf: s.skipIf ?? null,
     });
     if (fieldsHash !== s.fieldsHash) return fail(i, 'fields_hash_mismatch', { expected: fieldsHash, actual: s.fieldsHash });
     const stageHash = computeStageHash({
@@ -89,8 +97,10 @@ export function verifySubmissionStageChain(submission, stages) {
       signerName: s.signerName,
       signedAt: s.signedAt,
       signatureIntent: s.signatureIntent,
-      signatureSha256: s.signatureSha256,
+      signatureSha256: s.signatureSha256 ?? null,
       pdfSha256: s.pdfSha256,
+      kind,
+      skipIf: s.skipIf ?? null,
     });
     if (stageHash !== s.stageHash) return fail(i, 'stage_hash_mismatch', { expected: stageHash, actual: s.stageHash });
     checked += 1;

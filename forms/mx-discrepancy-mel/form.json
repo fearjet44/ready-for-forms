@@ -1,0 +1,215 @@
+{
+  "id": "mx-discrepancy-mel",
+  "title": "Form MX-101: Aircraft Discrepancy, MEL Deferral & Corrective Action Record",
+  "description": "Multi-stage discrepancy report, MEL deferral with (M)/(O) procedures, PIC acceptance, 14 CFR 43.9 return to service, and records review.",
+  "version": 1,
+  "template": "template.pdf",
+  "templateSha256": "0c358934fff62f62912fac4a441e12aff9e4d20280f068b61e87836efdc5ac98",
+  "hooks": "mx-discrepancy-mel",
+  "retainPdf": true,
+  "email": {
+    "subject": "MX Discrepancy {tail} {serial} - {ataChapter}",
+    "body": "Attached: Form MX-101 Aircraft Discrepancy, MEL Deferral & Corrective Action Record for {tail} (serial {serial}).",
+    "filename": "mx-discrepancy-{tail}-{serial}.pdf"
+  },
+  "serial": {
+    "scopeField": "tail",
+    "prefix": "{tail:3} ",
+    "padding": 6,
+    "startNumber": 1,
+    "stamp": {
+      "page": 0,
+      "rect": [452.4, 731.3, 123.6, 18.0]
+    }
+  },
+  "sections": [
+    { "id": "header", "title": "Header & Aircraft Information" },
+    { "id": "part1", "title": "Part 1 — Discrepancy Entry (14 CFR 91.405, 135.65)" },
+    { "id": "part2", "title": "Part 2 — MEL Deferral (14 CFR 91.213 / 135.179; OpSpec D095)" },
+    { "id": "pic-ack", "title": "Part 2 — PIC Acknowledgement (14 CFR 91.213 / 135.179)" },
+    { "id": "part3", "title": "Part 3 — Corrective Action & Return to Service (14 CFR 43.9, 43.13, 91.417)" },
+    { "id": "review", "title": "Records Review / Deferral Closed" }
+  ],
+  "stages": [
+    {
+      "id": "report",
+      "title": "Discrepancy Report",
+      "sections": ["header", "part1"],
+      "signature": "reporterSignature",
+      "roles": ["pilot", "mechanic", "admin"],
+      "requirePin": true,
+      "intent": "I certify this discrepancy is accurately described as observed."
+    },
+    {
+      "id": "defer",
+      "title": "MEL Deferral",
+      "sections": ["part2"],
+      "signature": "deferralMxSignature",
+      "roles": ["mechanic", "admin"],
+      "requirePin": true,
+      "skipIf": { "field": "notDeferred", "equals": true },
+      "intent": "I certify the MEL (M) procedures were accomplished, placards installed, and the aircraft is approved for return to service with respect to the work performed, subject to the stated (O) procedures and repair interval."
+    },
+    {
+      "id": "pic-accept",
+      "title": "PIC Acceptance",
+      "sections": ["pic-ack"],
+      "signature": "picAckSignature",
+      "roles": ["pilot", "admin"],
+      "requirePin": true,
+      "skipIf": { "field": "notDeferred", "equals": true },
+      "intent": "I have reviewed the MEL item, placards and (O) procedure and accept the aircraft for flight with this deferred item."
+    },
+    {
+      "id": "rts",
+      "title": "Corrective Action & Return to Service",
+      "sections": ["part3"],
+      "signature": "rtsSignature",
+      "roles": ["mechanic", "admin"],
+      "requirePin": true,
+      "deliver": true,
+      "intent": "I certify the work described was performed in accordance with current manufacturer's maintenance data and 14 CFR Part 43, and the aircraft is approved for return to service with respect to the work performed."
+    },
+    {
+      "id": "review",
+      "title": "Records Review",
+      "sections": ["review"],
+      "signature": "reviewSignature",
+      "roles": ["mechanic", "admin"],
+      "rolesConfigurable": true,
+      "allowSameSigner": false,
+      "requirePin": true,
+      "deliver": true,
+      "intent": "I have reviewed this record and the deferral is closed."
+    }
+  ],
+  "rules": [
+    {
+      "type": "exactlyOne",
+      "fields": ["phasePreflight", "phaseFlight", "phaseInspection", "phaseOther"],
+      "message": "Choose one discovery phase"
+    },
+    {
+      "type": "forbiddenWhen",
+      "fields": ["notDeferred"],
+      "when": { "field": "notDeferred", "equals": true },
+      "message": "Use Skip Stage when Not Deferred is checked"
+    },
+    {
+      "type": "exactlyOne",
+      "fields": ["melCatA", "melCatB", "melCatC", "melCatD"],
+      "message": "Choose one MEL repair category (A, B, C, or D)"
+    },
+    {
+      "type": "requiredWhen",
+      "fields": ["melCatAInterval"],
+      "when": { "field": "melCatA", "equals": true },
+      "message": "Category A deferrals require a calendar-day interval per MEL remarks"
+    },
+    {
+      "type": "forbiddenWhen",
+      "fields": ["melCatAInterval"],
+      "when": { "field": "melCatA", "notEquals": true },
+      "message": "Category A interval only applies when Category A is selected"
+    },
+    {
+      "type": "exactlyOne",
+      "fields": ["rieNA", "rieUsed"],
+      "message": "Choose one Extension (RIE) option (N/A or Used)"
+    },
+    {
+      "type": "forbiddenWhen",
+      "fields": ["rieUsed"],
+      "when": { "field": "melCatA", "equals": true },
+      "message": "Repair Interval Extension (RIE) is not allowed for Category A items"
+    },
+    {
+      "type": "forbiddenWhen",
+      "fields": ["rieUsed"],
+      "when": { "field": "melCatD", "equals": true },
+      "message": "Repair Interval Extension (RIE) is not allowed for Category D items"
+    },
+    {
+      "type": "requiredWhen",
+      "fields": ["melCleared", "dilUpdated"],
+      "when": { "field": "notDeferred", "notEquals": true },
+      "message": "MEL Item Cleared and DIL Updated are required when closing a deferral"
+    }
+  ],
+  "fields": [
+    { "name": "operatorName", "label": "Operator", "type": "input", "widget": "text", "source": "acroform", "acroName": "operatorName", "section": "header" },
+    { "name": "operatorCertificate", "label": "Certificate No. / MEL Authority (OpSpec / LOA D095)", "type": "input", "widget": "text", "source": "acroform", "acroName": "operatorCertificate", "section": "header" },
+    { "name": "deferralNo", "label": "Deferral Control No.", "type": "input", "widget": "text", "source": "acroform", "acroName": "deferralNo", "section": "header" },
+    { "name": "tail", "label": "Registration (Tail)", "type": "input", "widget": "text", "source": "acroform", "acroName": "tail", "section": "header", "required": true },
+    { "name": "makeModel", "label": "Make / Model", "type": "input", "widget": "text", "source": "acroform", "acroName": "makeModel", "section": "header" },
+    { "name": "aircraftSerial", "label": "Aircraft S/N", "type": "input", "widget": "text", "source": "acroform", "acroName": "aircraftSerial", "section": "header" },
+    { "name": "station", "label": "Station", "type": "input", "widget": "text", "source": "acroform", "acroName": "station", "section": "header" },
+    { "name": "airframeTotalTime", "label": "Airframe Total Time", "type": "input", "widget": "text", "source": "acroform", "acroName": "airframeTotalTime", "section": "header" },
+    { "name": "totalCycles", "label": "Total Cycles", "type": "input", "widget": "text", "source": "acroform", "acroName": "totalCycles", "section": "header" },
+    { "name": "melRevision", "label": "MEL Revision in Use", "type": "input", "widget": "text", "source": "acroform", "acroName": "melRevision", "section": "header" },
+    { "name": "mmelBasis", "label": "MMEL Basis", "type": "input", "widget": "text", "source": "acroform", "acroName": "mmelBasis", "section": "header" },
+
+    { "name": "discoveredDate", "label": "Date Discovered", "type": "input", "widget": "date", "source": "acroform", "acroName": "discoveredDate", "section": "part1", "required": true },
+    { "name": "discoveredTime", "label": "Time Discovered (Local)", "type": "input", "widget": "text", "source": "acroform", "acroName": "discoveredTime", "section": "part1" },
+    { "name": "ataChapter", "label": "ATA Chapter", "type": "input", "widget": "text", "source": "acroform", "acroName": "ataChapter", "section": "part1" },
+    { "name": "phasePreflight", "label": "Discovered During: Preflight", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "phasePreflight", "section": "part1" },
+    { "name": "phaseFlight", "label": "Discovered During: Flight", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "phaseFlight", "section": "part1" },
+    { "name": "phaseInspection", "label": "Discovered During: Inspection", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "phaseInspection", "section": "part1" },
+    { "name": "phaseOther", "label": "Discovered During: Other", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "phaseOther", "section": "part1" },
+    { "name": "discrepancy", "label": "Discrepancy Description", "type": "input", "widget": "multiline", "source": "acroform", "acroName": "discrepancy", "section": "part1", "required": true },
+    { "name": "reporterName", "label": "Reported By (Print)", "type": "input", "widget": "text", "source": "acroform", "acroName": "reporterName", "section": "part1", "required": true },
+    { "name": "reporterCertificate", "label": "Reporter Certificate No. / Type", "type": "input", "widget": "text", "source": "acroform", "acroName": "reporterCertificate", "section": "part1", "required": true },
+    { "name": "picNotified", "label": "PIC Notified", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "picNotified", "section": "part1" },
+    { "name": "reporterSignature", "label": "Reporter Signature", "type": "input", "widget": "signature", "source": "acroform", "acroName": "reporterSignature", "section": "part1" },
+
+    { "name": "notDeferred", "label": "NOT DEFERRED — corrected before further flight (leave Part 2 blank, complete Part 3)", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "notDeferred", "section": "part2" },
+    { "name": "melItem", "label": "MEL Item No.", "type": "input", "widget": "text", "source": "acroform", "acroName": "melItem", "section": "part2", "required": true },
+    { "name": "melTitle", "label": "MEL Item Title", "type": "input", "widget": "text", "source": "acroform", "acroName": "melTitle", "section": "part2", "required": true },
+    { "name": "melCatA", "label": "Repair Category A", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "melCatA", "section": "part2" },
+    { "name": "melCatB", "label": "Repair Category B (3 days)", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "melCatB", "section": "part2" },
+    { "name": "melCatC", "label": "Repair Category C (10 days)", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "melCatC", "section": "part2" },
+    { "name": "melCatD", "label": "Repair Category D (120 days)", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "melCatD", "section": "part2" },
+    { "name": "melCatAInterval", "label": "Category A Interval (Calendar Days, per MEL Remarks)", "type": "input", "widget": "integer", "source": "data", "section": "part2", "min": 1, "max": 3650 },
+    { "name": "melInstalledRequired", "label": "Installed / Required", "type": "input", "widget": "text", "source": "acroform", "acroName": "melInstalledRequired", "section": "part2", "required": true },
+    { "name": "deferralDate", "label": "Deferral Date", "type": "input", "widget": "date", "source": "acroform", "acroName": "deferralDate", "section": "part2", "required": true },
+    { "name": "calendarDay1", "label": "Calendar Day 1", "type": "calculated", "widget": "text", "source": "acroform", "acroName": "calendarDay1", "section": "part2" },
+    { "name": "deferralExpires", "label": "Expires (Date / Time)", "type": "calculated", "widget": "text", "source": "acroform", "acroName": "deferralExpires", "section": "part2" },
+    { "name": "rieNA", "label": "Extension (RIE): N/A", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "rieNA", "section": "part2" },
+    { "name": "rieUsed", "label": "Extension (RIE): Used", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "rieUsed", "section": "part2" },
+    { "name": "melProvisos", "label": "MEL Remarks / Provisos", "type": "input", "widget": "multiline", "source": "acroform", "acroName": "melProvisos", "section": "part2" },
+    { "name": "maintenanceProcedure", "label": "(M) Maintenance Procedure", "type": "input", "widget": "multiline", "source": "acroform", "acroName": "maintenanceProcedure", "section": "part2" },
+    { "name": "operationsProcedure", "label": "(O) Operations Procedure", "type": "input", "widget": "multiline", "source": "acroform", "acroName": "operationsProcedure", "section": "part2" },
+    { "name": "placardInstalled", "label": "INOP Placard(s) Installed", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "placardInstalled", "section": "part2", "required": true },
+    { "name": "cbCollared", "label": "CB(s) Opened / Collared", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "cbCollared", "section": "part2" },
+    { "name": "dilEntered", "label": "Entered on DIL", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "dilEntered", "section": "part2", "required": true },
+    { "name": "deferralMxName", "label": "Deferring Mechanic Name (Print)", "type": "input", "widget": "text", "source": "acroform", "acroName": "deferralMxName", "section": "part2", "required": true },
+    { "name": "deferralMxCertificate", "label": "Deferring Mechanic Certificate No. / Type", "type": "input", "widget": "text", "source": "acroform", "acroName": "deferralMxCertificate", "section": "part2", "required": true },
+    { "name": "deferralMxDateTime", "label": "Deferral Date / Time", "type": "input", "widget": "text", "source": "acroform", "acroName": "deferralMxDateTime", "section": "part2", "required": true },
+    { "name": "deferralMxSignature", "label": "Maintenance Deferral Signature", "type": "input", "widget": "signature", "source": "acroform", "acroName": "deferralMxSignature", "section": "part2" },
+
+    { "name": "picAckName", "label": "PIC Name (Print)", "type": "input", "widget": "text", "source": "acroform", "acroName": "picAckName", "section": "pic-ack", "required": true },
+    { "name": "picAckCertificate", "label": "PIC Certificate No. / Type", "type": "input", "widget": "text", "source": "acroform", "acroName": "picAckCertificate", "section": "pic-ack", "required": true },
+    { "name": "picAckDateTime", "label": "PIC Acceptance Date / Time", "type": "input", "widget": "text", "source": "acroform", "acroName": "picAckDateTime", "section": "pic-ack", "required": true },
+    { "name": "picAckSignature", "label": "PIC Signature", "type": "input", "widget": "signature", "source": "acroform", "acroName": "picAckSignature", "section": "pic-ack" },
+
+    { "name": "correctiveAction", "label": "Corrective Action Taken (cite AMM / data)", "type": "input", "widget": "multiline", "source": "acroform", "acroName": "correctiveAction", "section": "part3", "required": true },
+    { "name": "partOffPn", "label": "Part Removed P/N", "type": "input", "widget": "text", "source": "acroform", "acroName": "partOffPn", "section": "part3" },
+    { "name": "partOffSn", "label": "S/N Off", "type": "input", "widget": "text", "source": "acroform", "acroName": "partOffSn", "section": "part3" },
+    { "name": "partOnPn", "label": "Part Installed P/N", "type": "input", "widget": "text", "source": "acroform", "acroName": "partOnPn", "section": "part3" },
+    { "name": "partOnSnRelease", "label": "S/N On / 8130-3", "type": "input", "widget": "text", "source": "acroform", "acroName": "partOnSnRelease", "section": "part3" },
+    { "name": "correctedDate", "label": "Date Corrected", "type": "input", "widget": "date", "source": "acroform", "acroName": "correctedDate", "section": "part3", "required": true },
+    { "name": "correctedAirframeTime", "label": "Airframe TT at Correction", "type": "input", "widget": "text", "source": "acroform", "acroName": "correctedAirframeTime", "section": "part3" },
+    { "name": "workOrder", "label": "Work Order", "type": "input", "widget": "text", "source": "acroform", "acroName": "workOrder", "section": "part3" },
+    { "name": "melCleared", "label": "MEL Item Cleared", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "melCleared", "section": "part3" },
+    { "name": "dilUpdated", "label": "DIL Updated", "type": "input", "widget": "checkbox", "source": "acroform", "acroName": "dilUpdated", "section": "part3" },
+    { "name": "rtsName", "label": "RTS Name (Print)", "type": "input", "widget": "text", "source": "acroform", "acroName": "rtsName", "section": "part3", "required": true },
+    { "name": "rtsCertificate", "label": "RTS Certificate No. / Type", "type": "input", "widget": "text", "source": "acroform", "acroName": "rtsCertificate", "section": "part3", "required": true },
+    { "name": "rtsDate", "label": "RTS Date", "type": "input", "widget": "date", "source": "acroform", "acroName": "rtsDate", "section": "part3", "required": true },
+    { "name": "rtsSignature", "label": "Return to Service Signature", "type": "input", "widget": "signature", "source": "acroform", "acroName": "rtsSignature", "section": "part3" },
+
+    { "name": "reviewName", "label": "Reviewer Name (Print)", "type": "input", "widget": "text", "source": "acroform", "acroName": "reviewName", "section": "review", "required": true },
+    { "name": "reviewCertificate", "label": "Reviewer Certificate No. / Type", "type": "input", "widget": "text", "source": "acroform", "acroName": "reviewCertificate", "section": "review", "required": true },
+    { "name": "reviewDate", "label": "Review Date", "type": "input", "widget": "date", "source": "acroform", "acroName": "reviewDate", "section": "review", "required": true },
+    { "name": "reviewSignature", "label": "Records Review Signature", "type": "input", "widget": "signature", "source": "acroform", "acroName": "reviewSignature", "section": "review" }
+  ]
+}

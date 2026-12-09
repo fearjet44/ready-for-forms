@@ -38,6 +38,7 @@ Other scripts:
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
 | `npm run sample` | Dry-run CDC Attachment A samples (self and on-behalf) with fake data into `OUT_DIR`. Sends nothing. |
 | `npm run sample:form1` | Dry-run Tech Log Form 1 samples with fake data into `OUT_DIR`: a DRAFT preview and a signed copy with an issued serial. Uses an in-memory database, so no real counter moves. |
+| `npm run sample:mx` | Dry-run Form MX-101 samples with fake data (`A. Testpilot`, `R. Wrench`, `C. Logbook`, `N123AB`) into `OUT_DIR`: a `DRAFT` preview and a fully signed 5-stage record with an issued serial (`3AB 000123`). Uses an in-memory database. |
 | `npm run serial-scope -- <TAIL|global> [--start N] [--prefix P] [--padding N]` | CLI companion to show or set a serial scope's settings (START, prefix, padding) in `DATABASE_URL`/`DB_PATH`; also configurable in the browser on `/configure/`. |
 | `npm run sample:letters` | Write four fake duty-assignment PDFs (A. Testpilot and similar) into `OUT_DIR/letters`, for trying batch signing. |
 
@@ -158,8 +159,10 @@ Each form is a directory `forms/<id>/` containing:
     an optional custom `ui` page;
   - email subject/body/filename templates for the generic handler (`{field_name}`, `{today}`,
     and `{serial}`, which is `DRAFT` for previews);
-  - optional `signing` (`{ "field": "<signature field>" }`: submitting requires that signature)
+  - optional `signing` (`{ "field": "<signature field>" }`: single-stage submitting requires that signature)
+    **or** mutually exclusive multi-stage `stages` (see [Multi-stage forms, `skipIf`, `rules`, and `hooks`](#multi-stage-forms-skipif-rules-and-hooks)),
     and `serial` (see [Serial stamp on forms](#serial-stamp-on-forms));
+  - optional declarative `rules` and per-form pure `hooks` (`src/forms/hooks/<id>.js`);
   - `sections` and `fields`.
 
 Each field has:
@@ -167,7 +170,7 @@ Each field has:
 | Key | Meaning |
 | --- | --- |
 | `name` | Stable machine name, which is also the submitted value key. |
-| `type` | `input` (entered by the user) or `calculated` (reserved for M3). |
+| `type` | `input` (entered by the user) or `calculated` (read-only; populated by `hooks.computeStage`, rejected if submitted by the client). |
 | `widget` | `text`, `multiline`, `date`, `checkbox`, `signature`, `radio`, `select`, `integer` (whole number, optional `min`/`max`, numeric keypad), or `choice` (circles a printed option; single-select unless `"multiple": true`). |
 | `source` | `acroform` (write into the template field(s) named by `acroName`; an array writes one value to several fields), `overlay` (draw at `rect`), or `data` (captured but not drawn on the template). |
 | `options` | For `radio`/`select`/`choice`. AcroForm radio options map `value` to the template's `/Opt` label via `acroValue`. |
@@ -179,6 +182,24 @@ Each field has:
 At boot the registry validates every definition and checks every `acroName` against the
 template, including the field type and radio options. A broken `form.json` or a wrong
 template stops the server instead of producing a bad PDF later.
+
+#### Multi-stage forms, `skipIf`, `rules`, and `hooks`
+
+Forms whose lifecycle spans multiple signers declare `"stages"` (mutually exclusive with `"signing"`, using the generic handler) so every field belongs to exactly one stage (via `"sections"` and/or `"fields"`), with one signature widget per stage:
+
+- **Stage keys:** `id`, `title`, `sections` / `fields`, `signature`, `intent`, `requirePin`, `roles` (subset of `admin`, `pilot`, `mechanic`), `rolesConfigurable` (`true` allows an MFA-verified admin on `/configure/` to override `roles` per organization via `stageRoleOverrides`, audited as `settings.stage_roles`), `allowSameSigner` (`false` requires a different user than earlier stages, enforced even on top of role overrides), `deliver` (`true` emails/exports an intermediate snapshot at that stage; the final stage always delivers), and `skipIf`.
+- **Conditional stages (`skipIf: { "field": "<name>", "equals": <scalar> }`):**
+  - Forbidden on stage `0` (so serial allocation always happens on stage `0`) and on the last stage (so final sign-off and delivery always execute). `skipIf.field` must belong to that stage or an earlier one.
+  - **Elective skip** (`skipIf.field` belongs to the stage itself, e.g. MX-101 `defer` with `notDeferred: true`): `POST /api/forms/:id/instances/:instanceId/stages/:stageId/skip` enforces active-stage order, effective `roles`, `allowSameSigner`, and `requirePin`, verifies the trigger matches `equals` and every other field of the stage is empty, and logs `form.stage_skip`. On `/fill.html`, setting the trigger switches the action button from **Sign Stage** to **Skip Stage**.
+  - **Auto-skip** (`skipIf.field` belongs to an earlier locked stage, e.g. MX-101 `pic-accept`): after any sign or skip, the engine transactionally cascades past consecutive auto-skip stages whose `skipIf` matches locked values (`signer_user_id = NULL`, `signer_name = "system (skipIf: <field>=<equals>)"`, audited as `form.stage_autoskip`).
+  - **Continuous hash chain:** skipped stages still append an immutable row to `submission_signatures` (`kind = 'skipped'`, `skip_condition`, nullable `signature_png` / `signature_sha256`, re-rendered `pdf_sha256` / `signed_pdf`) so `prev_hash → stage_hash` and `GET /api/audit/verify` (`stageChains`) stay continuous without altering legacy `kind = 'signed'` digests.
+- **Declarative `rules` (`src/forms/rules.js`, mirrored in `public/logic.js`):**
+  - Types: `exactlyOne`, `atMostOne`, `requiredWhen`, `forbiddenWhen`, with optional `message` and `when: { field, equals | notEquals | in }` (unchecked checkboxes evaluate as `false`, empty values as `""`).
+  - Validated at boot: fields must exist, all `fields` of a rule in a staged form must belong to one stage, and `when.field` must belong to that stage or an earlier one.
+  - Evaluated on stage sign (against locked values + active stage values) and single-stage submit — never on draft save, preview, or skipped stages.
+- **Per-form `hooks` (`"hooks": "<id>"` → `src/forms/hooks/<id>.js`):**
+  - Pure functions `{ computeStage, validateStage }` receiving `{ def, stage, values, locked, now, settings }` (`settings` injects `melCalendarBasis` — `"utc"` default `2359Z` or `"local"` `2359 L` + IANA `melTimeZone`, configured on `/configure/` and audited as `settings.mel_calendar_basis`).
+  - `computeStage` runs before validation on draft save, preview, and sign, and may only return `"type": "calculated"` fields owned by the active stage (user-submitted calculated fields are rejected with `400`; invalid hook writes fail closed with `500`). `validateStage` runs after `rules` on sign and skip.
 
 ### Forms in this repo
 
@@ -242,6 +263,22 @@ template stops the server instead of producing a bad PDF later.
     [Serial numbers](#serial-numbers)). Previews show `DRAFT`.
   - Version 2 of the definition: `pax_cargo_count`/`pax_cargo_type` became
     `pax_count`/`cargo_only`, and `accept_signature`/`accept_date` were removed.
+- **`mx-discrepancy-mel`**: Form MX-101, Aircraft Discrepancy, MEL Deferral & Corrective Action
+  Record. Two portrait 612×792 pages (page 1 fillable record with 68 mapped AcroForm fields +
+  top-right `serial.stamp`, page 2 regulatory completion notes citing FAA Order 8900.1 Vol 4 Ch 4,
+  AC 91-67A, AC 43-9D, AC 120-16G, and 14 CFR 43.9/43.13/91.213/91.405/91.417/135.65/135.179),
+  pinned by SHA-256 (`0c358934…`) with `retainPdf: true`.
+  - **5 ordered stages:** `report` (pilot/mechanic/admin; allocates per-tail or global serial) →
+    `defer` (mechanic/admin; elective `skipIf` on `notDeferred`) → `pic-accept` (pilot/admin;
+    auto-`skipIf` on `notDeferred`) → `rts` (mechanic/admin; 14 CFR 43.9(a) return to service,
+    intermediate `deliver: true`) → `review` (default mechanic/admin, `rolesConfigurable: true`,
+    `allowSameSigner: false`).
+  - **Rules & MEL hooks (`src/forms/hooks/mx-discrepancy-mel.js`):** enforces single phase,
+    repair category (A/B/C/D), and RIE selection; forbids RIE on Categories A and D; calculates
+    `calendarDay1` (`deferralDate + 1`, day of discovery always excluded) and `deferralExpires`
+    (`2359Z` UTC or `2359 L` local per `/configure/` `melCalendarBasis`); requires `melCleared` +
+    `dilUpdated` on `rts` when deferred; shows an overdue banner on open expired deferrals; and
+    refuses `rts` after `deferralExpires` unless `rieUsed` is set.
 
 ### Storage
 
@@ -381,10 +418,13 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   Returning signature, and the DRAFT/serial stamp); Batch Signing; M1 (logins, signing PINs
   with lockout, explicit intent, PDF flattening, canonical SHA-256 audit hash-chain + verifier,
   and immutable PDF retention with `/records/`); M2 (org-level serial scheme and per-tail
-  START on `/configure/`, plus MFA-gated serial void UI on `/configure/` and `/records/`); and
+  START on `/configure/`, plus MFA-gated serial void UI on `/configure/` and `/records/`);
   Multi-stage forms (unsigned drafts, per-stage `roles`/`allowSameSigner`/`deliver`, single
   serial allocation at Stage 1, re-render from clean template with locked stage signatures,
-  append-only hash-chained `submission_signatures`, and per-stage PDF downloads).
+  append-only hash-chained `submission_signatures`, and per-stage PDF downloads); and Form MX-101
+  (5-stage Aircraft Discrepancy / MEL Deferral / Corrective Action record with `skipIf`
+  elective & auto-skip stages, declarative `rules`, pure `hooks`, and `/configure/` MEL calendar
+  basis & configurable stage signers).
 - **Next:** Linked forms sharing a lockstep serial + separate Release form; M3 form setup
   and formulas; M4 full Tech Log and CSV export. Pluggable delivery
   destinations (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the
@@ -393,9 +433,11 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
 ## Data rules
 
 - Test fixtures use fake names and tails only (`Jane Testpassenger`, `A. Testpilot`,
-  `Test Pilot`, `Sample Minor`, `N123AB`, `N999ZZ`). Never commit real crew, passenger or
+  `R. Wrench`, `C. Logbook`, `Test Pilot`, `Sample Minor`, `N123AB`, `N999ZZ`). Never commit real crew, passenger or
   aircraft records.
-- The only binaries in the repo are the two blank templates in `forms/*/template.pdf`.
+- The only binaries in the repo are the blank templates in `forms/*/template.pdf`. A directory
+  with a `template.pdf` but no `form.json` is a staged template awaiting implementation; the
+  registry skips it.
 - No secrets in the repo. Configuration lives in environment variables only.
 
 ## License

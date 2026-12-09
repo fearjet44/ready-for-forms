@@ -3,8 +3,10 @@ import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { PDFDocument, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFSignature } from 'pdf-lib';
 import { handlerFor } from './handlers.js';
+import { hooksFor } from './hooks/index.js';
 import { acroNamesOf } from './values.js';
 import { serialConfigErrors } from './serial.js';
+import { ruleConfigErrors } from './rules.js';
 import { hasStages, stageConfigErrors } from './stages.js';
 
 export const FIELD_TYPES = new Set(['input', 'calculated']);
@@ -39,6 +41,11 @@ export function validateFormDefinition(def, { dirName } = {}) {
   if (!Array.isArray(def.fields)) errors.push('fields must be an array');
   try {
     handlerFor(def);
+  } catch (err) {
+    errors.push(err.message);
+  }
+  try {
+    hooksFor(def);
   } catch (err) {
     errors.push(err.message);
   }
@@ -89,6 +96,7 @@ export function validateFormDefinition(def, { dirName } = {}) {
   }
   errors.push(...serialConfigErrors(def));
   errors.push(...stageConfigErrors(def));
+  errors.push(...ruleConfigErrors(def));
   if (errors.length) {
     const err = new Error(`Invalid form definition${dirName ? ` in ${dirName}` : ''}:\n  - ${errors.join('\n  - ')}`);
     err.errors = errors;
@@ -115,6 +123,7 @@ function loadForm(formsDir, dirName) {
     templateBytes,
     templateSha256,
     handler: handlerFor(def),
+    hooks: hooksFor(def),
     fieldsByName: new Map(def.fields.map((f) => [f.name, f])),
   };
 }

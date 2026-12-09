@@ -8,8 +8,11 @@ import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
+import { effectiveStageRoles, getOrgStageRoleOverrides } from './forms/org-settings.js';
+import { orgSettingsRoutes } from './forms/org-settings-routes.js';
 import { resolveSerialScheme } from './forms/serial.js';
 import { serialRoutes } from './forms/serial-routes.js';
+import { hasStages } from './forms/stages.js';
 import { stageRoutes } from './forms/stage-routes.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { json, pdf } from './http.js';
@@ -170,11 +173,19 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       /^\/api\/forms\/([a-z0-9-]+)$/,
       formRead(async (_ctx, [id]) => {
         const { def, templateSha256 } = registry.get(id);
+        let stages = def.stages;
+        if (repo && hasStages(def)) {
+          const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
+          stages = def.stages.map((s) =>
+            s.rolesConfigurable ? { ...s, defaultRoles: s.roles, roles: effectiveStageRoles(def.id, s, overrides) } : s,
+          );
+        }
+        const out = stages !== def.stages ? { ...def, stages, templateSha256 } : { ...def, templateSha256 };
         if (def.serial) {
           const scheme = resolveSerialScheme(def, repo ? (await getOrgSerialSettings(repo)).scheme : null);
-          return json(200, { ...def, serial: { ...def.serial, scheme }, templateSha256 });
+          return json(200, { ...out, serial: { ...def.serial, scheme } });
         }
-        return json(200, { ...def, templateSha256 });
+        return json(200, out);
       }),
     ],
     [
@@ -213,7 +224,8 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
     ...recordsRoutes({ repo, registry, requireAuth }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
-    ...stageRoutes({ config, repo, registry, requireAuth, send, auth, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
+    ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
+    ...stageRoutes({ config, repo, registry, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 

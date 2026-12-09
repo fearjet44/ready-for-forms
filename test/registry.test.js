@@ -11,7 +11,7 @@ describe('form registry', () => {
   const registry = loadRegistry(FORMS_DIR);
 
   it('loads every form in forms/', () => {
-    assert.deepEqual(registry.ids(), ['cdc-attachment-a', 'tech-log-form1']);
+    assert.deepEqual(registry.ids(), ['cdc-attachment-a', 'mx-discrepancy-mel', 'tech-log-form1']);
   });
 
   it('lists summaries with template hashes', () => {

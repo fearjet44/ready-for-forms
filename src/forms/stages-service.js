@@ -4,7 +4,10 @@ import { stampSerial } from '../pdf/stamp.js';
 import { computeStageFieldsHash, computeStageHash, verifySubmissionStageChain } from '../storage/stage-chain.js';
 import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './serial.js';
 import { getOrgSerialSettings } from './serial-settings.js';
-import { hasStages, resolveStages } from './stages.js';
+import { runComputeStage, runValidateStage } from './hooks/index.js';
+import { effectiveStageRoles, getHookSettings, getOrgStageRoleOverrides } from './org-settings.js';
+import { evaluateStageRules } from './rules.js';
+import { hasStages, matchesSkipIf, resolveStages } from './stages.js';
 import { decodePngDataUrl, normalizeValues } from './values.js';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -30,6 +33,12 @@ function withoutSignatures(def, values) {
 
 const plainOf = (stored) => Object.fromEntries(Object.entries(stored || {}).filter(([, v]) => !isMarker(v)));
 
+function stripCalculated(def, obj) {
+  const calc = new Set((def.fields || []).filter((f) => f.type === 'calculated').map((f) => f.name));
+  if (!calc.size) return obj;
+  return Object.fromEntries(Object.entries(obj || {}).filter(([name]) => !calc.has(name)));
+}
+
 function requireStaged(form) {
   if (!hasStages(form.def)) throw fail(400, `${form.def.id} is not a multi-stage form`, 'not_staged');
   return resolveStages(form.def);
@@ -47,20 +56,25 @@ const requireOpen = (instance) => {
   if (!OPEN.includes(instance.status)) throw fail(409, `This form is ${instance.status} and can no longer be changed`, 'not_open');
 };
 
-/** Plain field values of every signed stage, including each stage's stored signature image. */
+/** Plain field values of every completed stage, including each signed stage's stored signature image. */
 async function lockedValues({ repo, instance, signatures, stages }) {
   const out = {};
   for (const sig of signatures) {
     Object.assign(out, plainOf(sig.stageData));
+    if (sig.kind === 'skipped') continue;
     const png = await repo.getSubmissionStageSignaturePng(instance.id, sig.stageIndex);
     if (png) out[stages[sig.stageIndex].signature] = `data:image/png;base64,${png.toString('base64')}`;
   }
   return out;
 }
 
-/** Reject keys owned by signed (409) or upcoming (400) stages before value normalization. */
-function assertEditableKeys({ raw, stages, fieldToStage, activeIndex }) {
+/** Reject calculated fields (400) and keys owned by signed (409) or upcoming (400) stages before value normalization. */
+function assertEditableKeys({ raw, form, stages, fieldToStage, activeIndex }) {
+  const byName = form?.fieldsByName || new Map((form?.def?.fields || []).map((f) => [f.name, f]));
   for (const name of Object.keys(raw || {})) {
+    if (byName.get(name)?.type === 'calculated') {
+      throw fail(400, `Field "${name}" is calculated and cannot be entered`, 'calculated_field');
+    }
     const idx = fieldToStage.get(name);
     if (idx === undefined || idx === activeIndex) continue;
     if (idx < activeIndex) throw fail(409, `Field "${name}" belongs to ${stages[idx].title}, which is already signed`, 'field_locked');
@@ -71,12 +85,15 @@ function assertEditableKeys({ raw, stages, fieldToStage, activeIndex }) {
 const tailOf = (form, values) => form.handler.record(form, values).tail;
 
 /** Create an unsigned draft holding the first stage's values. No serial is issued. */
-export async function createDraft({ form, body, repo, actorUserId = null }) {
-  const { stages } = requireStaged(form);
+export async function createDraft({ form, body, repo, actorUserId = null, now = new Date() }) {
+  const { stages, fieldToStage } = requireStaged(form);
   if (!repo) throw fail(503, 'Multi-stage forms need a database', 'no_database');
   const first = stages[0];
+  assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: 0 });
   const values = normalizeValues(form.def, body?.values ?? {}, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
-  const stored = toStored(form.def, withoutSignatures(form.def, values));
+  const hookSettings = await getHookSettings(repo);
+  const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+  const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
   const instance = await repo.createSubmission({
     formId: form.def.id,
     formVersion: form.def.version || 1,
@@ -100,14 +117,17 @@ export async function createDraft({ form, body, repo, actorUserId = null }) {
 }
 
 /** Save the active stage's values (drafts and in-progress instances). */
-export async function updateDraft({ form, instanceId, body, repo, actorUserId = null }) {
+export async function updateDraft({ form, instanceId, body, repo, actorUserId = null, now = new Date() }) {
   const { stages, fieldToStage } = requireStaged(form);
-  const { instance } = await loadInstance(repo, form, instanceId);
+  const { instance, signatures } = await loadInstance(repo, form, instanceId);
   requireOpen(instance);
   const active = stages[instance.currentStageIndex];
-  assertEditableKeys({ raw: body?.values, stages, fieldToStage, activeIndex: active.index });
+  assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: active.index });
   const values = normalizeValues(form.def, body?.values ?? {}, { allowedFields: new Set(active.fieldNames), enforceRequired: false });
-  const activeStored = toStored(form.def, withoutSignatures(form.def, values));
+  const locked = await lockedValues({ repo, instance, signatures, stages });
+  const hookSettings = await getHookSettings(repo);
+  const computed = runComputeStage({ form, stage: active, values, locked, now, settings: hookSettings });
+  const activeStored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
   const base = Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) !== active.index));
   const merged = { ...base, ...activeStored };
   const updated = await repo.updateSubmissionDraft({
@@ -125,11 +145,15 @@ export async function renderInstancePreview({ form, instanceId, body, repo, now 
   const { instance, signatures } = await loadInstance(repo, form, instanceId);
   requireOpen(instance);
   const active = stages[instance.currentStageIndex];
-  assertEditableKeys({ raw: body?.values, stages, fieldToStage, activeIndex: active.index });
-  const supplied = normalizeValues(form.def, body?.values ?? {}, { allowedFields: new Set(active.fieldNames), enforceRequired: false });
-  const saved = plainOf(Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) === active.index)));
+  assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: active.index });
+  const saved = stripCalculated(form.def, plainOf(Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) === active.index))));
+  const activeInputs = body?.values
+    ? normalizeValues(form.def, body.values, { allowedFields: new Set(active.fieldNames), enforceRequired: false })
+    : saved;
   const locked = await lockedValues({ repo, instance, signatures, stages });
-  const values = { ...locked, ...(body?.values ? supplied : saved) };
+  const hookSettings = await getHookSettings(repo);
+  const computed = runComputeStage({ form, stage: active, values: activeInputs, locked, now, settings: hookSettings });
+  const values = { ...locked, ...activeInputs, ...computed };
   let pdf = await form.handler.buildPdf(form, values, now);
   const serial = instance.serialStatus === 'issued' ? instance.serial : null;
   if (form.def.serial) pdf = await stampSerial(pdf, form.def.serial.stamp, serial || '');
@@ -148,6 +172,8 @@ export async function signStage({
   body,
   config,
   repo,
+  registry = null,
+  logger = null,
   send,
   actorUserId = null,
   actorRole = null,
@@ -162,17 +188,26 @@ export async function signStage({
   const idx = instance.currentStageIndex;
   const stage = stages[idx];
   if (!stage || stage.id !== stageId) throw fail(409, 'That stage is not the active stage', 'stage_out_of_order');
-  if (!stage.roles.includes(actorRole)) throw fail(403, `Your role cannot sign the ${stage.title} stage`, 'stage_role_forbidden');
+  const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
+  const effectiveRoles = effectiveStageRoles(def.id, stage, overrides);
+  if (!effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot sign the ${stage.title} stage`, 'stage_role_forbidden');
   if (!stage.allowSameSigner && signatures.some((s) => s.signerUserId != null && s.signerUserId === actorUserId)) {
     throw fail(403, `${stage.title} must be signed by a different person than the earlier stages`, 'same_signer_forbidden');
   }
   const isFinal = idx === stages.length - 1;
   const delivers = isFinal || stage.deliver;
 
-  assertEditableKeys({ raw: body?.values, stages, fieldToStage, activeIndex: idx });
-  const savedActive = plainOf(Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) === idx)));
-  const data = normalizeValues(def, { ...savedActive, ...(body?.values || {}) }, { allowedFields: new Set(stage.fieldNames), enforceRequired: true });
+  assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: idx });
+  const locked = await lockedValues({ repo, instance, signatures, stages });
+  const savedActive = stripCalculated(def, plainOf(Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) === idx))));
+  const inputData = normalizeValues(def, { ...savedActive, ...(body?.values || {}) }, { allowedFields: new Set(stage.fieldNames), enforceRequired: true });
+  const hookSettings = await getHookSettings(repo);
+  const computed = runComputeStage({ form, stage, values: inputData, locked, now, settings: hookSettings });
+  const data = { ...inputData, ...computed };
+  const allValues = { ...locked, ...data };
   const errors = [];
+  errors.push(...evaluateStageRules(def, idx, allValues));
+  errors.push(...runValidateStage({ form, stage, values: data, locked, now, settings: hookSettings }));
   if (!data[stage.signature]) errors.push(`${stage.signature} is required to sign`);
   if (stage.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
   let recipients = { to: [], errors: [] };
@@ -190,8 +225,6 @@ export async function signStage({
     await authService.verifyUserPin(actorUserId, body?.pin, { context: 'form.stage_sign', entityType: 'submission', entityId: instance.id });
   }
 
-  const locked = await lockedValues({ repo, instance, signatures, stages });
-  const allValues = { ...locked, ...data };
   let pdf = await form.handler.buildPdf(form, allValues, now);
 
   let serial = null;
@@ -246,16 +279,39 @@ export async function signStage({
   };
   const retainPdf = def.retainPdf !== false;
 
+  let cascade;
+  try {
+    cascade = await buildAutoSkips({
+      form,
+      instance,
+      stages,
+      fieldToStage,
+      startIndex: idx + 1,
+      merged,
+      allValues,
+      serialFormatted: serial?.formatted ?? null,
+      prevHash: stageHash,
+      signedAt,
+      retainPdf,
+      now,
+    });
+  } catch (err) {
+    if (issued) await voidUnlinked(repo, issued, actorUserId, 'Auto-skip render failed after issue');
+    throw err;
+  }
+  const reachesEnd = cascade.nextIndex >= stages.length;
+
   let recorded;
   try {
     recorded = await repo.recordStageSignature({
       submissionId: instance.id,
       expectedStageIndex: idx,
       stageId: stage.id,
-      nextStageId: isFinal ? null : stages[idx + 1].id,
-      nextStatus: isFinal ? 'submitted' : 'in_progress',
-      data: merged,
-      tail: tailOf(form, merged),
+      nextStageIndex: cascade.nextIndex,
+      nextStageId: reachesEnd ? null : stages[cascade.nextIndex].id,
+      nextStatus: reachesEnd ? 'submitted' : 'in_progress',
+      data: cascade.merged,
+      tail: tailOf(form, cascade.merged),
       signerUserId: actorUserId,
       signerName: signerName || 'Unknown',
       signedAt,
@@ -269,30 +325,33 @@ export async function signStage({
       pdfSha256,
       signedPdf: retainPdf ? pdf : null,
       serialId: issued?.id ?? null,
+      autoSkips: cascade.autoSkips,
     });
   } catch (err) {
     if (issued) await voidUnlinked(repo, issued, actorUserId, 'Stage signing failed after issue');
     throw err;
   }
 
+  const finalPdf = cascade.lastPdf || pdf;
+  const finalPdfSha = cascade.lastPdfSha || pdfSha256;
   let result = null;
   let submission = recorded.submission;
   if (delivers) {
     const message = { ...form.handler.message(form, { ...allValues, serial: serial?.formatted || '' }), to: recipients.to };
-    result = await deliver(config, message, pdf, send);
+    result = await deliver(config, message, finalPdf, send);
     const emailed = Boolean(result.emailed?.length);
-    if (isFinal && emailed) submission = await repo.setSubmissionStatus(instance.id, 'emailed');
+    if (reachesEnd && emailed) submission = await repo.setSubmissionStatus(instance.id, 'emailed');
     const kind = result.dryRun ? 'dry_run' : result.error ? 'email_failed' : emailed ? 'emailed' : 'download_only';
     await repo.appendAudit({
       actorUserId,
-      action: isFinal ? `submission.${kind}` : `submission.stage_${kind}`,
+      action: reachesEnd ? `submission.${kind}` : `submission.stage_${kind}`,
       entityType: 'submission',
       entityId: instance.id,
       details: {
         formId: def.id,
         stageId: stage.id,
         recipients: recipients.to.length,
-        pdfSha256,
+        pdfSha256: finalPdfSha,
         ...(serial ? { serial: serial.formatted } : {}),
       },
     });
@@ -306,15 +365,269 @@ export async function signStage({
       delivered: Boolean(delivers),
       instance: submission,
       stage: recorded.signature,
+      autoSkipped: recorded.autoSkipped,
       stages: allSignatures,
       stageVerification: verifySubmissionStageChain(submission, allSignatures),
-      pdfSha256,
+      pdfSha256: finalPdfSha,
       serial: serial?.formatted ?? null,
       submissionId: instance.id,
-      final: isFinal,
-      pdfBase64: pdf.toString('base64'),
+      final: reachesEnd,
+      pdfBase64: finalPdf.toString('base64'),
     },
   };
+}
+
+/**
+ * Elective skip of the active stage when its own trigger field satisfies `skipIf`.
+ * Enforces role, `allowSameSigner`, `requirePin`, and blankness of all non-trigger stage fields,
+ * then cascades any consecutive auto-skip stages in the same transaction.
+ */
+export async function skipStage({
+  form,
+  instanceId,
+  stageId,
+  body,
+  repo,
+  registry = null,
+  logger = null,
+  actorUserId = null,
+  actorRole = null,
+  signerName = null,
+  authService = null,
+  now = new Date(),
+}) {
+  const { stages, fieldToStage } = requireStaged(form);
+  const { def } = form;
+  const { instance, signatures } = await loadInstance(repo, form, instanceId);
+  requireOpen(instance);
+  const idx = instance.currentStageIndex;
+  const stage = stages[idx];
+  if (!stage || stage.id !== stageId) throw fail(409, 'That stage is not the active stage', 'stage_out_of_order');
+  if (!stage.skipIf || stage.skipMode !== 'elective') {
+    throw fail(400, `Stage ${stage.title} cannot be skipped manually`, 'stage_not_skippable');
+  }
+  const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
+  const effectiveRoles = effectiveStageRoles(def.id, stage, overrides);
+  if (!effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot skip the ${stage.title} stage`, 'stage_role_forbidden');
+  if (!stage.allowSameSigner && signatures.some((s) => s.signerUserId != null && s.signerUserId === actorUserId)) {
+    throw fail(403, `${stage.title} must be completed by a different person than the earlier stages`, 'same_signer_forbidden');
+  }
+
+  assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: idx });
+  const savedActive = stripCalculated(def, plainOf(Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) === idx))));
+  const rawValues = body?.values !== undefined ? body.values : savedActive;
+  const data = normalizeValues(def, rawValues ?? {}, { allowedFields: new Set(stage.fieldNames), enforceRequired: false });
+  const locked = await lockedValues({ repo, instance, signatures, stages });
+  const cleanData = withoutSignatures(def, data);
+  const hookSettings = await getHookSettings(repo);
+
+  const errors = [];
+  if (!matchesSkipIf(stage.skipIf, data, form.fieldsByName)) {
+    errors.push(`${stage.skipIf.field} must equal ${JSON.stringify(stage.skipIf.equals)} to skip ${stage.title}`);
+  }
+  const otherFilled = Object.keys(data).filter((name) => name !== stage.skipIf.field);
+  if (otherFilled.length) {
+    errors.push(`Every other field of ${stage.title} must be empty to skip (${otherFilled.join(', ')})`);
+  }
+  errors.push(...runValidateStage({ form, stage, values: cleanData, locked, now, settings: hookSettings }));
+  if (errors.length) throw fail(400, `Check: ${errors.join(', ')}`, 'invalid', { errors });
+
+  if (stage.requirePin && authService) {
+    await authService.verifyUserPin(actorUserId, body?.pin, { context: 'form.stage_skip', entityType: 'submission', entityId: instance.id });
+  }
+
+  let serial = null;
+  if (def.serial) {
+    if (instance.serialStatus !== 'issued') throw fail(409, "This record's serial was voided; it cannot be signed further", 'serial_void');
+    serial = { formatted: instance.serial };
+  }
+
+  const allValues = { ...locked, ...cleanData };
+  let pdf = await form.handler.buildPdf(form, allValues, now);
+  if (def.serial && serial) pdf = await stampSerial(pdf, def.serial.stamp, serial.formatted);
+
+  const signedAt = now.toISOString();
+  const pdfSha256 = sha256(pdf);
+  const stageData = toStored(def, cleanData);
+  const prevHash = signatures.length ? signatures[signatures.length - 1].stageHash : null;
+  const fieldsHash = computeStageFieldsHash({
+    stageId: stage.id,
+    stageIndex: idx,
+    prevHash,
+    stageData,
+    signatureSha256: null,
+    kind: 'skipped',
+    skipIf: stage.skipIf,
+  });
+  const stageHash = computeStageHash({
+    submissionId: instance.id,
+    formId: def.id,
+    formVersion: instance.formVersion,
+    stageId: stage.id,
+    stageIndex: idx,
+    prevHash,
+    fieldsHash,
+    signerUserId: actorUserId,
+    signerName: signerName || 'Unknown',
+    signedAt,
+    signatureIntent: null,
+    signatureSha256: null,
+    pdfSha256,
+    kind: 'skipped',
+    skipIf: stage.skipIf,
+  });
+  const merged = {
+    ...Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) !== idx)),
+    ...stageData,
+  };
+  const retainPdf = def.retainPdf !== false;
+  const cascade = await buildAutoSkips({
+    form,
+    instance,
+    stages,
+    fieldToStage,
+    startIndex: idx + 1,
+    merged,
+    allValues,
+    serialFormatted: serial?.formatted ?? null,
+    prevHash: stageHash,
+    signedAt,
+    retainPdf,
+    now,
+  });
+  const reachesEnd = cascade.nextIndex >= stages.length;
+
+  const recorded = await repo.recordStageSignature({
+    submissionId: instance.id,
+    expectedStageIndex: idx,
+    stageId: stage.id,
+    kind: 'skipped',
+    skipIf: stage.skipIf,
+    auditAction: 'form.stage_skip',
+    nextStageIndex: cascade.nextIndex,
+    nextStageId: reachesEnd ? null : stages[cascade.nextIndex].id,
+    nextStatus: reachesEnd ? 'submitted' : 'in_progress',
+    data: cascade.merged,
+    tail: tailOf(form, cascade.merged),
+    signerUserId: actorUserId,
+    signerName: signerName || 'Unknown',
+    signedAt,
+    signatureIntent: null,
+    signatureSha256: null,
+    signaturePng: null,
+    stageData,
+    fieldsHash,
+    prevHash,
+    stageHash,
+    pdfSha256,
+    signedPdf: retainPdf ? pdf : null,
+    autoSkips: cascade.autoSkips,
+  });
+
+  const finalPdf = cascade.lastPdf || pdf;
+  const finalPdfSha = cascade.lastPdfSha || pdfSha256;
+  const allSignatures = await repo.listSubmissionSignatures(instance.id);
+  return {
+    status: 200,
+    body: {
+      delivered: false,
+      instance: recorded.submission,
+      stage: recorded.signature,
+      autoSkipped: recorded.autoSkipped,
+      stages: allSignatures,
+      stageVerification: verifySubmissionStageChain(recorded.submission, allSignatures),
+      pdfSha256: finalPdfSha,
+      serial: serial?.formatted ?? null,
+      submissionId: instance.id,
+      final: reachesEnd,
+      pdfBase64: finalPdf.toString('base64'),
+    },
+  };
+}
+
+async function buildAutoSkips({
+  form,
+  instance,
+  stages,
+  fieldToStage,
+  startIndex,
+  merged,
+  allValues,
+  serialFormatted,
+  prevHash,
+  signedAt,
+  retainPdf,
+  now,
+}) {
+  const autoSkips = [];
+  let cursor = startIndex;
+  let curPrevHash = prevHash;
+  let curMerged = { ...merged };
+  let curAllValues = { ...allValues };
+  let lastPdf = null;
+  let lastPdfSha = null;
+
+  while (cursor < stages.length) {
+    const nextStage = stages[cursor];
+    if (!nextStage.skipIf || nextStage.skipMode !== 'auto') break;
+    if (!matchesSkipIf(nextStage.skipIf, curAllValues, form.fieldsByName)) break;
+
+    curMerged = Object.fromEntries(Object.entries(curMerged).filter(([name]) => fieldToStage.get(name) !== cursor));
+    curAllValues = Object.fromEntries(Object.entries(curAllValues).filter(([name]) => fieldToStage.get(name) !== cursor));
+
+    let autoPdf = await form.handler.buildPdf(form, curAllValues, now);
+    if (form.def.serial && serialFormatted) {
+      autoPdf = await stampSerial(autoPdf, form.def.serial.stamp, serialFormatted);
+    }
+    const autoPdfSha = sha256(autoPdf);
+    const autoSignerName = `system (skipIf: ${nextStage.skipIf.field}=${nextStage.skipIf.equals})`;
+    const autoStageData = {};
+    const autoFieldsHash = computeStageFieldsHash({
+      stageId: nextStage.id,
+      stageIndex: cursor,
+      prevHash: curPrevHash,
+      stageData: autoStageData,
+      signatureSha256: null,
+      kind: 'skipped',
+      skipIf: nextStage.skipIf,
+    });
+    const autoStageHash = computeStageHash({
+      submissionId: instance.id,
+      formId: form.def.id,
+      formVersion: instance.formVersion,
+      stageId: nextStage.id,
+      stageIndex: cursor,
+      prevHash: curPrevHash,
+      fieldsHash: autoFieldsHash,
+      signerUserId: null,
+      signerName: autoSignerName,
+      signedAt,
+      signatureIntent: null,
+      signatureSha256: null,
+      pdfSha256: autoPdfSha,
+      kind: 'skipped',
+      skipIf: nextStage.skipIf,
+    });
+    autoSkips.push({
+      stageIndex: cursor,
+      stageId: nextStage.id,
+      skipIf: nextStage.skipIf,
+      signerName: autoSignerName,
+      signedAt,
+      stageData: autoStageData,
+      fieldsHash: autoFieldsHash,
+      prevHash: curPrevHash,
+      stageHash: autoStageHash,
+      pdfSha256: autoPdfSha,
+      signedPdf: retainPdf ? autoPdf : null,
+    });
+    curPrevHash = autoStageHash;
+    lastPdf = autoPdf;
+    lastPdfSha = autoPdfSha;
+    cursor += 1;
+  }
+
+  return { autoSkips, nextIndex: cursor, merged: curMerged, lastPdf, lastPdfSha };
 }
 
 async function voidUnlinked(repo, serial, actorUserId, reason) {
@@ -322,29 +635,49 @@ async function voidUnlinked(repo, serial, actorUserId, reason) {
 }
 
 /** Instance detail: per-stage state, saved signature previews and the chain verification result. */
-export async function instanceDetail({ form, instanceId, repo }) {
+export async function instanceDetail({ form, instanceId, repo, registry = null, logger = null }) {
   const { stages } = requireStaged(form);
   const { instance, signatures } = await loadInstance(repo, form, instanceId);
+  const [{ overrides }, hookSettings] = await Promise.all([
+    getOrgStageRoleOverrides(repo, { registry, logger }),
+    getHookSettings(repo),
+  ]);
   const views = [];
   for (const s of stages) {
     const sig = signatures.find((x) => x.stageIndex === s.index) || null;
-    const png = sig ? await repo.getSubmissionStageSignaturePng(instance.id, s.index) : null;
-    const state = sig ? 'signed' : OPEN.includes(instance.status) && s.index === instance.currentStageIndex ? 'active' : 'upcoming';
+    const skipped = sig?.kind === 'skipped';
+    const png = sig && !skipped ? await repo.getSubmissionStageSignaturePng(instance.id, s.index) : null;
+    const state = sig
+      ? skipped
+        ? 'skipped'
+        : 'signed'
+      : OPEN.includes(instance.status) && s.index === instance.currentStageIndex
+        ? 'active'
+        : 'upcoming';
     views.push({
       id: s.id,
       index: s.index,
       title: s.title,
       state,
       signature: s.signature,
-      roles: s.roles,
+      roles: effectiveStageRoles(form.def.id, s, overrides),
+      defaultRoles: s.roles,
+      rolesConfigurable: s.rolesConfigurable,
       deliver: s.deliver,
       requirePin: s.requirePin,
       intent: s.intent,
       allowSameSigner: s.allowSameSigner,
+      skipIf: s.skipIf,
+      skipMode: s.skipMode,
       fields: s.fieldNames,
       signed: sig,
       signaturePng: png ? `data:image/png;base64,${png.toString('base64')}` : null,
     });
   }
-  return { instance, stages: views, stageVerification: verifySubmissionStageChain(instance, signatures) };
+  return {
+    instance,
+    stages: views,
+    settings: hookSettings,
+    stageVerification: verifySubmissionStageChain(instance, signatures),
+  };
 }
