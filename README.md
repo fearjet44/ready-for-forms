@@ -185,6 +185,7 @@ template, including the field type and radio options. A broken `form.json` or a 
 template stops the server instead of producing a bad PDF later.
 
 - **Excel formula import (`npm run import-formulas`):** Zero-dependency `.xlsx` reader (`src/forms/xlsx-reader.js`) and formula translator (`src/forms/xlsx-import.js`) map Excel cells onto `form.json` fields (via `--map`, `field.cell`, workbook `definedNames`, or `--auto` grid/label heuristics), unwrap blank guards (`IF`/`IFERROR`), translate midnight-rollover time differences (`MOD`/`IF` -> `TIME_DIFF`, `* 24` -> `decimal`, `ROUND(..., 1)` -> `TENTHS`) and `SUM`/`AVERAGE`/`MIN`/`MAX`/`ROUND`, validate the result with `validateFormDefinition`, and write updates only when `--write` is passed.
+- **Visual PDF field builder (`/builder/`):** MFA-gated admin workspace (`public/builder/`, `src/forms/builder-service.js`, `src/forms/builder-routes.js`) that lets admins upload blank non-fillable PDFs (or inspect existing forms), drag-to-place and resize overlay field rectangles (`text`, `multiline`, `date`, `integer`, `checkbox`, `signature`, `choice`, `select`), circled-option ellipses, and `SERIAL NO. DRAFT` stamp boxes, replicate repeated grid arrays (`Duplicate Array`), preview filled PDFs live (`POST /api/admin/forms/:id/preview`), and write pinned `forms/<id>/form.json` with immediate atomic `registry.reload()` (replacing hand-measured coordinate scripts like `scripts/build-form1-fields.mjs`).
 
 #### Multi-stage forms, `skipIf`, `rules`, and `hooks`
 
@@ -444,8 +445,8 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   first-signature lockstep serial allocation, `autoCreateParent`, `copyFromParent`, and unified
   cascading voiding); and M3 calculated fields (`public/formulas.js` / `src/forms/formulas.js`
   supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs)
-  plus Excel workbook formula import (`npm run import-formulas`).
-- **Next:** M3 visual drag-to-place PDF field builder; M4 full Tech Log
+  plus Excel workbook formula import (`npm run import-formulas`), and the M3 visual drag-to-place PDF field builder (`/builder/`).
+- **Next:** M4 full Tech Log
   and CSV export. Pluggable delivery destinations (email, webhooks, cloud storage) and a
   read-only MCP/API are tracked under the Later milestone.
 

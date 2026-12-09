@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Visual Field Builder - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/builder/builder.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+
+    <main class="builder-main">
+      <div class="builder-header">
+        <div>
+          <div class="micro">M3 Form Setup &amp; Overlay Placement</div>
+          <h1>Visual PDF Field Builder</h1>
+        </div>
+        <span id="dirtyBadge" class="pill" hidden>Unsaved changes</span>
+      </div>
+
+      <div id="builderErr" class="status err" role="alert" aria-live="assertive"></div>
+      <div id="builderMsg" class="status" role="status" aria-live="assertive"></div>
+
+      <section class="builder-toolbar card" aria-label="Form and view controls">
+        <div class="tb-group">
+          <label class="sr-only" for="formSelect">Active form</label>
+          <select id="formSelect" disabled>
+            <option value="">Loading forms…</option>
+          </select>
+          <button type="button" class="secondary" id="newFormBtn" disabled>Upload New PDF</button>
+          <button type="button" class="secondary" id="replacePdfBtn" disabled>Replace PDF</button>
+        </div>
+
+        <div class="tb-group">
+          <button type="button" class="secondary" id="prevPageBtn" disabled>Prev</button>
+          <span id="pageLabel" class="mono tb-readout">Page 1 of 1</span>
+          <button type="button" class="secondary" id="nextPageBtn" disabled>Next</button>
+        </div>
+
+        <div class="tb-group">
+          <button type="button" class="secondary" id="zoomOutBtn" disabled aria-label="Zoom out">−</button>
+          <button type="button" class="secondary" id="zoomFitBtn" disabled>Fit</button>
+          <span id="zoomLabel" class="mono tb-readout">100%</span>
+          <button type="button" class="secondary" id="zoomInBtn" disabled aria-label="Zoom in">+</button>
+        </div>
+
+        <div class="tb-group tb-right">
+          <span id="coordReadout" class="mono tb-coords">X: — Y: — pt</span>
+          <button type="button" class="secondary" id="undoBtn" disabled>Undo</button>
+          <button type="button" class="secondary" id="redoBtn" disabled>Redo</button>
+          <button type="button" class="secondary" id="previewPdfBtn" disabled>Preview PDF</button>
+          <button type="button" class="secondary" id="downloadJsonBtn" disabled>Download JSON</button>
+          <button type="button" id="saveFormBtn" disabled>Save form.json</button>
+        </div>
+      </section>
+
+      <section class="tool-strip card" aria-label="Drawing tools">
+        <div class="tb-group">
+          <button type="button" class="secondary tool-btn" id="toolSelectBtn" data-tool="select" aria-pressed="true" disabled>Select / Move (V)</button>
+          <button type="button" class="secondary tool-btn" id="toolRectBtn" data-tool="rect" aria-pressed="false" disabled>Field Rect (R)</button>
+          <button type="button" class="secondary tool-btn" id="toolEllipseBtn" data-tool="ellipse" aria-pressed="false" disabled>Option Ellipse (E)</button>
+          <button type="button" class="secondary tool-btn" id="toolStampBtn" data-tool="stamp" aria-pressed="false" disabled>Serial Stamp (S)</button>
+        </div>
+        <div class="tb-group">
+          <label for="newWidgetSelect" class="micro">New Rect Widget</label>
+          <select id="newWidgetSelect" disabled>
+            <option value="text">text</option>
+            <option value="multiline">multiline</option>
+            <option value="date">date</option>
+            <option value="integer">integer</option>
+            <option value="checkbox">checkbox</option>
+            <option value="signature">signature</option>
+            <option value="choice">choice</option>
+            <option value="select">select</option>
+          </select>
+        </div>
+        <div id="toolHint" class="hint tool-hint">Loading builder workspace…</div>
+      </section>
+
+      <div class="workspace">
+        <section id="stage" class="builder-stage" aria-label="PDF placement canvas">
+          <p id="stageMsg" class="stage-msg">Select or upload a PDF template to begin.</p>
+          <div id="sheet" class="sheet" hidden>
+            <canvas id="pdfCanvas"></canvas>
+            <svg id="overlaySvg" class="overlay-svg" aria-label="Interactive field overlay"></svg>
+          </div>
+        </section>
+
+        <aside class="inspector card" aria-label="Field and form inspector">
+          <div class="tab-bar" role="tablist">
+            <button type="button" class="tab-btn" id="tabInspectorBtn" data-tab="inspector" role="tab" aria-selected="true" disabled>Inspector</button>
+            <button type="button" class="tab-btn" id="tabFieldsBtn" data-tab="fields" role="tab" aria-selected="false" disabled>Fields (<span id="fieldsCount">0</span>)</button>
+            <button type="button" class="tab-btn" id="tabSettingsBtn" data-tab="settings" role="tab" aria-selected="false" disabled>Settings</button>
+            <button type="button" class="tab-btn" id="tabJsonBtn" data-tab="json" role="tab" aria-selected="false" disabled>JSON</button>
+          </div>
+
+          <div id="panelInspector" class="tab-panel" role="tabpanel">
+            <div id="inspectorEmpty" class="hint">
+              Click a field on the PDF (or drag with <strong>Field Rect</strong>, <strong>Option Ellipse</strong>, or <strong>Serial Stamp</strong>) to inspect and edit its properties.
+            </div>
+            <div id="inspectorBody"></div>
+          </div>
+
+          <div id="panelFields" class="tab-panel" role="tabpanel" hidden>
+            <div class="panel-actions">
+              <input id="fieldSearch" type="search" placeholder="Filter fields…" disabled />
+              <button type="button" class="secondary small" id="addDataFieldBtn" disabled>+ Data Field</button>
+            </div>
+            <div id="fieldsList" class="fields-list"></div>
+          </div>
+
+          <div id="panelSettings" class="tab-panel" role="tabpanel" hidden>
+            <div id="settingsBody"></div>
+          </div>
+
+          <div id="panelJson" class="tab-panel" role="tabpanel" hidden>
+            <div class="panel-actions">
+              <button type="button" class="secondary small" id="copyJsonBtn" disabled>Copy JSON</button>
+              <span class="hint mono" id="jsonStatus">form.json preview</span>
+            </div>
+            <pre id="jsonPreview" class="json-pre"></pre>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <div class="gate" id="uploadFormModal" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle" hidden>
+      <div class="card">
+        <div class="micro">New Blank PDF Template</div>
+        <h2 id="uploadModalTitle">Upload Form Template</h2>
+        <p class="hint">Creates a new folder under <code>forms/&lt;id&gt;/template.pdf</code> so you can draw overlay fields and save <code>form.json</code>.</p>
+        <form id="uploadFormForm" autocomplete="off" novalidate>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="uploadFormId">Form ID slug <span class="req">*</span></label>
+              <input id="uploadFormId" type="text" maxlength="64" placeholder="e.g. flight-brief-sheet" autocapitalize="off" spellcheck="false" required />
+            </div>
+            <div class="field">
+              <label for="uploadFormTitle">Display Title</label>
+              <input id="uploadFormTitle" type="text" maxlength="120" placeholder="Flight Brief Sheet" />
+            </div>
+            <div class="field">
+              <label for="uploadPdfFile">Blank PDF file <span class="req">*</span></label>
+              <input id="uploadPdfFile" type="file" accept=".pdf,application/pdf" required />
+            </div>
+          </div>
+          <div id="uploadModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="uploadModalSubmitBtn">Upload &amp; open in builder</button>
+            <button type="button" class="secondary" id="uploadModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="gate" id="replacePdfModal" role="dialog" aria-modal="true" aria-labelledby="replaceModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Template Revision</div>
+        <h2 id="replaceModalTitle">Replace Blank PDF Template</h2>
+        <p class="hint">Replaces the PDF file for the current form and re-pins <code>templateSha256</code>. Existing overlay rects remain intact.</p>
+        <form id="replacePdfForm" autocomplete="off" novalidate>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="replacePdfFile">Updated PDF file <span class="req">*</span></label>
+              <input id="replacePdfFile" type="file" accept=".pdf,application/pdf" required />
+            </div>
+          </div>
+          <div id="replaceModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="replaceModalSubmitBtn">Replace template</button>
+            <button type="button" class="secondary" id="replaceModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="gate" id="arrayModal" role="dialog" aria-modal="true" aria-labelledby="arrayModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Grid Replication</div>
+        <h2 id="arrayModalTitle">Duplicate Field Array</h2>
+        <p class="hint" id="arrayModalDesc">Replicate the selected field across repeated columns or rows using PDF point offsets.</p>
+        <form id="arrayForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="arrayCount">Copies to add</label>
+              <input id="arrayCount" type="number" min="1" max="50" value="7" required />
+            </div>
+            <div class="field">
+              <label for="arrayStart">Starting {n}</label>
+              <input id="arrayStart" type="number" min="0" max="999" value="2" required />
+            </div>
+            <div class="field">
+              <label for="arrayDx">Step ΔX (pt)</label>
+              <input id="arrayDx" type="number" step="0.1" value="54" required />
+            </div>
+            <div class="field">
+              <label for="arrayDy">Step ΔY (pt)</label>
+              <input id="arrayDy" type="number" step="0.1" value="0" required />
+            </div>
+            <div class="field">
+              <label for="arrayNamePattern">Name pattern (use {n})</label>
+              <input id="arrayNamePattern" type="text" placeholder="leg{n}_date" />
+            </div>
+            <div class="field">
+              <label for="arrayLabelPattern">Label pattern (use {n})</label>
+              <input id="arrayLabelPattern" type="text" placeholder="Leg {n} - Date" />
+            </div>
+          </div>
+          <div id="arrayModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="arrayModalSubmitBtn">Create copies</button>
+            <button type="button" class="secondary" id="arrayModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="gate" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Confirm Action</div>
+        <h2 id="confirmModalTitle">Confirm</h2>
+        <p class="hint" id="confirmModalDesc"></p>
+        <form id="confirmModalForm" autocomplete="off" novalidate>
+          <div id="confirmModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="confirmModalSubmitBtn" class="danger">Confirm</button>
+            <button type="button" class="secondary" id="confirmModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/builder/builder.js"></script>
+  </body>
+</html>

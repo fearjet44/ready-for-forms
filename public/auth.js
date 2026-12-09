@@ -72,7 +72,7 @@ export function renderNav(user, headerEl = document.querySelector('header.top'))
     ['Account', '/account.html'],
   ];
   if (user.role === 'admin') {
-    links.push(['Configure', '/configure/'], ['Admin', '/admin/']);
+    links.push(['Builder', '/builder/'], ['Configure', '/configure/'], ['Admin', '/admin/']);
   }
 
   for (const [label, href] of links) {

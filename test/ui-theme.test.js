@@ -57,6 +57,7 @@ const HTML_PAGES = [
   '../public/forms/cdc-attachment-a/index.html',
   '../public/batch/index.html',
   '../public/configure/index.html',
+  '../public/builder/index.html',
   '../public/admin/index.html',
   '../public/records/index.html',
 ];
@@ -132,7 +133,7 @@ describe('Cockpit Glass theme module and UI contracts', () => {
     await new Promise((r) => server.once('listening', r));
     try {
       const base = `http://127.0.0.1:${server.address().port}`;
-      for (const p of ['/theme-init.js', '/theme.js', '/app.css', '/batch/batch.css']) {
+      for (const p of ['/theme-init.js', '/theme.js', '/app.css', '/batch/batch.css', '/builder/builder.css']) {
         const res = await fetch(`${base}${p}`);
         assert.equal(res.status, 200, p);
         assert.equal(res.headers.get('cache-control'), 'no-store', p);

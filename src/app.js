@@ -10,6 +10,7 @@ import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
 import { effectiveStageRoles, getOrgStageRoleOverrides } from './forms/org-settings.js';
 import { orgSettingsRoutes } from './forms/org-settings-routes.js';
+import { builderRoutes } from './forms/builder-routes.js';
 import { resolveSerialOwner, resolveSerialScheme } from './forms/serial.js';
 import { serialRoutes } from './forms/serial-routes.js';
 import { hasStages } from './forms/stages.js';
@@ -229,6 +230,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ...recordsRoutes({ repo, registry, requireAuth }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
+    ...builderRoutes({ config, registry, repo, requireAuth }),
     ...stageRoutes({ config, repo, registry, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];

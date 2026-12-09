@@ -172,17 +172,29 @@ export async function verifyTemplate(form) {
   if (errors.length) throw new Error(`Template field mapping for ${form.def.id} is wrong:\n  - ${errors.join('\n  - ')}`);
 }
 
-export function loadRegistry(formsDir) {
-  const forms = new Map();
+function loadAllForms(formsDir) {
+  const nextForms = new Map();
   for (const entry of readdirSync(formsDir).sort()) {
     const dir = path.join(formsDir, entry);
     if (!statSync(dir).isDirectory() || !existsSync(path.join(dir, 'form.json'))) continue;
     const form = loadForm(formsDir, entry);
-    forms.set(form.def.id, form);
+    nextForms.set(form.def.id, form);
   }
-  validateRegistryLinks(forms);
+  validateRegistryLinks(nextForms);
+  return nextForms;
+}
+
+export function loadRegistry(formsDir) {
+  const resolvedFormsDir = path.resolve(formsDir);
+  let forms = loadAllForms(resolvedFormsDir);
 
   return {
+    formsDir: resolvedFormsDir,
+    reload() {
+      const next = loadAllForms(resolvedFormsDir);
+      forms = next;
+      return [...forms.keys()];
+    },
     has: (id) => forms.has(id),
     get(id) {
       const form = forms.get(id);
