@@ -16,6 +16,7 @@ export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signat
 // acroform: written into a named template field; overlay: drawn at rect; data: captured but not drawn on the template.
 export const SOURCES = new Set(['acroform', 'overlay', 'data']);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const CELL_REF_RE = /^(?:(?:'(?:[^']|'')+'|[A-Za-z0-9_.-]+)!)?\$?[A-Za-z]{1,3}\$?[1-9]\d*$/;
 
 /** pdf-lib field class each widget must map to when source is "acroform". */
 const ACRO_TYPES = {
@@ -80,6 +81,11 @@ export function validateFormDefinition(def, { dirName } = {}) {
       if (f.widget !== 'checkbox') errors.push(`${where}: whenChecked is only for checkboxes`);
       for (const target of Object.keys(f.whenChecked || {})) {
         if (!(def.fields || []).some((g) => g.name === target)) errors.push(`${where}: whenChecked target "${target}" is not a field`);
+      }
+    }
+    if (f.cell !== undefined) {
+      if (typeof f.cell !== 'string' || !CELL_REF_RE.test(f.cell.trim())) {
+        errors.push(`${where}: cell must be a valid A1 cell reference`);
       }
     }
   }

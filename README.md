@@ -35,6 +35,7 @@ Other scripts:
 | `npm run operator` | Audited emergency operator recovery CLI (`reset-mfa`, `demote`, `promote` with documented reason `>= 10` chars). |
 | `npm run verify-audit` | Read-only verification of the SHA-256 hash chain across all `audit_log` entries (exits `0` if valid, `1` on tamper/gap). |
 | `npm run extract-fields -- <pdf>` | List a PDF's AcroForm field names, types and rects. |
+| `npm run import-formulas -- <workbook.xlsx> [options]` | Inspect an Excel workbook or import its cell formulas into a `form.json` (`--form`, `--map`, `--auto`, `--write`, `--record-cells`). |
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
 | `npm run sample` | Dry-run CDC Attachment A samples (self and on-behalf) with fake data into `OUT_DIR`. Sends nothing. |
 | `npm run sample:form1` | Dry-run Tech Log Form 1 samples with fake data into `OUT_DIR`: a DRAFT preview and a signed copy with an issued serial. Uses an in-memory database, so no real counter moves. |
@@ -182,6 +183,8 @@ Each field has:
 At boot the registry validates every definition and checks every `acroName` against the
 template, including the field type and radio options. A broken `form.json` or a wrong
 template stops the server instead of producing a bad PDF later.
+
+- **Excel formula import (`npm run import-formulas`):** Zero-dependency `.xlsx` reader (`src/forms/xlsx-reader.js`) and formula translator (`src/forms/xlsx-import.js`) map Excel cells onto `form.json` fields (via `--map`, `field.cell`, workbook `definedNames`, or `--auto` grid/label heuristics), unwrap blank guards (`IF`/`IFERROR`), translate midnight-rollover time differences (`MOD`/`IF` -> `TIME_DIFF`, `* 24` -> `decimal`, `ROUND(..., 1)` -> `TENTHS`) and `SUM`/`AVERAGE`/`MIN`/`MAX`/`ROUND`, validate the result with `validateFormDefinition`, and write updates only when `--write` is passed.
 
 #### Multi-stage forms, `skipIf`, `rules`, and `hooks`
 
@@ -440,8 +443,9 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   **Aircraft Release & Acceptance** form (`aircraft-release` linked 1:1 to `tech-log-form1`,
   first-signature lockstep serial allocation, `autoCreateParent`, `copyFromParent`, and unified
   cascading voiding); and M3 calculated fields (`public/formulas.js` / `src/forms/formulas.js`
-  supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs).
-- **Next:** M3 Excel formula import & visual drag-to-place PDF field builder; M4 full Tech Log
+  supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs)
+  plus Excel workbook formula import (`npm run import-formulas`).
+- **Next:** M3 visual drag-to-place PDF field builder; M4 full Tech Log
   and CSV export. Pluggable delivery destinations (email, webhooks, cloud storage) and a
   read-only MCP/API are tracked under the Later milestone.
 
