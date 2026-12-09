@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from '../mail/deliver.js';
 import { stampSerial } from '../pdf/stamp.js';
 import { computeStageFieldsHash, computeStageHash, verifySubmissionStageChain } from '../storage/stage-chain.js';
-import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './serial.js';
+import { isLinkedForm } from './links.js';
+import { DRAFT_SERIAL, resolveSerialOwner, scopeDefaults, serialDataErrors, serialScopeFor } from './serial.js';
 import { getOrgSerialSettings } from './serial-settings.js';
 import { runComputeStage, runValidateStage } from './hooks/index.js';
 import { effectiveStageRoles, getHookSettings, getOrgStageRoleOverrides } from './org-settings.js';
 import { evaluateStageRules } from './rules.js';
-import { hasStages, matchesSkipIf, resolveStages } from './stages.js';
+import { matchesSkipIf, resolveInstanceStages, supportsInstances } from './stages.js';
 import { decodePngDataUrl, normalizeValues } from './values.js';
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -40,8 +41,32 @@ function stripCalculated(def, obj) {
 }
 
 function requireStaged(form) {
-  if (!hasStages(form.def)) throw fail(400, `${form.def.id} is not a multi-stage form`, 'not_staged');
-  return resolveStages(form.def);
+  if (!supportsInstances(form.def)) throw fail(400, `${form.def.id} does not support form instances`, 'not_staged');
+  return resolveInstanceStages(form.def);
+}
+
+function toLinkedSummary(sub, registry = null) {
+  if (!sub) return null;
+  let formTitle = sub.formId;
+  if (registry) {
+    try {
+      formTitle = registry.get(sub.formId).def.title;
+    } catch {}
+  }
+  return {
+    id: sub.id,
+    formId: sub.formId,
+    formTitle,
+    tail: sub.tail,
+    status: sub.status,
+    serial: sub.serial,
+    serialStatus: sub.serialStatus,
+    signerName: sub.signerName,
+    signedAt: sub.signedAt,
+    hasPdf: sub.hasPdf,
+    createdAt: sub.createdAt,
+    updatedAt: sub.updatedAt,
+  };
 }
 
 async function loadInstance(repo, form, instanceId) {
@@ -85,33 +110,135 @@ function assertEditableKeys({ raw, form, stages, fieldToStage, activeIndex }) {
 const tailOf = (form, values) => form.handler.record(form, values).tail;
 
 /** Create an unsigned draft holding the first stage's values. No serial is issued. */
-export async function createDraft({ form, body, repo, actorUserId = null, now = new Date() }) {
+export async function createDraft({ form, body, repo, registry = null, actorUserId = null, now = new Date() }) {
   const { stages, fieldToStage } = requireStaged(form);
-  if (!repo) throw fail(503, 'Multi-stage forms need a database', 'no_database');
+  if (!repo) throw fail(503, 'Form drafts need a database', 'no_database');
   const first = stages[0];
   assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: 0 });
-  const values = normalizeValues(form.def, body?.values ?? {}, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
+  const rawInput = { ...(body?.values ?? {}) };
   const hookSettings = await getHookSettings(repo);
-  const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
-  const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
-  const instance = await repo.createSubmission({
-    formId: form.def.id,
-    formVersion: form.def.version || 1,
-    templateSha256: form.templateSha256,
-    userId: actorUserId,
-    tail: tailOf(form, stored),
-    status: 'draft',
-    data: stored,
-    stageCount: stages.length,
-    currentStageIndex: 0,
-    currentStageId: first.id,
-  });
+
+  let instance;
+  if (isLinkedForm(form.def)) {
+    const link = form.def.link;
+    const parentForm = registry ? registry.get(link.parentForm) : null;
+    const parentSubmissionId = body?.parentSubmissionId != null && body.parentSubmissionId !== '' ? Number(body.parentSubmissionId) : null;
+    const uniqueChildForm = (link.cardinality || 'many') === 'one';
+
+    if (parentSubmissionId != null) {
+      if (!Number.isSafeInteger(parentSubmissionId) || parentSubmissionId <= 0) {
+        throw fail(400, 'parentSubmissionId must be a valid submission id', 'invalid_parent_id');
+      }
+      const parent = await repo.getSubmission(parentSubmissionId);
+      if (!parent) throw fail(404, `Parent record ${parentSubmissionId} not found`, 'parent_not_found');
+      if (parent.formId !== link.parentForm) {
+        throw fail(400, `Parent record must be ${link.parentForm}`, 'wrong_parent_form');
+      }
+      if (parent.status === 'void') {
+        throw fail(409, 'Cannot link to a voided parent record', 'parent_void');
+      }
+      if (link.copyFromParent && parent.data) {
+        for (const [parentField, childField] of Object.entries(link.copyFromParent)) {
+          if (rawInput[childField] === undefined && parent.data[parentField] !== undefined) {
+            rawInput[childField] = parent.data[parentField];
+          }
+        }
+      }
+      if (rawInput.tail === undefined && parent.tail && form.fieldsByName.has('tail')) {
+        rawInput.tail = parent.tail;
+      }
+      const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
+      const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+      const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
+      instance = await repo.createLinkedSubmission({
+        parentSubmissionId,
+        expectedParentFormId: link.parentForm,
+        uniqueChildForm,
+        formId: form.def.id,
+        formVersion: form.def.version || 1,
+        templateSha256: form.templateSha256,
+        userId: actorUserId,
+        tail: tailOf(form, stored),
+        status: 'draft',
+        data: stored,
+        stageCount: stages.length,
+        currentStageIndex: 0,
+        currentStageId: first.id,
+      });
+    } else if (link.autoCreateParent) {
+      if (!parentForm) throw fail(500, `Parent form "${link.parentForm}" is not registered`, 'parent_not_registered');
+      const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
+      const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+      const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
+      const childTail = tailOf(form, stored);
+      const parentStages = resolveInstanceStages(parentForm.def);
+      const parentScopeField = parentForm.def.serial?.scopeField || 'tail';
+      const parentData = childTail && parentForm.fieldsByName.has(parentScopeField) ? { [parentScopeField]: childTail } : {};
+      const parent = await repo.createSubmission({
+        formId: parentForm.def.id,
+        formVersion: parentForm.def.version || 1,
+        templateSha256: parentForm.templateSha256,
+        userId: actorUserId,
+        tail: childTail,
+        status: 'draft',
+        data: parentData,
+        stageCount: parentStages.stages.length,
+        currentStageIndex: 0,
+        currentStageId: parentStages.stages[0].id,
+      });
+      await repo.appendAudit({
+        actorUserId,
+        action: 'submission.draft_created',
+        entityType: 'submission',
+        entityId: parent.id,
+        details: { formId: parentForm.def.id, stageId: parentStages.stages[0].id, autoCreatedFor: form.def.id },
+      });
+      instance = await repo.createLinkedSubmission({
+        parentSubmissionId: parent.id,
+        expectedParentFormId: parentForm.def.id,
+        uniqueChildForm,
+        formId: form.def.id,
+        formVersion: form.def.version || 1,
+        templateSha256: form.templateSha256,
+        userId: actorUserId,
+        tail: childTail,
+        status: 'draft',
+        data: stored,
+        stageCount: stages.length,
+        currentStageIndex: 0,
+        currentStageId: first.id,
+      });
+    } else {
+      throw fail(400, `${form.def.title} must be linked to an existing ${link.parentForm} record`, 'parent_required');
+    }
+  } else {
+    const values = normalizeValues(form.def, rawInput, { allowedFields: new Set(first.fieldNames), enforceRequired: false });
+    const computed = runComputeStage({ form, stage: first, values, locked: {}, now, settings: hookSettings });
+    const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
+    instance = await repo.createSubmission({
+      formId: form.def.id,
+      formVersion: form.def.version || 1,
+      templateSha256: form.templateSha256,
+      userId: actorUserId,
+      tail: tailOf(form, stored),
+      status: 'draft',
+      data: stored,
+      stageCount: stages.length,
+      currentStageIndex: 0,
+      currentStageId: first.id,
+    });
+  }
+
   await repo.appendAudit({
     actorUserId,
     action: 'submission.draft_created',
     entityType: 'submission',
     entityId: instance.id,
-    details: { formId: form.def.id, stageId: first.id },
+    details: {
+      formId: form.def.id,
+      stageId: first.id,
+      ...(instance.parentSubmissionId != null ? { parentSubmissionId: instance.parentSubmissionId } : {}),
+    },
   });
   return { instance };
 }
@@ -215,9 +342,22 @@ export async function signStage({
   errors.push(...recipients.errors);
 
   let serialScheme = null;
+  let serialOwner = null;
+  let scopeData = { ...instance.data, ...allValues };
   if (def.serial) {
+    serialOwner = resolveSerialOwner(form, registry);
     serialScheme = (await getOrgSerialSettings(repo)).scheme;
-    if (idx === 0) errors.push(...serialDataErrors(def, { ...instance.data, ...data }, { scheme: serialScheme }));
+    if (instance.parentSubmissionId != null && serialOwner.def.serial?.scopeField) {
+      const sf = serialOwner.def.serial.scopeField;
+      if (!scopeData[sf] && instance.tail) scopeData[sf] = instance.tail;
+      if (!scopeData[sf]) {
+        const parent = await repo.getSubmission(instance.parentSubmissionId);
+        if (parent?.tail) scopeData[sf] = parent.tail;
+      }
+    }
+    if (idx === 0 && instance.serialStatus !== 'issued') {
+      errors.push(...serialDataErrors(serialOwner.def, scopeData, { scheme: serialScheme }));
+    }
   }
   if (errors.length) throw fail(400, `Check: ${errors.join(', ')}`, 'invalid', { errors });
 
@@ -228,16 +368,25 @@ export async function signStage({
   let pdf = await form.handler.buildPdf(form, allValues, now);
 
   let serial = null;
-  let issued = null;
+  let allocatedSerial = false;
   if (def.serial) {
     if (idx === 0) {
+      if (instance.serialStatus === 'void') {
+        throw fail(409, "This record's serial was voided; it cannot be signed further", 'serial_void');
+      }
       if (instance.serialStatus === 'issued') {
         serial = { formatted: instance.serial };
       } else {
-        // Allocated unlinked: recordStageSignature links it atomically, so a lost race or a failed
-        // stamp can void only this number and never the submission.
-        issued = await issueSerial(repo, def, allValues, { submissionId: null, issuedBy: actorUserId, scheme: serialScheme });
-        serial = issued;
+        const scope = serialScopeFor(serialOwner.def, scopeData, { scheme: serialScheme });
+        const claimed = await repo.ensureSubmissionSerial({
+          submissionId: instance.id,
+          scope,
+          ...scopeDefaults(serialOwner.def, scope),
+          issuedBy: actorUserId,
+          syncTail: tailOf(form, allValues),
+        });
+        serial = claimed.serial;
+        allocatedSerial = claimed.allocated;
       }
     } else {
       if (instance.serialStatus !== 'issued') throw fail(409, 'This record\'s serial was voided; it cannot be signed further', 'serial_void');
@@ -246,7 +395,7 @@ export async function signStage({
     try {
       pdf = await stampSerial(pdf, def.serial.stamp, serial.formatted);
     } catch (err) {
-      if (issued) await voidUnlinked(repo, issued, actorUserId, 'PDF stamp failed after issue');
+      if (allocatedSerial) await voidUnlinked(repo, serial, actorUserId, 'PDF stamp failed after issue');
       throw err;
     }
   }
@@ -296,7 +445,7 @@ export async function signStage({
       now,
     });
   } catch (err) {
-    if (issued) await voidUnlinked(repo, issued, actorUserId, 'Auto-skip render failed after issue');
+    if (allocatedSerial) await voidUnlinked(repo, serial, actorUserId, 'Auto-skip render failed after issue');
     throw err;
   }
   const reachesEnd = cascade.nextIndex >= stages.length;
@@ -324,11 +473,18 @@ export async function signStage({
       stageHash,
       pdfSha256,
       signedPdf: retainPdf ? pdf : null,
-      serialId: issued?.id ?? null,
+      serialId: null,
+      auditDetails: serial
+        ? {
+            serial: serial.formatted,
+            ...(instance.parentSubmissionId != null ? { parentSubmissionId: instance.parentSubmissionId } : {}),
+          }
+        : undefined,
       autoSkips: cascade.autoSkips,
     });
   } catch (err) {
-    if (issued) await voidUnlinked(repo, issued, actorUserId, 'Stage signing failed after issue');
+    const safeRace = err?.code === 'stage_out_of_order' || err?.code === 'not_open' || err?.code === 'serial_void';
+    if (allocatedSerial && !safeRace) await voidUnlinked(repo, serial, actorUserId, 'Stage signing failed after issue');
     throw err;
   }
 
@@ -674,10 +830,16 @@ export async function instanceDetail({ form, instanceId, repo, registry = null, 
       signaturePng: png ? `data:image/png;base64,${png.toString('base64')}` : null,
     });
   }
+  const [parentRaw, linkedRaw] = await Promise.all([
+    instance.parentSubmissionId != null ? repo.getSubmission(instance.parentSubmissionId) : null,
+    repo.listLinkedSubmissions(instance.id),
+  ]);
   return {
     instance,
     stages: views,
     settings: hookSettings,
     stageVerification: verifySubmissionStageChain(instance, signatures),
+    parent: toLinkedSummary(parentRaw, registry),
+    linked: linkedRaw.map((x) => toLinkedSummary(x, registry)),
   };
 }

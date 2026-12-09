@@ -335,6 +335,9 @@ function renderSerialLedger(serials) {
       if (s.submissionStatus === 'void') {
         linkedTd.append(document.createTextNode(' · void'));
       }
+      if (s.linkedCount > 0) {
+        linkedTd.append(document.createTextNode(` (+${s.linkedCount} linked)`));
+      }
     } else if (s.batchDocumentId != null) {
       linkedTd.textContent = `Batch #${s.batchId ?? '?'} — ${s.batchDocumentFilename || `doc #${s.batchDocumentId}`} (${s.batchDocumentStatus || 'unknown'})`;
     } else {
@@ -441,7 +444,8 @@ function openVoidModal(serialObj, triggerEl = null) {
   $('voidModalTitle').textContent = `Void serial ${serialObj.formatted}`;
   const parts = [`Scope: ${serialObj.scope} (#${serialObj.number}).`];
   if (serialObj.submissionId != null) {
-    parts.push(`Linked submission #${serialObj.submissionId} will also be marked void.`);
+    const extra = serialObj.linkedCount > 0 ? ` and ${serialObj.linkedCount} linked form${serialObj.linkedCount === 1 ? '' : 's'}` : '';
+    parts.push(`Linked submission #${serialObj.submissionId}${extra} will also be marked void.`);
   } else if (serialObj.batchDocumentId != null) {
     parts.push(`Batch document "${serialObj.batchDocumentFilename || `#${serialObj.batchDocumentId}`}" will show its serial as voided.`);
   }

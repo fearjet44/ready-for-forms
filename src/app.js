@@ -10,7 +10,7 @@ import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
 import { effectiveStageRoles, getOrgStageRoleOverrides } from './forms/org-settings.js';
 import { orgSettingsRoutes } from './forms/org-settings-routes.js';
-import { resolveSerialScheme } from './forms/serial.js';
+import { resolveSerialOwner, resolveSerialScheme } from './forms/serial.js';
 import { serialRoutes } from './forms/serial-routes.js';
 import { hasStages } from './forms/stages.js';
 import { stageRoutes } from './forms/stage-routes.js';
@@ -172,7 +172,8 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)$/,
       formRead(async (_ctx, [id]) => {
-        const { def, templateSha256 } = registry.get(id);
+        const form = registry.get(id);
+        const { def, templateSha256 } = form;
         let stages = def.stages;
         if (repo && hasStages(def)) {
           const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
@@ -180,9 +181,11 @@ export function createApp({ config, registry, repo = null, send, logger = consol
             s.rolesConfigurable ? { ...s, defaultRoles: s.roles, roles: effectiveStageRoles(def.id, s, overrides) } : s,
           );
         }
-        const out = stages !== def.stages ? { ...def, stages, templateSha256 } : { ...def, templateSha256 };
+        const linkedForms = registry.linkedChildren(id);
+        const out = { ...(stages !== def.stages ? { ...def, stages } : def), templateSha256, linkedForms };
         if (def.serial) {
-          const scheme = resolveSerialScheme(def, repo ? (await getOrgSerialSettings(repo)).scheme : null);
+          const ownerDef = resolveSerialOwner(form, registry).def;
+          const scheme = resolveSerialScheme(ownerDef, repo ? (await getOrgSerialSettings(repo)).scheme : null);
           return json(200, { ...out, serial: { ...def.serial, scheme } });
         }
         return json(200, out);
@@ -197,7 +200,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       'POST',
       /^\/api\/forms\/([a-z0-9-]+)\/render$/,
       formEdit(async ({ body }, [id]) => {
-        const out = await renderForm(registry.get(id), body);
+        const out = await renderForm(registry.get(id), body, new Date(), { repo });
         return pdf(out.pdf, out.filename);
       }),
     ],
@@ -212,6 +215,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
           body,
           config,
           repo,
+          registry,
           send,
           actorUserId: sessionAuth.user.id,
           signerName: sessionAuth.user.displayName,

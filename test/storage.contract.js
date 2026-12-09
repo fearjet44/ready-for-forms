@@ -1045,5 +1045,151 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal(chainReport.checkedStages, 2);
       });
     });
+
+    describe('linked forms & lockstep serials', () => {
+      it('links child to parent, allocates serial once in lockstep, filters by serial/exclude, and cascades void', async () => {
+        const pilot = await repo.createUser({ email: 'link-pilot@example.com', displayName: 'Link Pilot', role: 'pilot' });
+        await repo.upsertForm({ id: 'parent-log', title: 'Parent Log', version: 1, templateSha256: 'd'.repeat(64) });
+        await repo.upsertForm({ id: 'child-release', title: 'Child Release', version: 1, templateSha256: 'e'.repeat(64) });
+        await repo.configureSerialScope({ scope: 'N777LF', prefix: '7LF ', padding: 4, startNumber: 1 });
+
+        const parent = await repo.createSubmission({
+          formId: 'parent-log',
+          formVersion: 1,
+          templateSha256: 'd'.repeat(64),
+          userId: pilot.id,
+          tail: null,
+          status: 'draft',
+          data: {},
+        });
+
+        // Creating a linked child syncs tail onto an untailed parent draft and enforces uniqueChildForm + tail match
+        const child = await repo.createLinkedSubmission({
+          parentSubmissionId: parent.id,
+          expectedParentFormId: 'parent-log',
+          uniqueChildForm: true,
+          formId: 'child-release',
+          formVersion: 1,
+          templateSha256: 'e'.repeat(64),
+          userId: pilot.id,
+          tail: 'N777LF',
+          status: 'draft',
+          data: { tail: 'N777LF' },
+        });
+        assert.equal(child.parentSubmissionId, parent.id);
+        assert.equal((await repo.getSubmission(parent.id)).tail, 'N777LF');
+
+        await assert.rejects(
+          repo.createLinkedSubmission({
+            parentSubmissionId: parent.id,
+            expectedParentFormId: 'parent-log',
+            uniqueChildForm: true,
+            formId: 'child-release',
+            formVersion: 1,
+            templateSha256: 'e'.repeat(64),
+          }),
+          (e) => e.code === 'already_linked',
+        );
+        await assert.rejects(
+          repo.createLinkedSubmission({
+            parentSubmissionId: child.id,
+            formId: 'child-release',
+            formVersion: 1,
+            templateSha256: 'e'.repeat(64),
+          }),
+          (e) => e.code === 'nested_link',
+        );
+        await assert.rejects(
+          repo.createLinkedSubmission({
+            parentSubmissionId: parent.id,
+            expectedParentFormId: 'other-form',
+            formId: 'child-release',
+            formVersion: 1,
+            templateSha256: 'e'.repeat(64),
+          }),
+          (e) => e.code === 'wrong_parent_form',
+        );
+        await assert.rejects(
+          repo.createLinkedSubmission({
+            parentSubmissionId: parent.id,
+            formId: 'child-release',
+            formVersion: 1,
+            templateSha256: 'e'.repeat(64),
+            tail: 'N999XX',
+          }),
+          (e) => e.code === 'tail_mismatch',
+        );
+
+        // excludeWithChildForm omits parent that already has an active child-release
+        const availBefore = await repo.listSubmissions({ formId: 'parent-log', excludeWithChildForm: 'child-release' });
+        assert.equal(availBefore.some((s) => s.id === parent.id), false);
+
+        // Allocate serial via child first; parent inherits it without allocating a second number
+        const firstClaim = await repo.ensureSubmissionSerial({
+          submissionId: child.id,
+          scope: 'N777LF',
+          prefix: '7LF ',
+          padding: 4,
+          startNumber: 1,
+          issuedBy: pilot.id,
+        });
+        assert.equal(firstClaim.allocated, true);
+        assert.equal(firstClaim.rootSubmissionId, parent.id);
+        assert.equal(firstClaim.serial.formatted, '7LF 0001');
+
+        const secondClaim = await repo.ensureSubmissionSerial({
+          submissionId: parent.id,
+          scope: 'N777LF',
+          prefix: '7LF ',
+          padding: 4,
+          startNumber: 1,
+          issuedBy: pilot.id,
+        });
+        assert.equal(secondClaim.allocated, false);
+        assert.equal(secondClaim.serial.id, firstClaim.serial.id);
+        assert.equal((await repo.listSerials({ scope: 'N777LF' })).length, 1);
+
+        // Tail is locked once serial is issued, and neither parent nor child can be discarded via voidSubmission
+        await assert.rejects(
+          repo.updateSubmissionDraft({ id: child.id, tail: 'N888ZZ', data: { tail: 'N888ZZ' } }),
+          (e) => e.code === 'tail_locked',
+        );
+        await assert.rejects(repo.voidSubmission({ id: child.id, voidedBy: pilot.id }), (e) => e.code === 'has_serial');
+        await assert.rejects(repo.voidSubmission({ id: parent.id, voidedBy: pilot.id }), (e) => e.code === 'has_serial');
+
+        // Both parent and child appear when searching by serial, and listLinkedSubmissions returns the child
+        const bySerial = await repo.listSubmissions({ serial: '7LF 0001' });
+        assert.deepEqual(
+          bySerial.map((s) => s.id).sort((a, b) => a - b),
+          [parent.id, child.id],
+        );
+        const children = await repo.listLinkedSubmissions(parent.id);
+        assert.deepEqual(children.map((c) => c.id), [child.id]);
+
+        // Voiding the shared serial voids both parent and child with one reason & one submission.void audit entry
+        await repo.voidSerial({ scope: 'N777LF', number: 1, reason: 'Spoiled trip', voidedBy: pilot.id });
+        const voidedParent = await repo.getSubmission(parent.id);
+        const voidedChild = await repo.getSubmission(child.id);
+        assert.equal(voidedParent.status, 'void');
+        assert.equal(voidedParent.voidReason, 'Spoiled trip');
+        assert.equal(voidedChild.status, 'void');
+        assert.equal(voidedChild.voidReason, 'Spoiled trip');
+        assert.equal(voidedChild.serialStatus, 'void');
+
+        const voidAudit = await repo.listAudit({ entityType: 'serial', entityId: 'N777LF:1' });
+        const serialVoid = voidAudit.find((a) => a.action === 'serial.void');
+        assert.deepEqual(serialVoid.details.linkedSubmissionIds, [child.id]);
+        const subAudit = await repo.listAudit({ entityType: 'submission', entityId: parent.id });
+        assert.equal(subAudit.filter((a) => a.action === 'submission.void').length, 1);
+        assert.deepEqual(subAudit.find((a) => a.action === 'submission.void').details.linkedSubmissionIds, [child.id]);
+
+        // Discarding an unserialized parent draft cascades to its unsigned child draft
+        const p2 = await repo.createSubmission({ formId: 'parent-log', formVersion: 1, templateSha256: 'd'.repeat(64), tail: 'N777LF', status: 'draft', data: {} });
+        const c2 = await repo.createLinkedSubmission({ parentSubmissionId: p2.id, formId: 'child-release', formVersion: 1, templateSha256: 'e'.repeat(64), status: 'draft', data: {} });
+        await repo.voidSubmission({ id: p2.id, voidedBy: pilot.id });
+        assert.equal((await repo.getSubmission(p2.id)).status, 'void');
+        assert.equal((await repo.getSubmission(c2.id)).status, 'void');
+      });
+    });
   });
 }

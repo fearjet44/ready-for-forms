@@ -7,6 +7,7 @@
   "templateSha256": "c19eaa71e52a513e3f3c7e66c0a7451849220999d7de7175b4f00b89e1062e1e",
   "flatten": true,
   "retainPdf": true,
+  "drafts": true,
   "acroForm": {
     "fieldCount": 0,
     "note": "Template has an /AcroForm dictionary with an empty /Fields array and no widget annotations; all fields are overlays measured from the printed grid."

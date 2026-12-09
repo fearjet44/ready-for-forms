@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from './mail/deliver.js';
-import { DRAFT_SERIAL, issueSerial, serialDataErrors } from './forms/serial.js';
+import { isLinkedForm } from './forms/links.js';
+import { DRAFT_SERIAL, issueSerial, resolveSerialOwner, scopeDefaults, serialDataErrors, serialScopeFor } from './forms/serial.js';
 import { getOrgSerialSettings } from './forms/serial-settings.js';
 import { evaluateRules } from './forms/rules.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
-import { hasStages } from './forms/stages.js';
+import { hasStages, resolveInstanceStages } from './forms/stages.js';
 
 function rejectStaged(form) {
   if (hasStages(form.def)) {
@@ -15,11 +16,11 @@ function rejectStaged(form) {
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
-function check(form, body, { serialScheme = null } = {}) {
+function check(form, body, { serialScheme = null, serialOwnerDef = null } = {}) {
   const v = form.handler.validate(form, body.values);
   const r = validateRecipients(body.to);
   const errors = [...v.errors, ...r.errors];
-  if (v.ok) errors.push(...signErrors(form.def, v.data, body, { serialScheme }));
+  if (v.ok) errors.push(...signErrors(form.def, v.data, body, { serialScheme, serialOwnerDef }));
   if (errors.length) {
     throw Object.assign(new Error('Check: ' + errors.join(', ')), { status: 400, errors });
   }
@@ -27,22 +28,33 @@ function check(form, body, { serialScheme = null } = {}) {
 }
 
 /** Submitting is the sign action: forms with a signing stage need its signature, intent, and serial scope. */
-function signErrors(def, data, body, { serialScheme = null } = {}) {
+function signErrors(def, data, body, { serialScheme = null, serialOwnerDef = null } = {}) {
   const errors = [];
   errors.push(...evaluateRules(def, data));
   if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
   if (def.signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
-  return [...errors, ...serialDataErrors(def, data, { scheme: serialScheme })];
+  const ownerDef = serialOwnerDef || def;
+  return [...errors, ...(ownerDef?.serial ? serialDataErrors(ownerDef, data, { scheme: serialScheme }) : [])];
 }
 
-/** Validate and render without sending (preview). Serialized forms show the DRAFT stamp; no number is allocated. */
-export async function renderForm(form, body, submittedAt = new Date()) {
+/** Validate and render without sending (preview). Serialized forms show the DRAFT stamp (or inherited parent serial); no number is allocated. */
+export async function renderForm(form, body, submittedAt = new Date(), { repo = null } = {}) {
   rejectStaged(form);
   const v = form.handler.validate(form, body.values);
   if (!v.ok) throw Object.assign(new Error('Check: ' + v.errors.join(', ')), { status: 400, errors: v.errors });
   let pdf = await form.handler.buildPdf(form, v.data, submittedAt);
-  if (form.def.serial) pdf = await stampSerial(pdf, form.def.serial.stamp);
-  const serial = form.def.serial ? DRAFT_SERIAL : '';
+  let serial = form.def.serial ? DRAFT_SERIAL : '';
+  if (form.def.serial) {
+    let stampText = '';
+    if (repo && body?.parentSubmissionId) {
+      const parent = await repo.getSubmission(Number(body.parentSubmissionId));
+      if (parent?.serialStatus === 'issued') {
+        stampText = parent.serial;
+        serial = parent.serial;
+      }
+    }
+    pdf = await stampSerial(pdf, form.def.serial.stamp, stampText);
+  }
   return { pdf, filename: form.handler.message(form, { ...v.data, serial }).filename };
 }
 
@@ -58,6 +70,7 @@ export async function submitForm({
   body,
   config,
   repo = null,
+  registry = null,
   send,
   actorUserId = null,
   signerName = null,
@@ -66,9 +79,11 @@ export async function submitForm({
 }) {
   rejectStaged(form);
   const serialDef = form.def.serial;
-  if (serialDef && !repo) throw Object.assign(new Error('Serial numbers need a database'), { status: 503 });
+  const linked = isLinkedForm(form.def);
+  if ((serialDef || linked) && !repo) throw Object.assign(new Error('Serial numbers and linked forms need a database'), { status: 503 });
+  const serialOwner = serialDef ? resolveSerialOwner(form, registry) : null;
   const serialScheme = serialDef && repo ? (await getOrgSerialSettings(repo)).scheme : null;
-  const { data, to } = check(form, body, { serialScheme });
+  const { data, to } = check(form, body, { serialScheme, serialOwnerDef: serialOwner?.def || form.def });
   const signing = form.def.signing || null;
   if (signing?.requirePin && authService) {
     await authService.verifyUserPin(actorUserId, body.pin, {
@@ -89,35 +104,103 @@ export async function submitForm({
   let submission = null;
   if (repo) {
     const { tail, data: stored } = form.handler.record(form, data);
-    submission = await repo.createSubmission({
-      formId: form.def.id,
-      formVersion: form.def.version || 1,
-      templateSha256: form.templateSha256,
-      userId: actorUserId,
-      tail,
-      status: 'submitted',
-      data: stored,
-      pdfSha256: serialDef ? null : sha256(pdf),
-      signedPdf: serialDef ? null : retainPdf ? pdf : null,
-      signerName: effectiveSignerName,
-      signedAt: signedAtIso,
-      signatureIntent,
-      signatureSha256,
-    });
+    if (linked) {
+      const link = form.def.link;
+      let parentId = body?.parentSubmissionId != null && body.parentSubmissionId !== '' ? Number(body.parentSubmissionId) : null;
+      if (parentId == null) {
+        if (!link.autoCreateParent) {
+          throw Object.assign(new Error(`${form.def.title} must be linked to an existing ${link.parentForm} record`), { status: 400, code: 'parent_required', expose: true });
+        }
+        const parentForm = registry ? registry.get(link.parentForm) : null;
+        if (!parentForm) throw new Error(`Parent form "${link.parentForm}" is not registered`);
+        const parentStages = resolveInstanceStages(parentForm.def);
+        const parentScopeField = parentForm.def.serial?.scopeField || 'tail';
+        const parentData = tail && parentForm.fieldsByName.has(parentScopeField) ? { [parentScopeField]: tail } : {};
+        const parent = await repo.createSubmission({
+          formId: parentForm.def.id,
+          formVersion: parentForm.def.version || 1,
+          templateSha256: parentForm.templateSha256,
+          userId: actorUserId,
+          tail,
+          status: 'draft',
+          data: parentData,
+          stageCount: parentStages.stages.length,
+          currentStageIndex: 0,
+          currentStageId: parentStages.stages[0].id,
+        });
+        await repo.appendAudit({
+          actorUserId,
+          action: 'submission.draft_created',
+          entityType: 'submission',
+          entityId: parent.id,
+          details: { formId: parentForm.def.id, stageId: parentStages.stages[0].id, autoCreatedFor: form.def.id },
+        });
+        parentId = parent.id;
+      }
+      submission = await repo.createLinkedSubmission({
+        parentSubmissionId: parentId,
+        expectedParentFormId: link.parentForm,
+        uniqueChildForm: (link.cardinality || 'many') === 'one',
+        formId: form.def.id,
+        formVersion: form.def.version || 1,
+        templateSha256: form.templateSha256,
+        userId: actorUserId,
+        tail,
+        status: 'submitted',
+        data: stored,
+        signerName: effectiveSignerName,
+        signedAt: signedAtIso,
+        signatureIntent,
+        signatureSha256,
+      });
+    } else {
+      submission = await repo.createSubmission({
+        formId: form.def.id,
+        formVersion: form.def.version || 1,
+        templateSha256: form.templateSha256,
+        userId: actorUserId,
+        tail,
+        status: 'submitted',
+        data: stored,
+        pdfSha256: serialDef ? null : sha256(pdf),
+        signedPdf: serialDef ? null : retainPdf ? pdf : null,
+        signerName: effectiveSignerName,
+        signedAt: signedAtIso,
+        signatureIntent,
+        signatureSha256,
+      });
+    }
   }
 
   let serial = null;
+  let allocatedSerial = false;
   if (serialDef) {
-    serial = await issueSerial(repo, form.def, data, {
-      submissionId: submission.id,
-      issuedBy: actorUserId,
-      scheme: serialScheme,
-    });
+    if (serialDef.inheritFromParent) {
+      const scope = serialScopeFor(serialOwner.def, data, { scheme: serialScheme });
+      const claimed = await repo.ensureSubmissionSerial({
+        submissionId: submission.id,
+        scope,
+        ...scopeDefaults(serialOwner.def, scope),
+        issuedBy: actorUserId,
+        syncTail: submission.tail,
+      });
+      serial = claimed.serial;
+      allocatedSerial = claimed.allocated;
+    } else {
+      serial = await issueSerial(repo, form.def, data, {
+        submissionId: submission.id,
+        issuedBy: actorUserId,
+        scheme: serialScheme,
+      });
+      allocatedSerial = true;
+    }
     try {
       pdf = await stampSerial(pdf, serialDef.stamp, serial.formatted);
     } catch (err) {
       // The number stays on record (never reused); voiding explains why it has no PDF.
-      await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF stamp failed after issue', voidedBy: actorUserId }).catch(() => {});
+      if (allocatedSerial) {
+        await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF stamp failed after issue', voidedBy: actorUserId }).catch(() => {});
+      }
       await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
       throw err;
     }
@@ -167,6 +250,7 @@ export async function submitForm({
       pdfSha256,
       serial: serial?.formatted ?? null,
       submissionId: submission?.id ?? null,
+      parentSubmissionId: submission?.parentSubmissionId ?? null,
       ...(signing ? { signerName: effectiveSignerName, signedAt: signedAtIso, signatureSha256 } : {}),
       pdfBase64: pdf.toString('base64'),
     },

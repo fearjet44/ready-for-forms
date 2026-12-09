@@ -59,7 +59,7 @@ function openVoidModal(record, triggerEl = null) {
   setMsg($('voidModalMsg'), '', '');
   $('voidModalTitle').textContent = hasSerial ? `Void serial ${record.serial}` : `Void record #${record.id}`;
   $('voidModalDesc').textContent = hasSerial
-    ? `Scope: ${record.serialScope} (#${record.serialNumber}). Record #${record.id} will also be marked void.`
+    ? `Scope: ${record.serialScope} (#${record.serialNumber}). Record #${record.id} and any linked forms sharing this serial will also be marked void.`
     : `Form: ${record.formTitle || record.formId}. This record will be permanently marked void.`;
   $('voidModalSubmitBtn').textContent = hasSerial ? 'Void serial permanently' : 'Void record permanently';
   $('voidModalSubmitBtn').disabled = false;
@@ -208,13 +208,16 @@ async function openDetail(id) {
     const res = await authFetch(`/api/records/${id}`);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return setMsg($('recordsMsg'), 'err', body.error || 'Could not load record');
-    renderDetail(body.record, body.audit || [], body.stages || [], body.stageVerification || null);
+    renderDetail(body.record, body.audit || [], body.stages || [], body.stageVerification || null, {
+      parent: body.parent || null,
+      linked: body.linked || [],
+    });
   } catch (err) {
     if (!err.authRequired) setMsg($('recordsMsg'), 'err', err.message);
   }
 }
 
-function renderDetail(record, audit, stages = [], stageVerification = null) {
+function renderDetail(record, audit, stages = [], stageVerification = null, { parent = null, linked = [] } = {}) {
   activeDetailId = record.id;
   $('detailTitle').textContent = `Record #${record.id} — ${record.formTitle || record.formId}`;
   const dlBtn = $('detailDownloadBtn');
@@ -270,6 +273,55 @@ function renderDetail(record, audit, stages = [], stageVerification = null) {
     val.textContent = value;
     box.append(lbl, val);
     meta.append(box);
+  }
+
+  const linkedSection = $('detailLinkedSection');
+  const linkedBody = $('detailLinkedBody');
+  linkedBody.replaceChildren();
+  const related = parent ? [parent] : linked;
+  if (related.length > 0) {
+    linkedSection.hidden = false;
+    $('detailLinkedTitle').textContent = parent ? 'Linked Parent Record' : 'Linked Child Forms';
+    for (const rel of related) {
+      const tr = document.createElement('tr');
+      const actTd = document.createElement('td');
+      actTd.className = 'row-actions';
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'secondary small';
+      viewBtn.textContent = 'Details';
+      viewBtn.addEventListener('click', () => openDetail(rel.id));
+      actTd.append(viewBtn);
+      if ((rel.status === 'draft' || rel.status === 'in_progress') && canContinueInstance(currentUser)) {
+        const contBtn = document.createElement('button');
+        contBtn.type = 'button';
+        contBtn.className = 'secondary small';
+        contBtn.textContent = 'Continue';
+        contBtn.addEventListener('click', () => {
+          location.assign(`/fill.html?form=${encodeURIComponent(rel.formId)}&instance=${encodeURIComponent(rel.id)}`);
+        });
+        actTd.append(contBtn);
+      }
+      if (rel.hasPdf) {
+        const pdfBtn = document.createElement('button');
+        pdfBtn.type = 'button';
+        pdfBtn.className = 'small';
+        pdfBtn.textContent = 'PDF';
+        pdfBtn.addEventListener('click', () => downloadPdf(rel.id));
+        actTd.append(pdfBtn);
+      }
+      tr.append(
+        cell(String(rel.id), 'mono'),
+        cell(rel.formTitle || rel.formId),
+        cell(rel.tail || '—', 'mono'),
+        cell(rel.serial ? `${rel.serial}${rel.serialStatus === 'void' ? ' (void)' : ''}` : '—', 'mono'),
+        pillCell(rel.status, statusPillKind(rel.status)),
+        actTd,
+      );
+      linkedBody.append(tr);
+    }
+  } else {
+    linkedSection.hidden = true;
   }
 
   const stagesSection = $('detailStagesSection');
@@ -436,13 +488,15 @@ $('voidModalForm').addEventListener('submit', async (e) => {
     }
     const v = parsed.data.serial;
     const sub = parsed.data.submission;
+    const linkedSubs = parsed.data.linkedSubmissions || [];
     closeVoidModal();
     await loadRecords();
     if (refreshId != null && !$('detailCard').hidden) {
       await openDetail(refreshId);
     }
+    const linkedNote = linkedSubs.length ? ` (plus ${linkedSubs.length} linked form${linkedSubs.length === 1 ? '' : 's'})` : '';
     const okMsg = v
-      ? `Voided serial ${v.formatted} permanently. Reason: "${v.voidReason}".`
+      ? `Voided serial ${v.formatted} permanently${linkedNote}. Reason: "${v.voidReason}".`
       : `Voided record #${sub.id} permanently. Reason: "${sub.voidReason}".`;
     setMsg($('recordsMsg'), 'ok', okMsg, { scroll: true });
   } catch (err) {

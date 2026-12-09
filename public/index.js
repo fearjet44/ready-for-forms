@@ -27,7 +27,8 @@ async function init() {
         h.textContent = inst.tail ? `${inst.formTitle} — ${inst.tail}` : inst.formTitle;
         const p = document.createElement('div');
         p.className = 'card-desc';
-        p.textContent = `${inst.serial || 'DRAFT'} · ${instanceProgressText(inst)}`;
+        const linkHint = inst.parentSubmissionId != null ? ` · Linked to #${inst.parentSubmissionId}` : '';
+        p.textContent = `${inst.serial || 'DRAFT'} · ${instanceProgressText(inst)}${linkHint}`;
         const meta = document.createElement('div');
         meta.className = 'meta';
         meta.textContent = 'Continue →';
@@ -49,8 +50,9 @@ async function init() {
     p.textContent = f.description;
     const meta = document.createElement('div');
     meta.className = 'meta';
-    const stageSuffix = f.stageCount > 1 ? ` · ${f.stageCount} stages` : '';
-    meta.textContent = `${f.fieldCount} fields · v${f.version}${stageSuffix} →`;
+    const stageSuffix = f.stageCount > 1 ? ` · ${f.stageCount} stages` : f.drafts ? ' · drafts' : '';
+    const linkSuffix = f.link ? ' · Linked' : '';
+    meta.textContent = `${f.fieldCount} fields · v${f.version}${stageSuffix}${linkSuffix} →`;
     a.append(h, p, meta);
     list.append(a);
   }

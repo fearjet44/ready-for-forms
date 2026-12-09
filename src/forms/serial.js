@@ -31,6 +31,22 @@ export function serialConfigErrors(def) {
   if (s === undefined) return [];
   const errors = [];
   if (!s || typeof s !== 'object') return ['serial must be an object'];
+  if (s.inheritFromParent !== undefined && typeof s.inheritFromParent !== 'boolean') {
+    errors.push('serial.inheritFromParent must be a boolean');
+  }
+  const rect = s.stamp?.rect;
+  if (!Array.isArray(rect) || rect.length !== 4 || rect.some((n) => typeof n !== 'number')) {
+    errors.push('serial.stamp.rect must be [x, y, width, height]');
+  }
+  if (s.inheritFromParent === true) {
+    if (!def.link || (def.link.serialMode ?? 'inherit') !== 'inherit') {
+      errors.push('serial.inheritFromParent requires link with serialMode "inherit"');
+    }
+    for (const key of ['prefix', 'padding', 'startNumber', 'scheme', 'scopeField']) {
+      if (s[key] !== undefined) errors.push(`serial.${key} cannot be set when serial.inheritFromParent is true`);
+    }
+    return errors;
+  }
   if (s.scheme !== undefined && !SERIAL_SCHEMES.includes(s.scheme)) {
     errors.push(`serial.scheme must be one of ${SERIAL_SCHEMES.join(', ')}`);
   }
@@ -42,11 +58,15 @@ export function serialConfigErrors(def) {
   } catch (err) {
     errors.push(`serial: ${err.message}`);
   }
-  const rect = s.stamp?.rect;
-  if (!Array.isArray(rect) || rect.length !== 4 || rect.some((n) => typeof n !== 'number')) {
-    errors.push('serial.stamp.rect must be [x, y, width, height]');
-  }
   return errors;
+}
+
+/** Return the form whose `serial` block owns the counter (the parent form when `inheritFromParent` is true). */
+export function resolveSerialOwner(form, registry = null) {
+  if (!form?.def?.serial?.inheritFromParent) return form;
+  const parentId = form.def.link?.parentForm;
+  if (!parentId || !registry) return form;
+  return registry.get(parentId);
 }
 
 /**

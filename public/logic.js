@@ -49,9 +49,32 @@ export function forcedValues(field, checked) {
 export const DRAFT_SERIAL = 'DRAFT';
 export const serialStampText = (serial) => serial || DRAFT_SERIAL;
 
-// Multi-stage form helpers (pure; shared by fill, index, and records pages).
+// Multi-stage & draftable/linked form helpers (pure; shared by fill, index, and records pages).
 export function hasFormStages(def) {
   return Array.isArray(def?.stages) && def.stages.length > 0;
+}
+
+export function isDraftableForm(def) {
+  return hasFormStages(def) || def?.drafts === true || Boolean(def?.link);
+}
+
+export function isLinkedChildForm(def) {
+  return Boolean(def?.link && typeof def.link === 'object');
+}
+
+export function serialNoteText({ serial, inherited = false, signed = false } = {}) {
+  if (!serial) return 'issued when signed';
+  if (inherited && !signed) return 'shared with linked form';
+  return 'issued at signing';
+}
+
+export function linkedRecordSummary(item) {
+  if (!item) return '';
+  const parts = [`${item.formTitle || item.formId} #${item.id}`];
+  if (item.tail) parts.push(item.tail);
+  parts.push(item.serial || 'DRAFT');
+  parts.push(item.status);
+  return parts.join(' · ');
 }
 
 export function stageFieldMap(def) {

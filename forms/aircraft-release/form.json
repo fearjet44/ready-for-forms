@@ -1,0 +1,89 @@
+{
+  "id": "aircraft-release",
+  "title": "Aircraft Release & Acceptance",
+  "description": "Flight release and PIC airworthiness acceptance linked 1:1 to a Tech Log Form 1 page with a shared lockstep serial.",
+  "version": 1,
+  "template": "template.pdf",
+  "templateSha256": "cd9df63e8df4b9fec4ff0e8288542612831fe3eb36d130132aae7873278f5b7d",
+  "flatten": true,
+  "retainPdf": true,
+  "drafts": true,
+  "link": {
+    "parentForm": "tech-log-form1",
+    "cardinality": "one",
+    "serialMode": "inherit",
+    "autoCreateParent": true,
+    "copyFromParent": {
+      "tail": "tail",
+      "leg1_date": "flight_date",
+      "leg1_origin": "origin",
+      "leg1_destination": "destination",
+      "leg1_pic": "pic"
+    }
+  },
+  "email": {
+    "subject": "Aircraft Release - {tail} - {serial} - {flight_date}",
+    "body": "Attached is signed Aircraft Release & Acceptance {serial} for {tail} ({flight_date}).",
+    "filename": "aircraft-release-{tail}-{serial}-{flight_date}.pdf"
+  },
+  "signing": {
+    "field": "accept_signature",
+    "title": "Accept Aircraft",
+    "requirePin": true,
+    "intent": "I certify that I have reviewed the aircraft status, discrepancies, open MEL items, fuel, and flight assignment, and I accept this aircraft as airworthy for the planned flight."
+  },
+  "serial": {
+    "inheritFromParent": true,
+    "stamp": {
+      "page": 0,
+      "rect": [448, 728, 128, 22]
+    }
+  },
+  "sections": [
+    { "id": "flight", "title": "Flight & Crew Assignment" },
+    { "id": "airworthiness", "title": "Airworthiness, Discrepancy & MEL Review" },
+    { "id": "fuel", "title": "Fuel & Servicing" },
+    { "id": "remarks", "title": "Release Notes & Remarks" },
+    { "id": "acceptance", "title": "Pilot in Command Acceptance" }
+  ],
+  "fields": [
+    { "name": "tail", "label": "Aircraft Tail #", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "flight_date", "label": "Flight Date", "type": "input", "widget": "date", "source": "acroform", "section": "flight", "required": true },
+    {
+      "name": "regulation",
+      "label": "Operation (91 / 135)",
+      "type": "input",
+      "widget": "select",
+      "source": "acroform",
+      "section": "flight",
+      "required": true,
+      "options": [
+        { "value": "", "label": "— Select —" },
+        { "value": "91", "label": "Part 91" },
+        { "value": "135", "label": "Part 135" }
+      ]
+    },
+    { "name": "trip_number", "label": "Trip / Dispatch #", "type": "input", "widget": "text", "source": "acroform", "section": "flight" },
+    { "name": "origin", "label": "Origin (ICAO)", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "destination", "label": "Destination (ICAO)", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "pic", "label": "PIC", "type": "input", "widget": "text", "source": "acroform", "section": "flight", "required": true },
+    { "name": "sic", "label": "SIC", "type": "input", "widget": "text", "source": "acroform", "section": "flight" },
+    { "name": "dispatcher", "label": "Released By (Dispatch / MX)", "type": "input", "widget": "text", "source": "acroform", "section": "flight" },
+
+    { "name": "discrepancies_reviewed", "label": "Aircraft logbook & open discrepancies reviewed", "type": "input", "widget": "checkbox", "source": "acroform", "section": "airworthiness", "required": true },
+    { "name": "mel_reviewed", "label": "Open MEL / CDL deferrals & limitations reviewed", "type": "input", "widget": "checkbox", "source": "acroform", "section": "airworthiness", "required": true },
+    { "name": "weather_notams_reviewed", "label": "Weather, NOTAMs & TFRs reviewed for route", "type": "input", "widget": "checkbox", "source": "acroform", "section": "airworthiness", "required": true },
+    { "name": "weight_balance_verified", "label": "Weight & balance and performance verified", "type": "input", "widget": "checkbox", "source": "acroform", "section": "airworthiness", "required": true },
+    { "name": "open_mel_items", "label": "Open MEL / Deferred Items & Operational Limitations", "type": "input", "widget": "multiline", "source": "acroform", "section": "airworthiness" },
+
+    { "name": "fuel_on_board", "label": "Fuel On Board (lbs)", "type": "input", "widget": "text", "source": "acroform", "section": "fuel", "required": true },
+    { "name": "fuel_required", "label": "Fuel Required (lbs)", "type": "input", "widget": "text", "source": "acroform", "section": "fuel" },
+    { "name": "fuel_added", "label": "Fuel Added (gal / lbs)", "type": "input", "widget": "text", "source": "acroform", "section": "fuel" },
+    { "name": "anti_ice_fluid", "label": "De-Ice / Anti-Ice", "type": "input", "widget": "text", "source": "acroform", "section": "fuel" },
+
+    { "name": "remarks", "label": "Remarks / Special Instructions", "type": "input", "widget": "multiline", "source": "acroform", "section": "remarks" },
+
+    { "name": "accept_signature", "label": "PIC Acceptance Signature", "type": "input", "widget": "signature", "source": "acroform", "section": "acceptance" },
+    { "name": "accept_date", "label": "Acceptance Date", "type": "input", "widget": "date", "source": "acroform", "section": "acceptance", "required": true }
+  ]
+}

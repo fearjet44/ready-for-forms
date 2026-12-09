@@ -696,14 +696,15 @@ export class SqliteRepository {
     stageCount = 1,
     currentStageIndex = 0,
     currentStageId = null,
+    parentSubmissionId = null,
   }) {
     assertStatus(status);
     const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
     return this.wrap(() =>
       mapSubmission(
         this.get(
-          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${SUBMISSION_RETURNING}`,
+          `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id, parent_submission_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${SUBMISSION_RETURNING}`,
           formId,
           formVersion,
           templateSha256,
@@ -720,6 +721,7 @@ export class SqliteRepository {
           stageCount,
           currentStageIndex,
           currentStageId,
+          parentSubmissionId,
         ),
       ),
     );
@@ -729,7 +731,7 @@ export class SqliteRepository {
     return mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, id)) || null;
   }
 
-  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, limit = 100, offset = 0 } = {}) {
+  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, parentSubmissionId = null, excludeWithChildForm = null, limit = 100, offset = 0 } = {}) {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
     const safeOffset = Math.max(0, Number(offset) || 0);
     return this.all(
@@ -737,10 +739,12 @@ export class SqliteRepository {
        WHERE (?1 IS NULL OR s.form_id = ?1)
          AND (?2 IS NULL OR upper(s.tail) = upper(?2))
          AND (?3 IS NULL OR s.status = ?3)
-         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = s.id AND upper(ser.formatted) LIKE '%' || upper(?4) || '%'))
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) AND upper(ser.formatted) LIKE '%' || upper(?4) || '%'))
          AND (?5 IS NULL OR s.created_at >= ?5)
          AND (?6 IS NULL OR s.created_at <= ?6)
          AND (?9 = 0 OR s.status IN (${OPEN_SUBMISSION_STATUSES.map((x) => `'${x}'`).join(', ')}))
+         AND (?10 IS NULL OR s.parent_submission_id = ?10)
+         AND (?11 IS NULL OR NOT EXISTS (SELECT 1 FROM submissions ch WHERE ch.parent_submission_id = s.id AND ch.form_id = ?11 AND ch.status <> 'void'))
        ORDER BY s.created_at DESC, s.id DESC LIMIT ?7 OFFSET ?8`,
       formId || null,
       tail ? String(tail).trim() : null,
@@ -751,7 +755,120 @@ export class SqliteRepository {
       safeLimit,
       safeOffset,
       open ? 1 : 0,
+      parentSubmissionId != null ? Number(parentSubmissionId) : null,
+      excludeWithChildForm || null,
     ).map(mapSubmission);
+  }
+
+  async listLinkedSubmissions(parentSubmissionId) {
+    return this.all(`${SUBMISSION_SELECT} WHERE s.parent_submission_id = ? ORDER BY s.id ASC`, Number(parentSubmissionId)).map(mapSubmission);
+  }
+
+  async createLinkedSubmission({
+    parentSubmissionId,
+    expectedParentFormId = null,
+    uniqueChildForm = false,
+    formId,
+    formVersion,
+    templateSha256,
+    userId = null,
+    tail = null,
+    status = 'draft',
+    data = {},
+    signerName = null,
+    signedAt = null,
+    signatureIntent = null,
+    signatureSha256 = null,
+    stageCount = 1,
+    currentStageIndex = 0,
+    currentStageId = null,
+  }) {
+    assertStatus(status);
+    return this.tx(() => {
+      const parent = this.lockSubmission(Number(parentSubmissionId));
+      if (parent.parent_submission_id != null) {
+        throw new StorageError('Cannot link a form to another linked child form', { code: 'nested_link', status: 400 });
+      }
+      if (expectedParentFormId && parent.form_id !== expectedParentFormId) {
+        throw new StorageError(`Parent record must be ${expectedParentFormId}`, { code: 'wrong_parent_form', status: 400 });
+      }
+      if (parent.status === 'void') {
+        throw new StorageError('Cannot link to a voided parent record', { code: 'parent_void', status: 409 });
+      }
+      const serialRows = this.all('SELECT status FROM serials WHERE submission_id = ? ORDER BY id DESC', parent.id);
+      if (serialRows.some((r) => r.status === 'void') && !serialRows.some((r) => r.status === 'issued')) {
+        throw new StorageError("This record's serial was voided; it cannot be linked", { code: 'serial_void', status: 409 });
+      }
+      if (uniqueChildForm) {
+        const dup = this.get(
+          `SELECT id FROM submissions WHERE parent_submission_id = ? AND form_id = ? AND status <> 'void' LIMIT 1`,
+          parent.id,
+          formId,
+        );
+        if (dup) {
+          throw new StorageError('This record already has an active linked form of this type', { code: 'already_linked', status: 409 });
+        }
+      }
+      const cleanTail = tail != null && String(tail).trim() !== '' ? String(tail).trim() : null;
+      const parentTail = parent.tail != null && String(parent.tail).trim() !== '' ? String(parent.tail).trim() : null;
+      if (parentTail && cleanTail && parentTail.toUpperCase() !== cleanTail.toUpperCase()) {
+        throw new StorageError(`Tail "${cleanTail}" does not match parent tail "${parentTail}"`, { code: 'tail_mismatch', status: 400 });
+      }
+      const effectiveTail = cleanTail || parentTail || null;
+      if (parent.status === 'draft' && !parentTail && effectiveTail) {
+        const pData = typeof parent.data === 'string' ? JSON.parse(parent.data) : { ...(parent.data || {}) };
+        if (!pData.tail) pData.tail = effectiveTail;
+        this.db.prepare(`UPDATE submissions SET tail = ?, data = ?, updated_at = ${NOW} WHERE id = ?`).run(effectiveTail, JSON.stringify(pData), parent.id);
+      }
+      const inserted = this.get(
+        `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id, parent_submission_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        formId,
+        formVersion,
+        templateSha256,
+        userId,
+        effectiveTail,
+        status,
+        JSON.stringify(data),
+        signerName,
+        signedAt,
+        signatureIntent,
+        signatureSha256,
+        stageCount,
+        currentStageIndex,
+        currentStageId,
+        parent.id,
+      );
+      return mapSubmission(this.get(`${SUBMISSION_SELECT} WHERE s.id = ?`, inserted.id));
+    });
+  }
+
+  async ensureSubmissionSerial({ submissionId, scope, prefix = '', padding = 5, startNumber = 1, issuedBy = null, syncTail = null }) {
+    const s = normalizeScope(scope);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    return this.tx(() => {
+      const { target, root } = this.lockSubmissionWithRoot(Number(submissionId));
+      if (root.status === 'void' || target.status === 'void') {
+        throw new StorageError("This record's serial was voided; it cannot be signed further", { code: 'serial_void', status: 409 });
+      }
+      const existing = this.all('SELECT * FROM serials WHERE submission_id = ? ORDER BY id DESC', root.id);
+      const issued = existing.find((r) => r.status === 'issued');
+      if (issued) {
+        return { serial: mapSerial(issued), allocated: false, rootSubmissionId: Number(root.id) };
+      }
+      if (existing.some((r) => r.status === 'void')) {
+        throw new StorageError("This record's serial was voided; it cannot be signed further", { code: 'serial_void', status: 409 });
+      }
+      const cleanSyncTail = syncTail != null && String(syncTail).trim() !== '' ? String(syncTail).trim() : null;
+      if (cleanSyncTail && root.status === 'draft' && !root.tail) {
+        const rData = typeof root.data === 'string' ? JSON.parse(root.data) : { ...(root.data || {}) };
+        if (!rData.tail) rData.tail = cleanSyncTail;
+        this.db.prepare(`UPDATE submissions SET tail = ?, data = ?, updated_at = ${NOW} WHERE id = ?`).run(cleanSyncTail, JSON.stringify(rData), root.id);
+      }
+      this.ensureScopeIn(s, settings, issuedBy);
+      const serial = this.allocateIn({ scope: s, submissionId: Number(root.id), issuedBy });
+      return { serial, allocated: true, rootSubmissionId: Number(root.id) };
+    });
   }
 
   async setSubmissionStatus(id, status) {
@@ -783,16 +900,43 @@ export class SqliteRepository {
 
   lockSubmission(id) {
     // BEGIN IMMEDIATE already holds the write lock for the whole transaction.
-    const row = this.get('SELECT id, form_id, status, tail, stage_count, current_stage_index, current_stage_id FROM submissions WHERE id = ?', id);
+    const row = this.get('SELECT id, form_id, status, tail, data, stage_count, current_stage_index, current_stage_id, parent_submission_id FROM submissions WHERE id = ?', id);
     if (!row) throw notFound('Submission', id);
     return row;
   }
 
+  lockSubmissionWithRoot(id) {
+    const target = this.lockSubmission(id);
+    if (target.parent_submission_id != null) {
+      return { target, root: this.lockSubmission(Number(target.parent_submission_id)) };
+    }
+    return { target, root: target };
+  }
+
   async updateSubmissionDraft({ id, tail, data, actorUserId = null }) {
     return this.tx(() => {
-      const locked = this.lockSubmission(id);
+      const { target: locked, root } = this.lockSubmissionWithRoot(id);
       if (!['draft', 'in_progress'].includes(locked.status)) {
         throw new StorageError(`Submission ${id} is ${locked.status} and can no longer be edited`, { code: 'not_editable', status: 409 });
+      }
+      const cleanTail = tail !== undefined && tail !== null && String(tail).trim() !== '' ? String(tail).trim() : null;
+      if (tail !== undefined && locked.tail) {
+        if (this.get("SELECT 1 AS x FROM serials WHERE submission_id = ? AND status = 'issued' LIMIT 1", root.id)) {
+          if (!cleanTail || cleanTail.toUpperCase() !== String(locked.tail).trim().toUpperCase()) {
+            throw new StorageError('Tail cannot be changed after a serial has been issued', { code: 'tail_locked', status: 409 });
+          }
+        }
+      }
+      if (locked.parent_submission_id != null && cleanTail) {
+        const parentTail = root.tail != null && String(root.tail).trim() !== '' ? String(root.tail).trim() : null;
+        if (parentTail && parentTail.toUpperCase() !== cleanTail.toUpperCase()) {
+          throw new StorageError(`Tail "${cleanTail}" does not match parent tail "${parentTail}"`, { code: 'tail_mismatch', status: 400 });
+        }
+        if (root.status === 'draft' && !parentTail) {
+          const pData = typeof root.data === 'string' ? JSON.parse(root.data) : { ...(root.data || {}) };
+          if (!pData.tail) pData.tail = cleanTail;
+          this.db.prepare(`UPDATE submissions SET tail = ?, data = ?, updated_at = ${NOW} WHERE id = ?`).run(cleanTail, JSON.stringify(pData), root.id);
+        }
       }
       const setTail = locked.status === 'draft' && tail !== undefined;
       this.db
@@ -990,12 +1134,23 @@ export class SqliteRepository {
 
   async voidSubmission({ id, reason = null, voidedBy = null }) {
     return this.tx(() => {
-      const locked = this.lockSubmission(id);
+      const { target: locked, root } = this.lockSubmissionWithRoot(id);
       if (locked.status === 'void') throw new StorageError(`Submission ${id} is already void`, { code: 'already_void', status: 409 });
       const draft = locked.status === 'draft';
       const trimmed = normalizeVoidReason(reason, { required: !draft });
-      if (this.get("SELECT 1 AS x FROM serials WHERE submission_id = ? AND status = 'issued' LIMIT 1", id)) {
+      if (this.get("SELECT 1 AS x FROM serials WHERE submission_id = ? AND status = 'issued' LIMIT 1", root.id)) {
         throw new StorageError('This record has an issued serial; void the serial instead', { code: 'has_serial', status: 409 });
+      }
+      if (locked.parent_submission_id == null) {
+        const children = this.all("SELECT id, status FROM submissions WHERE parent_submission_id = ? AND status <> 'void'", locked.id);
+        if (children.some((ch) => ch.status !== 'draft')) {
+          throw new StorageError('Cannot discard a draft that has signed linked forms', { code: 'has_signed_children', status: 409 });
+        }
+        if (children.length) {
+          this.db
+            .prepare(`UPDATE submissions SET status = 'void', void_reason = ?, voided_at = ${NOW}, voided_by = ?, updated_at = ${NOW} WHERE parent_submission_id = ? AND status = 'draft'`)
+            .run(trimmed, voidedBy, locked.id);
+        }
       }
       this.db
         .prepare(`UPDATE submissions SET status = 'void', void_reason = ?, voided_at = ${NOW}, voided_by = ?, updated_at = ${NOW} WHERE id = ?`)
@@ -1151,6 +1306,19 @@ export class SqliteRepository {
         existing.id,
       );
       const serial = mapSerial(row);
+      let linkedSubmissionIds = [];
+      if (serial.submissionId != null) {
+        const voidedSubs = this.all(
+          `UPDATE submissions SET status = 'void', void_reason = ?, voided_at = ${NOW}, voided_by = ?, updated_at = ${NOW}
+           WHERE (id = ? OR parent_submission_id = ?) AND status <> 'void'
+           RETURNING id`,
+          serial.voidReason,
+          voidedBy,
+          serial.submissionId,
+          serial.submissionId,
+        );
+        linkedSubmissionIds = voidedSubs.map((r) => Number(r.id)).filter((rid) => rid !== serial.submissionId);
+      }
       this.insertAudit({
         actorUserId: voidedBy,
         action: 'serial.void',
@@ -1160,22 +1328,23 @@ export class SqliteRepository {
           formatted: serial.formatted,
           reason: serial.voidReason,
           ...(serial.submissionId != null ? { submissionId: serial.submissionId } : {}),
+          ...(linkedSubmissionIds.length ? { linkedSubmissionIds } : {}),
           ...(serial.batchDocumentId != null ? { batchDocumentId: serial.batchDocumentId } : {}),
         },
       });
       if (serial.submissionId != null) {
-        this.db
-          .prepare(
-            `UPDATE submissions SET status = 'void', void_reason = ?, voided_at = ${NOW}, voided_by = ?, updated_at = ${NOW}
-             WHERE id = ? AND status <> 'void'`,
-          )
-          .run(serial.voidReason, voidedBy, serial.submissionId);
         this.insertAudit({
           actorUserId: voidedBy,
           action: 'submission.void',
           entityType: 'submission',
           entityId: String(serial.submissionId),
-          details: { serial: serial.formatted, scope: serial.scope, number: serial.number, reason: serial.voidReason },
+          details: {
+            serial: serial.formatted,
+            scope: serial.scope,
+            number: serial.number,
+            reason: serial.voidReason,
+            ...(linkedSubmissionIds.length ? { linkedSubmissionIds } : {}),
+          },
         });
       }
       if (serial.batchDocumentId != null) {

@@ -30,7 +30,7 @@ function defaultFormSerialDef(registry) {
   if (registry) {
     for (const entry of registry.list()) {
       const def = registry.get(entry.id)?.def;
-      if (def?.serial) return def;
+      if (def?.serial && !def.serial.inheritFromParent) return def;
     }
   }
   return { serial: { prefix: '{tail:3} ', padding: 6, startNumber: 1 } };
@@ -177,11 +177,16 @@ export function serialRoutes({ repo, registry, requireAuth }) {
         }
         const serial = await repo.voidSerial({ scope, number, reason, voidedBy: auth.user.id });
         let submission = null;
+        let linkedSubmissions = [];
         if (serial.submissionId != null) {
-          const sub = await repo.getSubmission(serial.submissionId);
+          const [sub, children] = await Promise.all([
+            repo.getSubmission(serial.submissionId),
+            repo.listLinkedSubmissions(serial.submissionId),
+          ]);
           if (sub) {
             submission = {
               id: sub.id,
+              formId: sub.formId,
               status: sub.status,
               serial: sub.serial,
               serialStatus: sub.serialStatus,
@@ -191,9 +196,16 @@ export function serialRoutes({ repo, registry, requireAuth }) {
               serialVoidedAt: sub.serialVoidedAt,
             };
           }
+          linkedSubmissions = children.map((ch) => ({
+            id: ch.id,
+            formId: ch.formId,
+            status: ch.status,
+            serial: ch.serial,
+            serialStatus: ch.serialStatus,
+          }));
         }
         const settings = await loadPayload();
-        return json(200, { serial, submission, settings });
+        return json(200, { serial, submission, linkedSubmissions, settings });
       }),
     ],
   ];

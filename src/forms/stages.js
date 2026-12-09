@@ -16,6 +16,8 @@ const STAGE_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 
 export const hasStages = (def) => Array.isArray(def?.stages) && def.stages.length > 0;
 
+export const supportsInstances = (def) => hasStages(def) || def?.drafts === true || Boolean(def?.link);
+
 export const isSkipScalar = (v) =>
   typeof v === 'boolean' || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
 
@@ -179,6 +181,34 @@ export function stageConfigErrors(def) {
     }
   }
   return errors;
+}
+
+/**
+ * Resolve stages for any instance-capable form: multi-stage `stages` or a synthesized
+ * single stage from `signing` for single-stage draftable / linked forms.
+ */
+export function resolveInstanceStages(def) {
+  if (hasStages(def)) return resolveStages(def);
+  const fieldNames = (def?.fields || []).map((f) => f.name);
+  const fieldToStage = new Map(fieldNames.map((n) => [n, 0]));
+  const stages = [
+    {
+      index: 0,
+      id: def?.signing?.stageId || 'sign',
+      title: def?.signing?.title || 'Sign-off',
+      signature: def?.signing?.field || null,
+      intent: def?.signing?.intent || null,
+      requirePin: def?.signing?.requirePin === true,
+      roles: Array.isArray(def?.signing?.roles) ? def.signing.roles : [...STAGE_ROLES],
+      rolesConfigurable: false,
+      allowSameSigner: true,
+      deliver: true,
+      skipIf: null,
+      skipMode: null,
+      fieldNames,
+    },
+  ];
+  return { stages, fieldToStage };
 }
 
 /** Field-name set owned by one stage. */

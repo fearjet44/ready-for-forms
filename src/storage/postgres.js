@@ -652,13 +652,14 @@ export class PostgresRepository {
     stageCount = 1,
     currentStageIndex = 0,
     currentStageId = null,
+    parentSubmissionId = null,
   }) {
     assertStatus(status);
     const pdfBytes = signedPdf ? Buffer.from(signedPdf) : null;
     const { rows } = await this.run(
-      `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING ${SUBMISSION_RETURNING}`,
-      [formId, formVersion, templateSha256, userId, tail, status, JSON.stringify(data), pdfSha256, pdfBytes, signerName, signedAt, signatureIntent, signatureSha256, stageCount, currentStageIndex, currentStageId],
+      `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256, signed_pdf, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id, parent_submission_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING ${SUBMISSION_RETURNING}`,
+      [formId, formVersion, templateSha256, userId, tail, status, JSON.stringify(data), pdfSha256, pdfBytes, signerName, signedAt, signatureIntent, signatureSha256, stageCount, currentStageIndex, currentStageId, parentSubmissionId],
     );
     return mapSubmission(rows[0]);
   }
@@ -668,7 +669,7 @@ export class PostgresRepository {
     return mapSubmission(rows[0]) || null;
   }
 
-  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, limit = 100, offset = 0 } = {}) {
+  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, parentSubmissionId = null, excludeWithChildForm = null, limit = 100, offset = 0 } = {}) {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
     const safeOffset = Math.max(0, Number(offset) || 0);
     const { rows } = await this.run(
@@ -676,10 +677,12 @@ export class PostgresRepository {
        WHERE ($1::text IS NULL OR s.form_id = $1)
          AND ($2::text IS NULL OR upper(s.tail) = upper($2))
          AND ($3::text IS NULL OR s.status = $3)
-         AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = s.id AND upper(ser.formatted) LIKE '%' || upper($4) || '%'))
+         AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) AND upper(ser.formatted) LIKE '%' || upper($4) || '%'))
          AND ($5::timestamptz IS NULL OR s.created_at >= $5::timestamptz)
          AND ($6::timestamptz IS NULL OR s.created_at <= $6::timestamptz)
          AND ($9::boolean IS NOT TRUE OR s.status = ANY($10::text[]))
+         AND ($11::bigint IS NULL OR s.parent_submission_id = $11)
+         AND ($12::text IS NULL OR NOT EXISTS (SELECT 1 FROM submissions ch WHERE ch.parent_submission_id = s.id AND ch.form_id = $12 AND ch.status <> 'void'))
        ORDER BY s.created_at DESC, s.id DESC LIMIT $7 OFFSET $8`,
       [
         formId || null,
@@ -692,9 +695,111 @@ export class PostgresRepository {
         safeOffset,
         Boolean(open),
         OPEN_SUBMISSION_STATUSES,
+        parentSubmissionId != null ? Number(parentSubmissionId) : null,
+        excludeWithChildForm || null,
       ],
     );
     return rows.map(mapSubmission);
+  }
+
+  async listLinkedSubmissions(parentSubmissionId) {
+    const { rows } = await this.run(
+      `${SUBMISSION_SELECT} WHERE s.parent_submission_id = $1 ORDER BY s.id ASC`,
+      [Number(parentSubmissionId)],
+    );
+    return rows.map(mapSubmission);
+  }
+
+  async createLinkedSubmission({
+    parentSubmissionId,
+    expectedParentFormId = null,
+    uniqueChildForm = false,
+    formId,
+    formVersion,
+    templateSha256,
+    userId = null,
+    tail = null,
+    status = 'draft',
+    data = {},
+    signerName = null,
+    signedAt = null,
+    signatureIntent = null,
+    signatureSha256 = null,
+    stageCount = 1,
+    currentStageIndex = 0,
+    currentStageId = null,
+  }) {
+    assertStatus(status);
+    return this.tx(async (c) => {
+      const parent = await lockSubmission(c, Number(parentSubmissionId));
+      if (parent.parent_submission_id != null) {
+        throw new StorageError('Cannot link a form to another linked child form', { code: 'nested_link', status: 400 });
+      }
+      if (expectedParentFormId && parent.form_id !== expectedParentFormId) {
+        throw new StorageError(`Parent record must be ${expectedParentFormId}`, { code: 'wrong_parent_form', status: 400 });
+      }
+      if (parent.status === 'void') {
+        throw new StorageError('Cannot link to a voided parent record', { code: 'parent_void', status: 409 });
+      }
+      const serialRows = await c.query('SELECT status FROM serials WHERE submission_id = $1 ORDER BY id DESC', [parent.id]);
+      if (serialRows.rows.some((r) => r.status === 'void') && !serialRows.rows.some((r) => r.status === 'issued')) {
+        throw new StorageError("This record's serial was voided; it cannot be linked", { code: 'serial_void', status: 409 });
+      }
+      if (uniqueChildForm) {
+        const dup = await c.query(
+          `SELECT id FROM submissions WHERE parent_submission_id = $1 AND form_id = $2 AND status <> 'void' LIMIT 1`,
+          [parent.id, formId],
+        );
+        if (dup.rows.length) {
+          throw new StorageError('This record already has an active linked form of this type', { code: 'already_linked', status: 409 });
+        }
+      }
+      const cleanTail = tail != null && String(tail).trim() !== '' ? String(tail).trim() : null;
+      const parentTail = parent.tail != null && String(parent.tail).trim() !== '' ? String(parent.tail).trim() : null;
+      if (parentTail && cleanTail && parentTail.toUpperCase() !== cleanTail.toUpperCase()) {
+        throw new StorageError(`Tail "${cleanTail}" does not match parent tail "${parentTail}"`, { code: 'tail_mismatch', status: 400 });
+      }
+      const effectiveTail = cleanTail || parentTail || null;
+      if (parent.status === 'draft' && !parentTail && effectiveTail) {
+        const pData = typeof parent.data === 'string' ? JSON.parse(parent.data) : { ...(parent.data || {}) };
+        if (!pData.tail) pData.tail = effectiveTail;
+        await c.query('UPDATE submissions SET tail = $2, data = $3, updated_at = now() WHERE id = $1', [parent.id, effectiveTail, JSON.stringify(pData)]);
+      }
+      const { rows } = await c.query(
+        `INSERT INTO submissions (form_id, form_version, template_sha256, user_id, tail, status, data, signer_name, signed_at, signature_intent, signature_sha256, stage_count, current_stage_index, current_stage_id, parent_submission_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+        [formId, formVersion, templateSha256, userId, effectiveTail, status, JSON.stringify(data), signerName, signedAt, signatureIntent, signatureSha256, stageCount, currentStageIndex, currentStageId, parent.id],
+      );
+      return submissionIn(c, rows[0].id);
+    });
+  }
+
+  async ensureSubmissionSerial({ submissionId, scope, prefix = '', padding = 5, startNumber = 1, issuedBy = null, syncTail = null }) {
+    const s = normalizeScope(scope);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    return this.tx(async (c) => {
+      const { target, root } = await lockSubmissionWithRoot(c, Number(submissionId));
+      if (root.status === 'void' || target.status === 'void') {
+        throw new StorageError("This record's serial was voided; it cannot be signed further", { code: 'serial_void', status: 409 });
+      }
+      const existing = await c.query('SELECT * FROM serials WHERE submission_id = $1 ORDER BY id DESC', [root.id]);
+      const issued = existing.rows.find((r) => r.status === 'issued');
+      if (issued) {
+        return { serial: mapSerial(issued), allocated: false, rootSubmissionId: Number(root.id) };
+      }
+      if (existing.rows.some((r) => r.status === 'void')) {
+        throw new StorageError("This record's serial was voided; it cannot be signed further", { code: 'serial_void', status: 409 });
+      }
+      const cleanSyncTail = syncTail != null && String(syncTail).trim() !== '' ? String(syncTail).trim() : null;
+      if (cleanSyncTail && root.status === 'draft' && !root.tail) {
+        const rData = typeof root.data === 'string' ? JSON.parse(root.data) : { ...(root.data || {}) };
+        if (!rData.tail) rData.tail = cleanSyncTail;
+        await c.query('UPDATE submissions SET tail = $2, data = $3, updated_at = now() WHERE id = $1', [root.id, cleanSyncTail, JSON.stringify(rData)]);
+      }
+      await ensureScopeIn(c, s, settings, issuedBy);
+      const serial = await allocateIn(c, { scope: s, submissionId: Number(root.id), issuedBy });
+      return { serial, allocated: true, rootSubmissionId: Number(root.id) };
+    });
   }
 
   async setSubmissionStatus(id, status) {
@@ -726,9 +831,27 @@ export class PostgresRepository {
 
   async updateSubmissionDraft({ id, tail, data, actorUserId = null }) {
     return this.tx(async (c) => {
-      const locked = await lockSubmission(c, id);
+      const { target: locked, root } = await lockSubmissionWithRoot(c, id);
       if (!['draft', 'in_progress'].includes(locked.status)) {
         throw new StorageError(`Submission ${id} is ${locked.status} and can no longer be edited`, { code: 'not_editable', status: 409 });
+      }
+      const cleanTail = tail !== undefined && tail !== null && String(tail).trim() !== '' ? String(tail).trim() : null;
+      if (tail !== undefined && locked.tail) {
+        const serRes = await c.query("SELECT 1 FROM serials WHERE submission_id = $1 AND status = 'issued' LIMIT 1", [root.id]);
+        if (serRes.rows.length && (!cleanTail || cleanTail.toUpperCase() !== String(locked.tail).trim().toUpperCase())) {
+          throw new StorageError('Tail cannot be changed after a serial has been issued', { code: 'tail_locked', status: 409 });
+        }
+      }
+      if (locked.parent_submission_id != null && cleanTail) {
+        const parentTail = root.tail != null && String(root.tail).trim() !== '' ? String(root.tail).trim() : null;
+        if (parentTail && parentTail.toUpperCase() !== cleanTail.toUpperCase()) {
+          throw new StorageError(`Tail "${cleanTail}" does not match parent tail "${parentTail}"`, { code: 'tail_mismatch', status: 400 });
+        }
+        if (root.status === 'draft' && !parentTail) {
+          const pData = typeof root.data === 'string' ? JSON.parse(root.data) : { ...(root.data || {}) };
+          if (!pData.tail) pData.tail = cleanTail;
+          await c.query('UPDATE submissions SET tail = $2, data = $3, updated_at = now() WHERE id = $1', [root.id, cleanTail, JSON.stringify(pData)]);
+        }
       }
       const setTail = locked.status === 'draft' && tail !== undefined;
       await c.query(
@@ -885,13 +1008,29 @@ export class PostgresRepository {
 
   async voidSubmission({ id, reason = null, voidedBy = null }) {
     return this.tx(async (c) => {
-      const locked = await lockSubmission(c, id);
+      const { target: locked, root } = await lockSubmissionWithRoot(c, id);
       if (locked.status === 'void') throw new StorageError(`Submission ${id} is already void`, { code: 'already_void', status: 409 });
       const draft = locked.status === 'draft';
       const trimmed = normalizeVoidReason(reason, { required: !draft });
-      const serialRes = await c.query("SELECT formatted FROM serials WHERE submission_id = $1 AND status = 'issued' LIMIT 1", [id]);
+      const serialRes = await c.query("SELECT formatted FROM serials WHERE submission_id = $1 AND status = 'issued' LIMIT 1", [root.id]);
       if (serialRes.rows.length) {
         throw new StorageError('This record has an issued serial; void the serial instead', { code: 'has_serial', status: 409 });
+      }
+      if (locked.parent_submission_id == null) {
+        const children = await c.query(
+          "SELECT id, status FROM submissions WHERE parent_submission_id = $1 AND status <> 'void' FOR UPDATE",
+          [locked.id],
+        );
+        if (children.rows.some((ch) => ch.status !== 'draft')) {
+          throw new StorageError('Cannot discard a draft that has signed linked forms', { code: 'has_signed_children', status: 409 });
+        }
+        if (children.rows.length) {
+          await c.query(
+            `UPDATE submissions SET status = 'void', void_reason = $2, voided_at = now(), voided_by = $3, updated_at = now()
+             WHERE parent_submission_id = $1 AND status = 'draft'`,
+            [locked.id, trimmed, voidedBy],
+          );
+        }
       }
       await c.query(
         `UPDATE submissions SET status = 'void', void_reason = $2, voided_at = now(), voided_by = $3, updated_at = now() WHERE id = $1`,
@@ -1006,6 +1145,16 @@ export class PostgresRepository {
         [existing.id, voidedBy, trimmed],
       );
       const serial = mapSerial(rows[0]);
+      let linkedSubmissionIds = [];
+      if (serial.submissionId != null) {
+        const voidedSubs = await c.query(
+          `UPDATE submissions SET status = 'void', void_reason = $2, voided_at = now(), voided_by = $3, updated_at = now()
+           WHERE (id = $1 OR parent_submission_id = $1) AND status <> 'void'
+           RETURNING id`,
+          [serial.submissionId, serial.voidReason, voidedBy],
+        );
+        linkedSubmissionIds = voidedSubs.rows.map((r) => Number(r.id)).filter((rid) => rid !== serial.submissionId);
+      }
       await insertAudit(c, {
         actorUserId: voidedBy,
         action: 'serial.void',
@@ -1015,21 +1164,23 @@ export class PostgresRepository {
           formatted: serial.formatted,
           reason: serial.voidReason,
           ...(serial.submissionId != null ? { submissionId: serial.submissionId } : {}),
+          ...(linkedSubmissionIds.length ? { linkedSubmissionIds } : {}),
           ...(serial.batchDocumentId != null ? { batchDocumentId: serial.batchDocumentId } : {}),
         },
       });
       if (serial.submissionId != null) {
-        await c.query(
-          `UPDATE submissions SET status = 'void', void_reason = $2, voided_at = now(), voided_by = $3, updated_at = now()
-           WHERE id = $1 AND status <> 'void'`,
-          [serial.submissionId, serial.voidReason, voidedBy],
-        );
         await insertAudit(c, {
           actorUserId: voidedBy,
           action: 'submission.void',
           entityType: 'submission',
           entityId: String(serial.submissionId),
-          details: { serial: serial.formatted, scope: serial.scope, number: serial.number, reason: serial.voidReason },
+          details: {
+            serial: serial.formatted,
+            scope: serial.scope,
+            number: serial.number,
+            reason: serial.voidReason,
+            ...(linkedSubmissionIds.length ? { linkedSubmissionIds } : {}),
+          },
         });
       }
       if (serial.batchDocumentId != null) {
@@ -1386,9 +1537,25 @@ export class PostgresRepository {
 }
 
 async function lockSubmission(c, id) {
-  const { rows } = await c.query('SELECT id, form_id, status, tail, stage_count, current_stage_index, current_stage_id FROM submissions WHERE id = $1 FOR UPDATE', [id]);
+  const { rows } = await c.query(
+    'SELECT id, form_id, status, tail, data, stage_count, current_stage_index, current_stage_id, parent_submission_id FROM submissions WHERE id = $1 FOR UPDATE',
+    [id],
+  );
   if (!rows.length) throw notFound('Submission', id);
   return rows[0];
+}
+
+async function lockSubmissionWithRoot(c, id) {
+  const { rows } = await c.query('SELECT parent_submission_id FROM submissions WHERE id = $1', [id]);
+  if (!rows.length) throw notFound('Submission', id);
+  const parentId = rows[0].parent_submission_id != null ? Number(rows[0].parent_submission_id) : null;
+  if (parentId != null) {
+    const root = await lockSubmission(c, parentId);
+    const target = await lockSubmission(c, id);
+    return { target, root };
+  }
+  const target = await lockSubmission(c, id);
+  return { target, root: target };
 }
 
 async function submissionIn(c, id) {

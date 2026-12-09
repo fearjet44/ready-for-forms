@@ -40,6 +40,9 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  *   listSubmissionSignatures(submissionId): Promise<SubmissionSignature[]>                  metadata only, ordered by stage
  *   getSubmissionStageSignaturePng(submissionId, stageIndex) / getSubmissionStagePdf(...): Promise<Buffer|null>
  *   voidSubmission({ id, reason?, voidedBy }): Promise<Submission>                          draft discard, or signed + unserialized (reason required)
+ *   listLinkedSubmissions(parentSubmissionId): Promise<Submission[]>
+ *   createLinkedSubmission({ parentSubmissionId, expectedParentFormId?, uniqueChildForm?, formId, formVersion, templateSha256, userId?, tail?, status?, data?, stageCount?, currentStageIndex?, currentStageId? }): Promise<Submission>
+ *   ensureSubmissionSerial({ submissionId, scope, prefix?, padding?, startNumber?, issuedBy?, syncTail? }): Promise<{ serial: Serial, allocated: boolean, rootSubmissionId: number }>
  *   verifyStageChains(): Promise<{ ok, totalSubmissions, totalStages, checkedStages, brokenAt }>
  *   configureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
  *   ensureSerialScope({ scope, prefix?, padding?, startNumber?, actorUserId? }): Promise<SerialScope>
@@ -101,6 +104,9 @@ export const REPOSITORY_METHODS = [
   'getSubmissionStageSignaturePng',
   'getSubmissionStagePdf',
   'voidSubmission',
+  'listLinkedSubmissions',
+  'createLinkedSubmission',
+  'ensureSubmissionSerial',
   'verifyStageChains',
   'configureSerialScope',
   'ensureSerialScope',
@@ -197,19 +203,19 @@ export const SIGNER_SELECT = `SELECT id, user_id, name, signature_sha256, create
 /** Submission columns returned by INSERT ... RETURNING without the PDF blob. */
 export const SUBMISSION_RETURNING = `id, form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256,
   (signed_pdf IS NOT NULL) AS has_pdf, signer_name, signed_at, signature_intent, signature_sha256, created_at, updated_at,
-  stage_count, current_stage_index, current_stage_id, void_reason, voided_at, voided_by`;
+  stage_count, current_stage_index, current_stage_id, void_reason, voided_at, voided_by, parent_submission_id`;
 
-/** Submission metadata query (never selects signed_pdf bytes), joined with the latest serial. */
+/** Submission metadata query (never selects signed_pdf bytes), joined with the latest serial (on self or parent). */
 export const SUBMISSION_SELECT = `SELECT s.id, s.form_id, s.form_version, s.template_sha256, s.user_id, s.tail, s.status, s.data,
     s.pdf_sha256, (s.signed_pdf IS NOT NULL) AS has_pdf,
     s.signer_name, s.signed_at, s.signature_intent, s.signature_sha256, s.created_at, s.updated_at,
-    s.stage_count, s.current_stage_index, s.current_stage_id, s.void_reason, s.voided_at, s.voided_by,
-    (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial,
-    (SELECT ser.status FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_status,
-    (SELECT ser.scope FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_scope,
-    (SELECT ser.number FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_number,
-    (SELECT ser.void_reason FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_void_reason,
-    (SELECT ser.voided_at FROM serials ser WHERE ser.submission_id = s.id ORDER BY ser.id DESC LIMIT 1) AS serial_voided_at
+    s.stage_count, s.current_stage_index, s.current_stage_id, s.void_reason, s.voided_at, s.voided_by, s.parent_submission_id,
+    (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) ORDER BY ser.id DESC LIMIT 1) AS serial,
+    (SELECT ser.status FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) ORDER BY ser.id DESC LIMIT 1) AS serial_status,
+    (SELECT ser.scope FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) ORDER BY ser.id DESC LIMIT 1) AS serial_scope,
+    (SELECT ser.number FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) ORDER BY ser.id DESC LIMIT 1) AS serial_number,
+    (SELECT ser.void_reason FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) ORDER BY ser.id DESC LIMIT 1) AS serial_void_reason,
+    (SELECT ser.voided_at FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id) ORDER BY ser.id DESC LIMIT 1) AS serial_voided_at
   FROM submissions s`;
 
 /** Signed-stage metadata (never the signature_png / signed_pdf blobs). */
@@ -436,6 +442,7 @@ export const mapSubmission = (r) =>
     voidReason: r.void_reason ?? null,
     voidedAt: toIso(r.voided_at),
     voidedBy: toNum(r.voided_by),
+    parentSubmissionId: toNum(r.parent_submission_id),
   };
 
 export const mapSubmissionSignature = (r) =>
@@ -503,6 +510,7 @@ export const mapSerial = (r) =>
 
 export const SERIAL_LEDGER_SELECT = `SELECT s.*, ui.display_name AS issued_by_name, uv.display_name AS voided_by_name,
     sub.form_id AS submission_form_id, sub.tail AS submission_tail, sub.status AS submission_status,
+    (SELECT count(*) FROM submissions ch WHERE ch.parent_submission_id = s.submission_id) AS linked_count,
     bd.batch_id AS batch_id, bd.filename AS batch_document_filename, bd.status AS batch_document_status
   FROM serials s
   LEFT JOIN users ui ON ui.id = s.issued_by
@@ -518,6 +526,7 @@ export const mapSerialLedger = (r) =>
     submissionFormId: r.submission_form_id ?? null,
     submissionTail: r.submission_tail ?? null,
     submissionStatus: r.submission_status ?? null,
+    linkedCount: Number(r.linked_count ?? 0),
     batchId: toNum(r.batch_id),
     batchDocumentFilename: r.batch_document_filename ?? null,
     batchDocumentStatus: r.batch_document_status ?? null,

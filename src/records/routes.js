@@ -53,6 +53,7 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
     formId: s.formId,
     formTitle: formTitle(s.formId),
     formVersion: s.formVersion,
+    parentSubmissionId: s.parentSubmissionId,
     userId: s.userId,
     tail: s.tail,
     status: s.status,
@@ -110,13 +111,32 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
         if (!repo) return json(503, { error: 'Records require a database' });
         const record = await repo.getSubmission(Number(id));
         if (!record) return json(404, { error: 'Record not found' });
-        const audit = await repo.listAudit({ entityType: 'submission', entityId: record.id, limit: 100 });
-        const stages = await repo.listSubmissionSignatures(record.id);
+        const [audit, stages, parentRaw, linkedRaw] = await Promise.all([
+          repo.listAudit({ entityType: 'submission', entityId: record.id, limit: 100 }),
+          repo.listSubmissionSignatures(record.id),
+          record.parentSubmissionId != null ? repo.getSubmission(record.parentSubmissionId) : null,
+          repo.listLinkedSubmissions(record.id),
+        ]);
+        const toLinked = (s) =>
+          s && {
+            id: s.id,
+            formId: s.formId,
+            formTitle: formTitle(s.formId),
+            tail: s.tail,
+            status: s.status,
+            serial: s.serial,
+            serialStatus: s.serialStatus,
+            signerName: s.signerName,
+            signedAt: s.signedAt,
+            hasPdf: s.hasPdf,
+          };
         return json(200, {
           record: { ...record, formTitle: formTitle(record.formId) },
           audit,
           stages,
           stageVerification: verifySubmissionStageChain(record, stages),
+          parent: toLinked(parentRaw),
+          linked: linkedRaw.map(toLinked),
         });
       }),
     ],

@@ -55,7 +55,7 @@ export function formSerialDefaults(registry) {
   if (registry) {
     for (const entry of registry.list()) {
       const candidate = registry.get(entry.id)?.def?.serial;
-      if (candidate) {
+      if (candidate && !candidate.inheritFromParent) {
         serialDef = candidate;
         break;
       }

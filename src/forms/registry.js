@@ -7,7 +7,8 @@ import { hooksFor } from './hooks/index.js';
 import { acroNamesOf } from './values.js';
 import { serialConfigErrors } from './serial.js';
 import { ruleConfigErrors } from './rules.js';
-import { hasStages, stageConfigErrors } from './stages.js';
+import { linkConfigErrors, linkedChildrenOf, validateRegistryLinks } from './links.js';
+import { hasStages, stageConfigErrors, supportsInstances } from './stages.js';
 
 export const FIELD_TYPES = new Set(['input', 'calculated']);
 export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signature', 'choice', 'radio', 'select', 'integer']);
@@ -94,9 +95,15 @@ export function validateFormDefinition(def, { dirName } = {}) {
   if (def.retainPdf !== undefined && typeof def.retainPdf !== 'boolean') {
     errors.push('retainPdf must be a boolean');
   }
+  if (def.drafts !== undefined) {
+    if (typeof def.drafts !== 'boolean') errors.push('drafts must be a boolean');
+    else if (def.drafts && hasStages(def)) errors.push('drafts is only for single-stage forms (multi-stage forms always support drafts)');
+    else if (def.drafts && def.handler && def.handler !== 'generic') errors.push('drafts require the generic form handler');
+  }
   errors.push(...serialConfigErrors(def));
   errors.push(...stageConfigErrors(def));
   errors.push(...ruleConfigErrors(def));
+  errors.push(...linkConfigErrors(def));
   if (errors.length) {
     const err = new Error(`Invalid form definition${dirName ? ` in ${dirName}` : ''}:\n  - ${errors.join('\n  - ')}`);
     err.errors = errors;
@@ -165,6 +172,7 @@ export function loadRegistry(formsDir) {
     const form = loadForm(formsDir, entry);
     forms.set(form.def.id, form);
   }
+  validateRegistryLinks(forms);
 
   return {
     has: (id) => forms.has(id),
@@ -178,6 +186,7 @@ export function loadRegistry(formsDir) {
       return form;
     },
     ids: () => [...forms.keys()],
+    linkedChildren: (id) => linkedChildrenOf(forms, id),
     verifyTemplates: async () => {
       for (const form of forms.values()) await verifyTemplate(form);
     },
@@ -189,6 +198,16 @@ export function loadRegistry(formsDir) {
         version: def.version || 1,
         fieldCount: def.fields.length,
         stageCount: hasStages(def) ? def.stages.length : 1,
+        drafts: supportsInstances(def),
+        link: def.link
+          ? {
+              parentForm: def.link.parentForm,
+              cardinality: def.link.cardinality || 'many',
+              serialMode: def.link.serialMode || 'inherit',
+              autoCreateParent: Boolean(def.link.autoCreateParent),
+            }
+          : null,
+        linkedForms: linkedChildrenOf(forms, def.id),
         templateSha256,
         ui: def.ui || `/fill.html?form=${encodeURIComponent(def.id)}`,
       })),

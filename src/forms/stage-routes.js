@@ -1,6 +1,6 @@
 import { json, pdf } from '../http.js';
 import { createDraft, instanceDetail, renderInstancePreview, signStage, skipStage, updateDraft } from './stages-service.js';
-import { hasStages, resolveStages } from './stages.js';
+import { resolveInstanceStages, supportsInstances } from './stages.js';
 
 const ID = '(\\d{1,12})';
 const FORM = '([a-z0-9-]+)';
@@ -17,14 +17,14 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
 
   const stagedForm = (id) => {
     const form = registry.get(id);
-    if (!hasStages(form.def)) throw Object.assign(new Error(`${id} is not a multi-stage form`), { status: 400, code: 'not_staged', expose: true });
+    if (!supportsInstances(form.def)) throw Object.assign(new Error(`${id} does not support form instances`), { status: 400, code: 'not_staged', expose: true });
     return form;
   };
 
   const formInfo = (formId) => {
     try {
       const form = registry.get(formId);
-      return { title: form.def.title, stages: hasStages(form.def) ? resolveStages(form.def).stages : [] };
+      return { title: form.def.title, stages: supportsInstances(form.def) ? resolveInstanceStages(form.def).stages : [] };
     } catch {
       return { title: formId, stages: [] };
     }
@@ -36,6 +36,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
       id: s.id,
       formId: s.formId,
       formTitle: info.title,
+      parentSubmissionId: s.parentSubmissionId,
       userId: s.userId,
       tail: s.tail,
       status: s.status,
@@ -65,8 +66,14 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
     [
       'GET',
       new RegExp(`^/api/forms/${FORM}/instances$`),
-      formRead(async (_ctx, [id]) => {
+      formRead(async ({ url }, [id]) => {
         stagedForm(id);
+        const availableForChild = (url.searchParams.get('availableForChild') || '').trim() || null;
+        if (availableForChild) {
+          needRepo();
+          const rows = await repo.listSubmissions({ formId: id, excludeWithChildForm: availableForChild, limit: 50 });
+          return json(200, { instances: rows.filter((r) => r.status !== 'void').map(toInstanceSummary) });
+        }
         return listOpen(id);
       }),
     ],
@@ -75,7 +82,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
       new RegExp(`^/api/forms/${FORM}/instances$`),
       formEdit(async ({ body, ip, auth: sessionAuth }, [id]) => {
         const form = stagedForm(id);
-        const { instance } = await createDraft({ form, body, repo, actorUserId: sessionAuth.user.id });
+        const { instance } = await createDraft({ form, body, repo, registry, actorUserId: sessionAuth.user.id });
         if (body?.sign !== true) {
           return json(201, await instanceDetail({ form, instanceId: instance.id, repo, registry, logger }));
         }
@@ -83,7 +90,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
         const out = await signStage({
           form,
           instanceId: instance.id,
-          stageId: resolveStages(form.def).stages[0].id,
+          stageId: resolveInstanceStages(form.def).stages[0].id,
           body,
           config,
           repo,

@@ -8,6 +8,10 @@ import {
   forcedValues,
   serialStampText,
   hasFormStages,
+  isDraftableForm,
+  isLinkedChildForm,
+  serialNoteText,
+  linkedRecordSummary,
   stageFieldMap,
   stageSignerHint,
   isElectiveSkipActive,
@@ -18,12 +22,16 @@ import {
 
 const params = new URLSearchParams(location.search);
 const formId = params.get('form');
+const parentParam = params.get('parent');
 let instanceId = params.get('instance');
 const $ = (id) => document.getElementById(id);
 let cfg = { defaultTo: '' };
 let formDef = null;
 let currentUser = null;
 let instanceState = null;
+let selectedParentId = parentParam && /^\d+$/.test(parentParam) ? Number(parentParam) : null;
+let parentDetail = null;
+let availableParents = [];
 let lastUrl = null;
 let signedSerial = null;
 const el = (tag, props = {}, ...children) => appendAll(Object.assign(document.createElement(tag), props), ...children);
@@ -36,7 +44,7 @@ function appendAll(node, ...children) {
 const signaturePads = new Map();
 
 function applyConfig(config) {
-  if (!hasFormStages(formDef)) $('send').textContent = submitLabel(config);
+  if (!isDraftableForm(formDef)) $('send').textContent = submitLabel(config);
   $('mode').hidden = !(config && config.dryRun !== false);
 }
 
@@ -54,8 +62,8 @@ $('preview').addEventListener('click', () => { if (formDef) void run('render'); 
 $('send').addEventListener('click', () => { if (formDef) void run('submit'); });
 $('saveDraft').addEventListener('click', () => { if (formDef) void saveDraft(); });
 $('discardDraft').addEventListener('click', () => { if (formDef) void discardDraft(); });
-$('form').addEventListener('change', () => { if (hasFormStages(formDef) && instanceState) updateStageActionBar(); });
-$('form').addEventListener('input', () => { if (hasFormStages(formDef) && instanceState) updateStageActionBar(); });
+$('form').addEventListener('change', () => { if (isDraftableForm(formDef) && instanceState) updateStageActionBar(); });
+$('form').addEventListener('input', () => { if (isDraftableForm(formDef) && instanceState) updateStageActionBar(); });
 
 async function init() {
   const user = await requireAuth();
@@ -91,15 +99,25 @@ async function init() {
     showSerial(null);
   }
 
-  if (hasFormStages(def)) {
+  if (isDraftableForm(def)) {
     if (instanceId) {
       const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Instance not found');
       instanceState = await res.json();
     } else {
-      instanceState = buildFreshStageState(def);
+      instanceState = hasFormStages(def) ? buildFreshStageState(def) : buildFreshSingleState(def);
+      if (isLinkedChildForm(def)) {
+        if (selectedParentId) {
+          const pRes = await authFetch(`/api/forms/${encodeURIComponent(def.link.parentForm)}/instances/${encodeURIComponent(selectedParentId)}`);
+          if (pRes.ok) parentDetail = await pRes.json();
+        } else {
+          const aRes = await authFetch(`/api/forms/${encodeURIComponent(def.link.parentForm)}/instances?availableForChild=${encodeURIComponent(formId)}`);
+          if (aRes.ok) availableParents = (await aRes.json().catch(() => ({}))).instances || [];
+        }
+      }
     }
-    renderStagedForm();
+    if (hasFormStages(def)) renderStagedForm();
+    else renderDraftableSingleForm();
     return;
   }
 
@@ -111,6 +129,34 @@ async function init() {
     $('pinMissingHint').hidden = Boolean(user.hasPin);
   }
   renderSingleStageFields(def);
+}
+
+function buildFreshSingleState(def) {
+  const s = def.signing || {};
+  return {
+    instance: null,
+    parent: null,
+    linked: [],
+    stages: [
+      {
+        id: s.stageId || 'sign',
+        index: 0,
+        title: s.title || 'Sign-off',
+        state: 'active',
+        signature: s.field || null,
+        roles: s.roles || ['admin', 'pilot', 'mechanic'],
+        deliver: true,
+        requirePin: s.requirePin === true,
+        intent: s.intent || null,
+        allowSameSigner: true,
+        skipIf: null,
+        skipMode: null,
+        fields: (def.fields || []).map((f) => f.name),
+        signed: null,
+        signaturePng: null,
+      },
+    ],
+  };
 }
 
 function buildFreshStageState(def) {
@@ -137,17 +183,187 @@ function buildFreshStageState(def) {
   };
 }
 
-function renderSingleStageFields(def) {
+function renderSingleStageFields(def, { values = {}, disabled = false, signaturePng = null, lockTail = false } = {}) {
   const form = $('form');
+  form.replaceChildren();
+  signaturePads.clear();
   const gridFields = def.fields.filter((f) => f.grid);
   const sections = def.sections || [{ id: undefined, title: 'Fields' }];
   for (const section of sections) {
     const fields = def.fields.filter((f) => !f.grid && f.section === section.id);
     if (!fields.length) continue;
-    form.append(appendAll(el('section', { className: 'card' }), el('h2', { textContent: section.title }), appendAll(el('div', { className: 'fields' }), fields.map((f) => renderField(f)))));
+    form.append(
+      appendAll(
+        el('section', { className: 'card' }),
+        el('h2', { textContent: section.title }),
+        appendAll(
+          el('div', { className: 'fields' }),
+          fields.map((f) => {
+            if (f.widget === 'signature' && disabled && signaturePng) {
+              return appendAll(
+                el('div', { className: 'field full' }),
+                el('label', { textContent: f.label }),
+                el('img', { className: 'sig-preview-img', src: signaturePng, alt: `${f.label} (signed)` }),
+              );
+            }
+            const fieldLocked = disabled || (lockTail && f.name === 'tail');
+            return renderField(f, { value: values[f.name], disabled: fieldLocked });
+          }),
+        ),
+      ),
+    );
   }
-  if (gridFields.length) form.append(renderGrid(def, gridFields));
-  for (const f of def.fields) if (f.whenChecked) wireWhenChecked(f);
+  if (gridFields.length) form.append(renderGrid(def, gridFields, { values, disabled }));
+  if (!disabled) {
+    for (const f of def.fields) if (f.whenChecked) wireWhenChecked(f);
+  }
+}
+
+function prefillFromParent(def, parentInst) {
+  if (!parentInst || !isLinkedChildForm(def)) return {};
+  const out = {};
+  const src = parentInst.data || {};
+  for (const [parentField, childField] of Object.entries(def.link.copyFromParent || {})) {
+    if (src[parentField] !== undefined) out[childField] = src[parentField];
+  }
+  if (out.tail === undefined && parentInst.tail) out.tail = parentInst.tail;
+  return out;
+}
+
+function renderLinkedCard() {
+  const card = $('linkedCard');
+  if (!card) return;
+  card.replaceChildren();
+  const def = formDef;
+  const instance = instanceState?.instance || null;
+  const isChild = isLinkedChildForm(def);
+  const childDefs = def?.linkedForms || [];
+  if (!isChild && !childDefs.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+
+  if (isChild) {
+    const parent = instanceState?.parent || parentDetail?.instance || null;
+    card.append(el('div', { className: 'micro', textContent: 'Linked Parent Form' }));
+    if (parent) {
+      const row = appendAll(
+        el('div', { className: 'title-row', style: 'margin-top: 4px' }),
+        appendAll(
+          el('div'),
+          el('strong', { textContent: linkedRecordSummary(parent) }),
+          el('div', { className: 'hint', textContent: 'Serial number is shared in lockstep with this parent page.' }),
+        ),
+        el('a', {
+          className: 'secondary small',
+          href: `/fill.html?form=${encodeURIComponent(parent.formId)}&instance=${encodeURIComponent(parent.id)}`,
+          textContent: `Open ${parent.formTitle || parent.formId} →`,
+        }),
+      );
+      card.append(row);
+    } else if (!instanceId) {
+      const wrap = el('div', { className: 'field full', style: 'margin-top: 6px' });
+      const sel = el('select', { id: 'parentSelect' });
+      sel.append(el('option', { value: '', textContent: 'Start new Tech Log Form 1 automatically' }));
+      for (const p of availableParents) {
+        sel.append(
+          el('option', {
+            value: String(p.id),
+            textContent: `${p.formTitle || p.formId} #${p.id}${p.tail ? ` (${p.tail})` : ''} · ${p.serial || 'DRAFT'} (${p.status})`,
+          }),
+        );
+      }
+      sel.addEventListener('change', async () => {
+        selectedParentId = sel.value ? Number(sel.value) : null;
+        parentDetail = null;
+        if (selectedParentId) {
+          const r = await authFetch(`/api/forms/${encodeURIComponent(def.link.parentForm)}/instances/${encodeURIComponent(selectedParentId)}`);
+          if (r.ok) {
+            parentDetail = await r.json();
+            const pre = prefillFromParent(def, parentDetail.instance);
+            for (const [k, v] of Object.entries(pre)) {
+              const inp = inputNamed(k);
+              if (inp && !inp.value) inp.value = v;
+            }
+            if (parentDetail.instance?.serial) showSerial(parentDetail.instance.serial, { inherited: true, signed: false });
+            else showSerial(null);
+          }
+        } else {
+          showSerial(null);
+        }
+      });
+      wrap.append(el('label', { htmlFor: 'parentSelect', textContent: 'Link to Tech Log Form 1' }), sel);
+      card.append(wrap);
+    }
+  }
+
+  if (childDefs.length) {
+    card.append(el('div', { className: 'micro', textContent: 'Linked Forms' }));
+    const linked = instanceState?.linked || [];
+    const list = el('div', { style: 'display: grid; gap: 8px; margin-top: 8px' });
+    for (const ch of linked) {
+      const openHref =
+        ch.status === 'draft' || ch.status === 'in_progress'
+          ? `/fill.html?form=${encodeURIComponent(ch.formId)}&instance=${encodeURIComponent(ch.id)}`
+          : `/records/?serial=${encodeURIComponent(ch.serial || '')}`;
+      list.append(
+        appendAll(
+          el('div', { className: 'title-row' }),
+          el('span', { textContent: linkedRecordSummary(ch) }),
+          el('a', { className: 'secondary small', href: openHref, textContent: ch.status === 'draft' ? 'Continue →' : 'View →' }),
+        ),
+      );
+    }
+    const notVoid = !instance || instance.status !== 'void';
+    for (const childDef of childDefs) {
+      const activeExists = linked.some((ch) => ch.formId === childDef.id && ch.status !== 'void');
+      if (notVoid && !(childDef.cardinality === 'one' && activeExists)) {
+        const btn = el('button', { type: 'button', className: 'secondary small', textContent: `+ New ${childDef.title}` });
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            if (!instanceId) {
+              const ok = await saveDraft();
+              if (!ok || !instanceId) return;
+            }
+            location.assign(`/fill.html?form=${encodeURIComponent(childDef.id)}&parent=${encodeURIComponent(instanceId)}`);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        list.append(appendAll(el('div'), btn));
+      }
+    }
+    card.append(list);
+  }
+}
+
+function renderDraftableSingleForm() {
+  const def = formDef;
+  const { instance, stages } = instanceState;
+  const stage = stages[0];
+  const open = !instance || instance.status === 'draft' || instance.status === 'in_progress';
+  const savedData = instance ? instance.data || {} : prefillFromParent(def, parentDetail?.instance);
+  const parentSerial = instance?.serial || parentDetail?.instance?.serial || null;
+  const isChild = isLinkedChildForm(def);
+
+  if (parentSerial) showSerial(parentSerial, { inherited: isChild || open, signed: Boolean(instance && !open) });
+  else if (def.serial) showSerial(null);
+
+  $('intentConfirm').checked = false;
+  $('stageStepper').hidden = true;
+  renderLinkedCard();
+
+  const parentTail = instanceState?.parent?.tail || parentDetail?.instance?.tail || null;
+  const lockTail = Boolean(instance?.serialStatus === 'issued' || (isChild && parentTail));
+  renderSingleStageFields(def, {
+    values: savedData,
+    disabled: !open,
+    signaturePng: stage?.signaturePng || null,
+    lockTail,
+  });
+  updateStageActionBar();
 }
 
 function renderStagedForm() {
@@ -160,8 +376,9 @@ function renderStagedForm() {
   $('form').replaceChildren();
   $('intentConfirm').checked = false;
 
-  if (instance?.serial) showSerial(instance.serial);
+  if (instance?.serial) showSerial(instance.serial, { inherited: isLinkedChildForm(def), signed: Boolean(instance && instance.status !== 'draft' && instance.status !== 'in_progress') });
   else if (def.serial) showSerial(null);
+  renderLinkedCard();
 
   const open = !instance || instance.status === 'draft' || instance.status === 'in_progress';
   const overdueMsg = open ? melOverdueBannerText(savedData, instanceState.settings || {}) : '';
@@ -316,7 +533,7 @@ function updateStageActionBar() {
   $('saveDraft').hidden = false;
   $('saveDraft').textContent = instance?.status === 'in_progress' ? 'Save progress' : 'Save draft';
 
-  const canDiscard = instance?.status === 'draft' && (instance.userId === currentUser?.id || currentUser?.role === 'admin');
+  const canDiscard = instance?.status === 'draft' && !instance?.serial && (instance.userId === currentUser?.id || currentUser?.role === 'admin');
   $('discardDraft').hidden = !canDiscard;
 
   const showIntent = !skipping && Boolean(active.intent);
@@ -332,15 +549,20 @@ function updateStageActionBar() {
   $('signHint').textContent = hint.reason;
   $('send').hidden = false;
   $('send').disabled = !hint.canSign;
-  $('send').textContent = skipping ? `Skip Stage ${active.index + 1}: ${active.title}` : `Sign Stage ${active.index + 1}: ${active.title}`;
+  $('sendHeading').textContent = hasFormStages(formDef) ? `Stage ${active.index + 1}: ${active.title}` : active.title;
+  $('send').textContent = skipping
+    ? `Skip Stage ${active.index + 1}: ${active.title}`
+    : hasFormStages(formDef)
+      ? `Sign Stage ${active.index + 1}: ${active.title}`
+      : active.title || 'Sign & Create PDF';
   $('preview').hidden = false;
 }
 
-function showSerial(serial) {
+function showSerial(serial, { inherited = false, signed = false } = {}) {
   signedSerial = serial;
   $('serialValue').textContent = serialStampText(serial);
   $('serialStamp').classList.toggle('draft', !serial);
-  $('serialNote').textContent = serial ? 'issued at signing' : 'issued when signed';
+  $('serialNote').textContent = serialNoteText({ serial, inherited, signed });
 }
 
 const inputNamed = (name) => $('form').querySelector(`[name="${CSS.escape(name)}"]`);
@@ -586,12 +808,13 @@ function syncUrlInstance(id) {
 
 async function saveDraft() {
   const active = instanceState?.stages.find((s) => s.state === 'active');
-  if (!active) return;
+  if (!active) return false;
   const btns = [$('saveDraft'), $('discardDraft'), $('preview'), $('send')];
   btns.forEach((b) => (b.disabled = true));
   showStatus(null);
   try {
-    const values = collectValues({ activeStageIndex: active.index });
+    const values = collectValues({ activeStageIndex: hasFormStages(formDef) ? active.index : null });
+    const createPayload = selectedParentId ? { values, parentSubmissionId: selectedParentId } : { values };
     const res = instanceId
       ? await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`, {
           method: 'PATCH',
@@ -601,7 +824,7 @@ async function saveDraft() {
       : await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ values }),
+          body: JSON.stringify(createPayload),
         });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
@@ -611,10 +834,13 @@ async function saveDraft() {
       const inp = inputNamed(f.name);
       if (inp) inp.value = j.instance.data?.[f.name] ?? '';
     }
+    renderLinkedCard();
     updateStageActionBar();
     showStatus('ok', `Saved ${j.instance.status === 'in_progress' ? 'progress' : 'draft'} (#${j.instance.id}).`);
+    return true;
   } catch (err) {
     showStatus('err', err.message);
+    return false;
   } finally {
     btns.forEach((b) => (b.disabled = false));
     updateStageActionBar();
@@ -645,7 +871,7 @@ async function discardDraft() {
 }
 
 async function run(action) {
-  if (hasFormStages(formDef)) return runStaged(action);
+  if (isDraftableForm(formDef)) return runStaged(action);
   const buttons = [$('preview'), $('send')];
   buttons.forEach((b) => (b.disabled = true));
   showStatus(null);
@@ -707,18 +933,20 @@ async function runStaged(action) {
   buttons.forEach((b) => (b.disabled = true));
   showStatus(null);
   try {
-    const values = collectValues({ activeStageIndex: active.index });
+    const values = collectValues({ activeStageIndex: hasFormStages(formDef) ? active.index : null });
     if (action === 'render') {
       if (!instanceId) {
+        const createBody = selectedParentId ? { values, parentSubmissionId: selectedParentId } : { values };
         const created = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ values }),
+          body: JSON.stringify(createBody),
         });
         const cj = await created.json().catch(() => ({}));
         if (!created.ok) throw new Error(cj.error || `Request failed (${created.status})`);
         instanceState = cj;
         syncUrlInstance(cj.instance.id);
+        renderLinkedCard();
       }
       const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/render`, {
         method: 'POST',
@@ -736,10 +964,12 @@ async function runStaged(action) {
       const map = stageFieldMap(formDef);
       const lockedPlain = Object.fromEntries(
         Object.entries(instanceState.instance?.data || {}).filter(
-          ([k, v]) => map.get(k) < active.index && !(v && typeof v === 'object' && v.signed === true),
+          ([k, v]) => (hasFormStages(formDef) ? map.get(k) < active.index : false) && !(v && typeof v === 'object' && v.signed === true),
         ),
       );
-      const ruleErrors = evaluateStageFormRules(formDef, active.index, { ...lockedPlain, ...values });
+      const ruleErrors = hasFormStages(formDef)
+        ? evaluateStageFormRules(formDef, active.index, { ...lockedPlain, ...values })
+        : evaluateFormRules(formDef, values);
       if (ruleErrors.length) throw new Error(`Check: ${ruleErrors.join(', ')}`);
     }
     if (!skipping && active.intent && !$('intentConfirm').checked) {
@@ -751,7 +981,10 @@ async function runStaged(action) {
     const body = skipping ? { values } : { values, intentConfirmed: Boolean($('intentConfirm').checked) };
     if (pin) body.pin = pin;
     if (!skipping && (active.deliver || active.index === instanceState.stages.length - 1)) body.to = $('to').value;
-    if (!instanceId && !skipping) body.sign = true;
+    if (!instanceId && !skipping) {
+      body.sign = true;
+      if (selectedParentId) body.parentSubmissionId = selectedParentId;
+    }
 
     const endpoint = skipping
       ? `/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}/stages/${encodeURIComponent(active.id)}/skip`
@@ -765,18 +998,21 @@ async function runStaged(action) {
     });
     const j = await res.json().catch(() => ({}));
     if (j.pdfBase64) setPdfDownload(j.pdfBase64, j.filename || `${formId}-stage-${active.index + 1}.pdf`);
-    if (j.serial) showSerial(j.serial);
+    if (j.serial) showSerial(j.serial, { inherited: isLinkedChildForm(formDef), signed: true });
     if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
 
     syncUrlInstance(j.submissionId);
     const detail = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
     if (detail.ok) instanceState = await detail.json();
-    renderStagedForm();
+    if (hasFormStages(formDef)) renderStagedForm();
+    else renderDraftableSingleForm();
     if (skipping) {
       const cascaded = j.autoSkipped?.length ? ` (also skipped: ${j.autoSkipped.map((x) => x.stageId).join(', ')})` : '';
       showStatus('ok', `Skipped Stage ${active.index + 1} (${active.title})${cascaded}. Next stage unlocked.`);
     } else {
-      const prefix = `Signed Stage ${active.index + 1} (${active.title})${j.serial ? ` · Serial ${j.serial}` : ''}.`;
+      const prefix = hasFormStages(formDef)
+        ? `Signed Stage ${active.index + 1} (${active.title})${j.serial ? ` · Serial ${j.serial}` : ''}.`
+        : `Signed${j.serial ? ` · Serial ${j.serial}` : ''}.`;
       showStatus('ok', j.delivered ? `${prefix}\n${deliverySummary(j)}` : `${prefix} Next stage unlocked.`);
     }
   } catch (err) {
@@ -784,7 +1020,7 @@ async function runStaged(action) {
   } finally {
     buttons.forEach((b) => (b.disabled = false));
     if ($('signPin')) $('signPin').value = '';
-    if (hasFormStages(formDef) && instanceState) updateStageActionBar();
+    if (isDraftableForm(formDef) && instanceState) updateStageActionBar();
   }
 }
 
