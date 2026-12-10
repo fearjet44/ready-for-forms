@@ -57,6 +57,8 @@ const HTML_PAGES = [
   '../public/forms/cdc-attachment-a/index.html',
   '../public/batch/index.html',
   '../public/configure/index.html',
+  '../public/vault/index.html',
+  '../public/vault/form.html',
   '../public/builder/index.html',
   '../public/admin/index.html',
   '../public/records/index.html',

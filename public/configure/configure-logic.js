@@ -10,6 +10,7 @@ export const MAX_CREW_NAME_LENGTH = 60;
 
 const GLOBAL_SCOPE = 'global';
 const TAIL_RE = /^[A-Z0-9-]{1,10}$/;
+const COMPOSITE_SCOPE_RE = /^([a-z0-9][a-z0-9-]{0,63}):([A-Za-z0-9][A-Za-z0-9_-]{0,31})$/;
 const PREFIX_RE = /^[A-Za-z0-9_./ -]{0,16}$/;
 const INT_RE = /^\d+$/;
 
@@ -145,13 +146,20 @@ export function validateVoidSerialInput({ scope, number, reason } = {}) {
   if (rawScope.toLowerCase() === GLOBAL_SCOPE) {
     normalizedScope = GLOBAL_SCOPE;
   } else {
-    normalizedScope = rawScope.toUpperCase();
-    if (!TAIL_RE.test(normalizedScope)) {
-      return {
-        ok: false,
-        field: 'voidReason',
-        message: 'Invalid serial scope.',
-      };
+    const comp = COMPOSITE_SCOPE_RE.exec(rawScope);
+    if (comp) {
+      const lineLower = comp[2].toLowerCase();
+      const lineNorm = lineLower === 'default' || lineLower === 'global' ? 'default' : comp[2].toUpperCase();
+      normalizedScope = `${comp[1].toLowerCase()}:${lineNorm}`;
+    } else {
+      normalizedScope = rawScope.toUpperCase();
+      if (!TAIL_RE.test(normalizedScope)) {
+        return {
+          ok: false,
+          field: 'voidReason',
+          message: 'Invalid serial scope.',
+        };
+      }
     }
   }
 

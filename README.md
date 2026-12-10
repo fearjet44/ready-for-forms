@@ -8,8 +8,8 @@ renders the official PDF and emails it (via Postmark) to the right people. Forms
 by files, records go to Postgres, and serial numbers are allocated transactionally so a
 number is never issued twice.
 
-**Status: M0, Form 1 test-drive fixes, Batch Signing, M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention), and M2 (Org Configure serial schemes, per-tail START settings, and UI void flow) are complete.**
-M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. M2 adds Org Configure (`/configure/`) for organization serial scheme (`per-tail` vs `global`), per-tail/global `START`/prefix/padding settings, and an MFA-gated UI void flow on `/configure/` and `/records/`. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones).
+**Status: M0, Form 1 test-drive fixes, Batch Signing, M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention), M2 (Org Configure & UI void flow), M3 (formula engine, Excel import & visual field builder), M4 (full Tech Log workflow & CSV exports), and Forms Vault & generalized per-form serial controls (#38) are complete.**
+M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. M2 + #38 provide the **Forms Vault (`/vault/`)** (decoupling shipped/DB-persisted custom forms from active org distribution), **per-form serial controls (`/vault/form.html`)** (single sequential counter vs. multiple domain-agnostic serial lines via field or explicit picker, independent per-form counters, archiving, and per-form ledger/voiding), and **Org Configure (`/configure/`)** for MEL calendar basis, configurable stage signers, crew roster, and cross-org / Batch `DA` serial ledger voiding. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones).
 
 ## Quick start
 
@@ -340,21 +340,22 @@ get it too.
 }
 ```
 
-- **Draft vs signed.** Previews and unsigned pages show `SERIAL NO. DRAFT` in red. A number is
+- **Forms Vault & DB Persistence (`/vault/`):** Shipped defaults in `forms/` and custom/edited forms created in `/builder/` (`definition` + `template_pdf` persisted in Postgres/SQLite so custom forms survive container upgrades and ephemeral deploys) live in the Forms Vault catalog. MFA-verified admins browse the Vault on `/vault/` and activate/deactivate forms for distribution on `/` (enforcing linked-form parent/child dependencies and blocking new submissions on inactive forms with `403 form_inactive` while keeping `/records/` and open in-progress instances intact).
+- **Per-Form Serial Controls (`/vault/form.html?form=<id>`):** Each serialized form independently configures its serial numbering policy (unless `inheritFromParent: true`):
+  - **Single sequential counter:** one dedicated counter per form (`<formId>:default`) with configurable prefix, padding (`0–12`), and `START`.
+  - **Multiple prefixed serial lines:** independent lines per form (`<formId>:<lineKey>`) for any domain (aircraft tails, physicians, clinics, departments), chosen either from a bound form field (`lineSource: "field"`, with `{value}` / `{value:N}` / `{tail}` / `{tail:N}` prefix templates and optional auto-create) or via an explicit **Serial Line** selector on `/fill.html` (`lineSource: "picker"`). Lines can be edited, archived/reactivated, and voided directly inside the form's control view.
+  - **Disabled:** disables serial allocation and stamping on that form without losing historical records.
+- **Draft vs signed.** Previews and unsigned pages show `SERIAL NO. DRAFT` in red (when serials are enabled). A number is
   allocated only when the page is signed (submitted), after validation and rendering have
   succeeded, so drafts, previews and rejected submissions never consume a number. The fill page
   shows the same stamp: `DRAFT` until signing, then the issued serial. After that the sign
   button is disabled so a second tap can't issue another number.
-- **Scheme.** Configured organization-wide by an MFA-verified admin on `/configure/` (`org.serial`
-  in `app_settings`): `per-tail` (default, one counter per aircraft with tail-derived prefix) or
-  `global` (one plain sequential counter without a tail prefix).
-- **Format.** `prefix` + zero-padded number. `{tail}` expands to the tail and `{tail:3}` to its
-  last 3 characters, so `N602AB` gets `2AB 000001`. The prefix, padding and START only seed a
-  scope on its first issue (`ensureSerialScope`, insert-if-missing). After that the stored
-  scope wins, so configure a tail's or global START ahead of time on `/configure/` (or via
-  `npm run serial-scope -- N602AB --start 123`). Lowering `START` never moves an existing
+- **Format & monotonic START.** `prefix` + zero-padded number. The prefix, padding and START only seed a
+  line on its first issue (`ensureSerialScope`, insert-if-missing). After that the stored
+  scope wins, so configure a form's line or counter ahead of time on `/vault/form.html` (or via
+  `npm run serial-scope -- <LINE_KEY> --form <id> --start 123`). Lowering `START` never moves an existing
   counter backwards.
-- **Voiding serials.** MFA-verified admins can inspect the serial ledger across all scopes (`GET /api/admin/serials` on `/configure/`) and void an issued serial from `/configure/` or `/records/` (`POST /api/admin/serials/void` with a required reason up to 500 characters). The number stays permanently consumed (`status = 'void'`, never reused), any linked submission is atomically marked `void` while keeping its audit trail and immutable PDF, and `serial.void` (plus `submission.void` or `batch.document.serial_void`) is recorded in `audit_log`.
+- **Voiding serials.** MFA-verified admins can inspect per-form serial ledgers on `/vault/form.html` (and the cross-org / Batch `DA` ledger on `/configure/`) and void an issued serial from `/vault/form.html`, `/configure/`, or `/records/` (`POST /api/admin/serials/void` with a required reason up to 500 characters). The number stays permanently consumed (`status = 'void'`, never reused), any linked submission is atomically marked `void` while keeping its audit trail and immutable PDF, and `serial.void` (plus `submission.void` or `batch.document.serial_void`) is recorded in `audit_log`.
 - **Failure handling.** If stamping fails after a number was issued, the number is voided with
   a reason (never reused) and the submission is marked `void`.
 - **Dry run.** `DRY_RUN` only controls email. Signing in dry run still issues a real number, so
@@ -446,8 +447,8 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   first-signature lockstep serial allocation, `autoCreateParent`, `copyFromParent`, and unified
   cascading voiding); and M3 calculated fields (`public/formulas.js` / `src/forms/formulas.js`
   supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs)
-  plus Excel workbook formula import (`npm run import-formulas`), the M3 visual drag-to-place PDF field builder (`/builder/`), and M4 full Tech Log Form 1 workflow (per-tail `To Date` carry-forward, shared cross-field validation, crew & tail pick lists, `/logbook/` per-tail logbook history, and filterable CSV exports of Tech Log pages & legs via `/api/tech-log/export/{pages,legs}.csv`).
-- **Next:** Forms Vault & generalized per-form serial controls ([#38](https://github.com/fearjet44/ready-for-forms/issues/38)). Pluggable delivery destinations (email, webhooks, cloud storage) and a read-only MCP/API are tracked under the Later milestone.
+  plus Excel workbook formula import (`npm run import-formulas`), the M3 visual drag-to-place PDF field builder (`/builder/`), M4 full Tech Log Form 1 workflow (per-tail `To Date` carry-forward, shared cross-field validation, crew & tail pick lists, `/logbook/` per-tail logbook history, and filterable CSV exports of Tech Log pages & legs via `/api/tech-log/export/{pages,legs}.csv`), and **Forms Vault & generalized per-form serial controls** ([#38](https://github.com/fearjet44/ready-for-forms/issues/38): DB-persisted catalog + active distribution at `/vault/` and domain-agnostic per-form single/multi-line serial controls at `/vault/form.html`).
+- **Next:** Pluggable delivery destinations ([#35](https://github.com/fearjet44/ready-for-forms/issues/35): email, webhooks, cloud storage) and a read-only MCP/API ([#36](https://github.com/fearjet44/ready-for-forms/issues/36)) tracked under the Later milestone.
 
 ## Data rules
 

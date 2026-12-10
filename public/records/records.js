@@ -80,14 +80,14 @@ function closeVoidModal({ restoreFocus = true } = {}) {
 
 async function loadFormsFilter() {
   try {
-    const res = await authFetch('/api/forms');
+    const res = await authFetch('/api/forms?includeInactive=1');
     if (!res.ok) return;
     const { forms } = await res.json();
     const sel = $('fForm');
     for (const f of forms || []) {
       const opt = document.createElement('option');
       opt.value = f.id;
-      opt.textContent = f.title;
+      opt.textContent = f.active === false ? `${f.title} (inactive)` : f.title;
       sel.append(opt);
     }
   } catch (err) {

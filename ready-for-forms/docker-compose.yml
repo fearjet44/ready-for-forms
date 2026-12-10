@@ -1,6 +1,6 @@
 services:
   web:
-    image: ghcr.io/fearjet44/ready-for-forms:0.1.20
+    image: ghcr.io/fearjet44/ready-for-forms:0.1.21
     restart: unless-stopped
     environment:
       PORT: "3000"

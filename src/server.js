@@ -2,6 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { loadConfig } from './config.js';
 import { loadRegistry } from './forms/registry.js';
+import { syncBundledFormsToRepo } from './forms/vault-service.js';
 import { createRepository } from './storage/index.js';
 import { createAuthService } from './auth/service.js';
 import { bootstrapAdminIfEmpty } from './auth/bootstrap.js';
@@ -18,13 +19,11 @@ if (config.auth.selfRegistrationDefaultRoleInvalid) {
   console.warn('[ready-for-forms] SELF_REGISTRATION_DEFAULT_ROLE is invalid (must be viewer, pilot, or mechanic); falling back to "viewer".');
 }
 const registry = loadRegistry(config.formsDir);
-await registry.verifyTemplates();
 
 const repo = await createRepository(config.db);
 const applied = await repo.migrate();
-for (const f of registry.list()) {
-  await repo.upsertForm({ id: f.id, title: f.title, version: f.version, templateSha256: f.templateSha256 });
-}
+await syncBundledFormsToRepo({ registry, repo });
+await registry.verifyTemplates();
 
 const authService = createAuthService({ repo, config });
 await bootstrapAdminIfEmpty({ repo, authService, config });

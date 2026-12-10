@@ -28,32 +28,24 @@ describe('Configure page markup, CSP, disabled defaults, and synchronous binding
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
 
     for (const id of [
-      'schemePerTail',
-      'schemeGlobal',
-      'saveSchemeBtn',
-      'globalPrefix',
-      'globalPadding',
-      'globalStart',
-      'saveGlobalBtn',
-      'tailScope',
-      'tailPrefix',
-      'tailPadding',
-      'tailStart',
-      'saveTailScopeBtn',
-      'resetTailFormBtn',
-      'viewGlobalSerialsBtn',
       'ledgerScopeFilter',
       'ledgerStatusFilter',
       'ledgerQuery',
       'ledgerSearchBtn',
       'ledgerResetBtn',
+      'melBasisUtc',
+      'melBasisLocal',
+      'melTimeZone',
+      'saveMelBasisBtn',
+      'crewEntries',
+      'crewIncludeUsers',
+      'saveCrewListBtn',
     ]) {
-      assert.match(html, new RegExp(`<(?:input|select|button)[^>]*id="${id}"[^>]*\\bdisabled\\b`), `#${id} starts disabled`);
+      assert.match(html, new RegExp(`<(?:input|select|textarea|button)[^>]*id="${id}"[^>]*\\bdisabled\\b`), `#${id} starts disabled`);
     }
 
-    assert.match(html, /id="schemeMsg"[^>]*\baria-live="assertive"/);
-    assert.match(html, /id="globalMsg"[^>]*\baria-live="assertive"/);
-    assert.match(html, /id="tailScopeMsg"[^>]*\baria-live="assertive"/);
+    assert.match(html, /id="vaultDirectoryCard"/);
+    assert.match(html, /href="\/vault\/"/);
     assert.match(html, /id="ledgerMsg"[^>]*\baria-live="assertive"/);
     assert.match(html, /id="voidSerialModal"[^>]*\brole="dialog"[^>]*\bhidden\b/);
     assert.match(html, /id="voidModalMsg"[^>]*\baria-live="assertive"/);
@@ -67,7 +59,7 @@ describe('Configure page markup, CSP, disabled defaults, and synchronous binding
 
     const initCall = cfgJs.indexOf('void init();');
     assert.ok(initCall !== -1, 'init() invocation exists');
-    for (const formId of ['serialSchemeForm', 'globalScopeForm', 'tailScopeForm', 'ledgerFilterForm', 'voidModalForm']) {
+    for (const formId of ['ledgerFilterForm', 'voidModalForm', 'melCalendarForm', 'crewListForm']) {
       const bindIdx = cfgJs.indexOf(`$('${formId}').addEventListener('submit'`);
       assert.ok(bindIdx !== -1, `${formId} submit listener exists`);
       assert.ok(bindIdx < initCall, `${formId} submit listener bound before init()`);

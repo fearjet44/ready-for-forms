@@ -41,7 +41,7 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
   }
 
   return [
-    ['GET', /^\/api\/admin\/forms$/, adminHuman(async () => json(200, { forms: await listBuilderForms({ formsDir: formsDir() }) }))],
+    ['GET', /^\/api\/admin\/forms$/, adminHuman(async () => json(200, { forms: await listBuilderForms({ formsDir: formsDir(), repo }) }))],
     [
       'POST',
       /^\/api\/admin\/forms$/,
@@ -49,10 +49,12 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
         const bytes = await readTemplateUpload(req);
         const id = url.searchParams.get('id') || '';
         const title = url.searchParams.get('title') || '';
+        const category = url.searchParams.get('category') || 'Custom';
         const created = await createStagedForm({
           formsDir: formsDir(),
           id,
           title,
+          category,
           bytes,
           repo,
           actorUserId: auth.user.id,
@@ -68,6 +70,7 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
         const { bytes, filename } = await getBuilderTemplatePdf({
           formsDir: formsDir(),
           id: decodeURIComponent(rawId),
+          repo,
         });
         return pdf(bytes, filename);
       }),
@@ -98,6 +101,7 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
           id: decodeURIComponent(rawId),
           def: body?.def ?? body,
           values: body?.values || {},
+          repo,
         });
         return pdf(out.pdf, out.filename);
       }),
@@ -106,7 +110,7 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
       'GET',
       /^\/api\/admin\/forms\/([^/]+)$/,
       adminHuman(async (_ctx, [rawId]) =>
-        json(200, await getBuilderForm({ formsDir: formsDir(), id: decodeURIComponent(rawId) })),
+        json(200, await getBuilderForm({ formsDir: formsDir(), id: decodeURIComponent(rawId), repo })),
       ),
     ],
     [
@@ -120,6 +124,7 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
             registry,
             id: decodeURIComponent(rawId),
             def: body?.def ?? body,
+            activate: typeof body?.activate === 'boolean' ? body.activate : null,
             repo,
             actorUserId: auth.user.id,
           }),

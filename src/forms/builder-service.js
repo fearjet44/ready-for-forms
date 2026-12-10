@@ -236,80 +236,25 @@ export function validateOverlayGeometry(def, templateInfo) {
   return errors;
 }
 
-/** List both configured (`form.json` exists) and staged (`template.pdf` only) form directories. */
-export async function listBuilderForms({ formsDir }) {
-  const root = path.resolve(formsDir);
-  if (!(await isDir(root))) return [];
-  const entries = (await readdir(root)).sort();
-  const out = [];
-
-  for (const id of entries) {
-    if (!FORM_ID_RE.test(id)) continue;
-    const dir = path.join(root, id);
-    if (!(await isDir(dir))) continue;
-    const jsonPath = path.join(dir, 'form.json');
-    if (await isFile(jsonPath)) {
-      try {
-        const def = JSON.parse(await readFile(jsonPath, 'utf8'));
-        const fields = Array.isArray(def.fields) ? def.fields : [];
-        let templateSha256 = def.templateSha256 || null;
-        if (!templateSha256 && def.template) {
-          const tPath = path.join(dir, path.basename(def.template));
-          if (await isFile(tPath)) templateSha256 = sha256Hex(await readFile(tPath));
-        }
-        out.push({
-          id,
-          status: 'configured',
-          title: def.title || titleizeFormId(id),
-          description: def.description || '',
-          template: def.template || 'template.pdf',
-          templateSha256,
-          fieldCount: fields.length,
-          overlayFieldCount: fields.filter((f) => f.source === 'overlay').length,
-          acroFieldCount: fields.filter((f) => f.source === 'acroform').length,
-          hasStamp: Boolean(def.serial?.stamp?.rect),
-        });
-      } catch (err) {
-        out.push({
-          id,
-          status: 'invalid',
-          title: titleizeFormId(id),
-          description: err.message,
-          template: 'template.pdf',
-          templateSha256: null,
-          fieldCount: 0,
-          overlayFieldCount: 0,
-          acroFieldCount: 0,
-          hasStamp: false,
-        });
-      }
-      continue;
+async function mirrorDirAndWrite(dir, files, { ignoreReadOnly = false } = {}) {
+  try {
+    await mkdir(dir, { recursive: true });
+    for (const [name, data] of files) {
+      await writeFileAtomic(path.join(dir, name), data);
     }
-
-    const stagedPdf = path.join(dir, 'template.pdf');
-    if (await isFile(stagedPdf)) {
-      const bytes = await readFile(stagedPdf);
-      out.push({
-        id,
-        status: 'staged',
-        title: titleizeFormId(id),
-        description: '',
-        template: 'template.pdf',
-        templateSha256: sha256Hex(bytes),
-        fieldCount: 0,
-        overlayFieldCount: 0,
-        acroFieldCount: 0,
-        hasStamp: false,
-      });
+    return true;
+  } catch (err) {
+    if (ignoreReadOnly && (err.code === 'EACCES' || err.code === 'EROFS' || err.code === 'EPERM')) {
+      return false;
     }
+    throw err;
   }
-  return out.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-async function resolveFormTemplateOnDisk(dir, id) {
+async function resolveDiskSource(dir, id) {
+  if (!(await isDir(dir))) return null;
   const jsonPath = path.join(dir, 'form.json');
-  const hasJson = await isFile(jsonPath);
-  if (hasJson) {
+  if (await isFile(jsonPath)) {
     let def;
     try {
       def = JSON.parse(await readFile(jsonPath, 'utf8'));
@@ -318,87 +263,275 @@ async function resolveFormTemplateOnDisk(dir, id) {
     }
     const templateName = safeTemplateFilename(def.template || 'template.pdf');
     const templatePath = path.join(dir, templateName);
-    if (!(await isFile(templatePath))) {
-      throw notFound(`Template PDF "${templateName}" not found for form "${id}"`, 'template_not_found');
-    }
-    return { status: 'configured', jsonPath, def, templateName, templatePath };
+    const hasTemplate = await isFile(templatePath);
+    return {
+      status: 'configured',
+      jsonPath,
+      def,
+      templateName,
+      templatePath: hasTemplate ? templatePath : null,
+      templateBytes: hasTemplate ? await readFile(templatePath) : null,
+    };
   }
-
   const templateName = 'template.pdf';
   const templatePath = path.join(dir, templateName);
-  if (!(await isFile(templatePath))) {
-    throw notFound(`Form "${id}" not found`, 'form_not_found');
+  if (await isFile(templatePath)) {
+    return {
+      status: 'staged',
+      jsonPath,
+      def: null,
+      templateName,
+      templatePath,
+      templateBytes: await readFile(templatePath),
+    };
   }
-  return { status: 'staged', jsonPath, def: null, templateName, templatePath };
+  return null;
+}
+
+/** List both configured and staged forms, merging DB Vault persistence with disk forms. */
+export async function listBuilderForms({ formsDir, repo = null }) {
+  const byId = new Map();
+  const root = path.resolve(formsDir);
+  if (await isDir(root)) {
+    const entries = (await readdir(root)).sort();
+    for (const id of entries) {
+      if (!FORM_ID_RE.test(id)) continue;
+      const dir = path.join(root, id);
+      if (!(await isDir(dir))) continue;
+      const jsonPath = path.join(dir, 'form.json');
+      if (await isFile(jsonPath)) {
+        try {
+          const def = JSON.parse(await readFile(jsonPath, 'utf8'));
+          const fields = Array.isArray(def.fields) ? def.fields : [];
+          let templateSha256 = def.templateSha256 || null;
+          if (!templateSha256 && def.template) {
+            const tPath = path.join(dir, path.basename(def.template));
+            if (await isFile(tPath)) templateSha256 = sha256Hex(await readFile(tPath));
+          }
+          byId.set(id, {
+            id,
+            status: 'configured',
+            origin: 'bundled',
+            active: true,
+            title: def.title || titleizeFormId(id),
+            description: def.description || '',
+            template: def.template || 'template.pdf',
+            templateSha256,
+            fieldCount: fields.length,
+            overlayFieldCount: fields.filter((f) => f.source === 'overlay').length,
+            acroFieldCount: fields.filter((f) => f.source === 'acroform').length,
+            hasStamp: Boolean(def.serial?.stamp?.rect),
+          });
+        } catch (err) {
+          byId.set(id, {
+            id,
+            status: 'invalid',
+            origin: 'bundled',
+            active: false,
+            title: titleizeFormId(id),
+            description: err.message,
+            template: 'template.pdf',
+            templateSha256: null,
+            fieldCount: 0,
+            overlayFieldCount: 0,
+            acroFieldCount: 0,
+            hasStamp: false,
+          });
+        }
+        continue;
+      }
+
+      const stagedPdf = path.join(dir, 'template.pdf');
+      if (await isFile(stagedPdf)) {
+        const bytes = await readFile(stagedPdf);
+        byId.set(id, {
+          id,
+          status: 'staged',
+          origin: 'custom',
+          active: false,
+          title: titleizeFormId(id),
+          description: '',
+          template: 'template.pdf',
+          templateSha256: sha256Hex(bytes),
+          fieldCount: 0,
+          overlayFieldCount: 0,
+          acroFieldCount: 0,
+          hasStamp: false,
+        });
+      }
+    }
+  }
+
+  if (repo) {
+    const dbRows = await repo.listForms();
+    for (const row of dbRows) {
+      const prev = byId.get(row.id);
+      if (row.hasDefinition) {
+        const bundle = await repo.getFormBundle(row.id);
+        const def = bundle?.definition;
+        const fields = Array.isArray(def?.fields) ? def.fields : [];
+        byId.set(row.id, {
+          id: row.id,
+          status: row.status,
+          origin: row.origin,
+          active: row.active,
+          title: def?.title || row.title || titleizeFormId(row.id),
+          description: def?.description || '',
+          template: def?.template || 'template.pdf',
+          templateSha256: row.templateSha256,
+          fieldCount: fields.length,
+          overlayFieldCount: fields.filter((f) => f.source === 'overlay').length,
+          acroFieldCount: fields.filter((f) => f.source === 'acroform').length,
+          hasStamp: Boolean(def?.serial?.stamp?.rect),
+        });
+      } else if (row.status === 'staged') {
+        byId.set(row.id, {
+          id: row.id,
+          status: 'staged',
+          origin: row.origin || 'custom',
+          active: false,
+          title: row.title || titleizeFormId(row.id),
+          description: '',
+          template: 'template.pdf',
+          templateSha256: row.templateSha256,
+          fieldCount: 0,
+          overlayFieldCount: 0,
+          acroFieldCount: 0,
+          hasStamp: false,
+        });
+      } else if (prev) {
+        byId.set(row.id, {
+          ...prev,
+          origin: row.origin || prev.origin,
+          active: row.active,
+          templateSha256: row.templateSha256 || prev.templateSha256,
+        });
+      }
+    }
+  }
+
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function loadResolvedBuilderSource({ formsDir, id, repo = null }) {
+  const { id: cleanId, dir } = safeFormDir(formsDir, id);
+  const [bundle, disk] = await Promise.all([
+    repo ? repo.getFormBundle(cleanId) : null,
+    resolveDiskSource(dir, cleanId),
+  ]);
+  if (!bundle && !disk) {
+    throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
+  }
+  const def = bundle?.definition || disk?.def || null;
+  const templateBytes = bundle?.templatePdf || disk?.templateBytes || null;
+  if (!templateBytes) {
+    throw notFound(`Template PDF not found for form "${cleanId}"`, 'template_not_found');
+  }
+  const templateName = safeTemplateFilename(def?.template || disk?.templateName || 'template.pdf');
+  const status = def ? 'configured' : bundle?.status || disk?.status || 'staged';
+  return {
+    id: cleanId,
+    dir,
+    jsonPath: path.join(dir, 'form.json'),
+    templatePath: path.join(dir, templateName),
+    templateName,
+    templateBytes,
+    def,
+    status,
+    origin: bundle?.origin || (disk?.def ? 'bundled' : 'custom'),
+    active: bundle ? bundle.active : Boolean(disk?.def),
+    title: def?.title || bundle?.title || titleizeFormId(cleanId),
+  };
 }
 
 /** Load one configured or staged form together with PDF template geometry and AcroForm fields. */
-export async function getBuilderForm({ formsDir, id }) {
-  const { id: cleanId, dir } = safeFormDir(formsDir, id);
-  if (!(await isDir(dir))) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
-  const resolved = await resolveFormTemplateOnDisk(dir, cleanId);
-  const templateBytes = await readFile(resolved.templatePath);
-  const templateInfo = await inspectTemplatePdf(templateBytes);
+export async function getBuilderForm({ formsDir, id, repo = null }) {
+  const resolved = await loadResolvedBuilderSource({ formsDir, id, repo });
+  const templateInfo = await inspectTemplatePdf(resolved.templateBytes);
   const def =
     resolved.def ||
     createStarterFormDef({
-      id: cleanId,
+      id: resolved.id,
+      title: resolved.title,
       template: resolved.templateName,
       templateSha256: templateInfo.sha256,
       acroFieldCount: templateInfo.acroFieldCount,
     });
   return {
-    id: cleanId,
+    id: resolved.id,
     status: resolved.status,
+    origin: resolved.origin,
+    active: resolved.active,
     def,
     templateInfo,
   };
 }
 
 /** Read raw template PDF bytes for rendering inside the builder canvas. */
-export async function getBuilderTemplatePdf({ formsDir, id }) {
-  const { id: cleanId, dir } = safeFormDir(formsDir, id);
-  if (!(await isDir(dir))) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
-  const resolved = await resolveFormTemplateOnDisk(dir, cleanId);
-  const bytes = await readFile(resolved.templatePath);
-  return { bytes, filename: `${cleanId}-blank.pdf` };
+export async function getBuilderTemplatePdf({ formsDir, id, repo = null }) {
+  const resolved = await loadResolvedBuilderSource({ formsDir, id, repo });
+  return { bytes: resolved.templateBytes, filename: `${resolved.id}-blank.pdf` };
 }
 
-/** Upload a new blank template PDF into `forms/<id>/template.pdf` as a staged form. */
-export async function createStagedForm({ formsDir, id, bytes, title = '', repo = null, actorUserId = null }) {
+/** Upload a new blank template PDF into the Forms Vault (and mirror to disk when writable) as a staged form. */
+export async function createStagedForm({ formsDir, id, bytes, title = '', category = 'Custom', repo = null, actorUserId = null }) {
   const { id: cleanId, dir } = safeFormDir(formsDir, id);
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || '');
   const templateInfo = await inspectTemplatePdf(buf);
 
-  try {
-    await mkdir(dir, { recursive: false });
-  } catch (err) {
-    if (err.code === 'EEXIST') throw conflict(`Form "${cleanId}" already exists`, 'form_exists');
-    throw err;
+  if (repo && (await repo.getVaultForm(cleanId))) {
+    throw conflict(`Form "${cleanId}" already exists`, 'form_exists');
+  }
+  if (await isDir(dir)) {
+    throw conflict(`Form "${cleanId}" already exists`, 'form_exists');
   }
 
-  try {
-    await writeFileAtomic(path.join(dir, 'template.pdf'), buf);
-  } catch (err) {
-    await unlink(path.join(dir, 'template.pdf')).catch(() => {});
-    throw err;
-  }
+  const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : titleizeFormId(cleanId);
 
-  if (repo?.appendAudit) {
-    await repo.appendAudit({
-      actorUserId,
-      action: 'form.template_uploaded',
-      entityType: 'form',
-      entityId: cleanId,
-      details: {
-        sha256: templateInfo.sha256,
-        pageCount: templateInfo.pageCount,
-        acroFieldCount: templateInfo.acroFieldCount,
-      },
+  if (repo) {
+    await repo.saveVaultForm({
+      id: cleanId,
+      title: cleanTitle,
+      version: 1,
+      templateSha256: templateInfo.sha256,
+      origin: 'custom',
+      category: category || 'Custom',
+      status: 'staged',
+      active: false,
+      setActive: false,
+      definition: null,
+      templatePdf: buf,
     });
+    await mirrorDirAndWrite(dir, [['template.pdf', buf]], { ignoreReadOnly: true });
+    if (repo.appendAudit) {
+      await repo.appendAudit({
+        actorUserId,
+        action: 'form.template_uploaded',
+        entityType: 'form',
+        entityId: cleanId,
+        details: {
+          sha256: templateInfo.sha256,
+          pageCount: templateInfo.pageCount,
+          acroFieldCount: templateInfo.acroFieldCount,
+        },
+      });
+    }
+  } else {
+    try {
+      await mkdir(dir, { recursive: false });
+    } catch (err) {
+      if (err.code === 'EEXIST') throw conflict(`Form "${cleanId}" already exists`, 'form_exists');
+      throw err;
+    }
+    try {
+      await writeFileAtomic(path.join(dir, 'template.pdf'), buf);
+    } catch (err) {
+      await unlink(path.join(dir, 'template.pdf')).catch(() => {});
+      throw err;
+    }
   }
 
-  const out = await getBuilderForm({ formsDir, id: cleanId });
+  const out = await getBuilderForm({ formsDir, id: cleanId, repo });
   if (typeof title === 'string' && title.trim()) {
     out.def.title = title.trim();
     out.def.email = {
@@ -410,11 +543,9 @@ export async function createStagedForm({ formsDir, id, bytes, title = '', repo =
   return out;
 }
 
-/** Replace an existing form's blank PDF template, re-pinning templateSha256 if form.json exists. */
+/** Replace an existing form's blank PDF template, re-pinning templateSha256 in DB and mirroring to disk. */
 export async function replaceFormTemplate({ formsDir, registry = null, id, bytes, repo = null, actorUserId = null }) {
-  const { id: cleanId, dir } = safeFormDir(formsDir, id);
-  if (!(await isDir(dir))) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
-  const resolved = await resolveFormTemplateOnDisk(dir, cleanId);
+  const resolved = await loadResolvedBuilderSource({ formsDir, id, repo });
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || '');
   const templateInfo = await inspectTemplatePdf(buf);
 
@@ -426,15 +557,36 @@ export async function replaceFormTemplate({ formsDir, registry = null, id, bytes
     }
   }
 
-  await writeFileAtomic(resolved.templatePath, buf);
-
+  let nextDef = null;
   if (resolved.def) {
-    const nextDef = structuredClone(resolved.def);
+    nextDef = structuredClone(resolved.def);
     nextDef.templateSha256 = templateInfo.sha256;
     if (nextDef.acroForm && typeof nextDef.acroForm === 'object') {
       nextDef.acroForm.fieldCount = templateInfo.acroFieldCount;
     }
-    await writeFileAtomic(resolved.jsonPath, formatFormJson(nextDef));
+  }
+
+  if (repo) {
+    await repo.saveVaultForm({
+      id: resolved.id,
+      title: nextDef?.title || resolved.title,
+      version: nextDef?.version || 1,
+      templateSha256: templateInfo.sha256,
+      origin: resolved.origin,
+      category: nextDef?.category || '',
+      status: nextDef ? 'configured' : 'staged',
+      active: resolved.active,
+      definition: nextDef,
+      templatePdf: buf,
+    });
+    const diskFiles = [[resolved.templateName, buf]];
+    if (nextDef) diskFiles.push(['form.json', formatFormJson(nextDef)]);
+    await mirrorDirAndWrite(resolved.dir, diskFiles, { ignoreReadOnly: true });
+    if (registry?.reloadFromRepo) await registry.reloadFromRepo(repo);
+    else registry?.reload?.();
+  } else {
+    await writeFileAtomic(resolved.templatePath, buf);
+    if (nextDef) await writeFileAtomic(resolved.jsonPath, formatFormJson(nextDef));
     registry?.reload?.();
   }
 
@@ -443,7 +595,7 @@ export async function replaceFormTemplate({ formsDir, registry = null, id, bytes
       actorUserId,
       action: 'form.template_replaced',
       entityType: 'form',
-      entityId: cleanId,
+      entityId: resolved.id,
       details: {
         sha256: templateInfo.sha256,
         pageCount: templateInfo.pageCount,
@@ -452,7 +604,7 @@ export async function replaceFormTemplate({ formsDir, registry = null, id, bytes
     });
   }
 
-  return getBuilderForm({ formsDir, id: cleanId });
+  return getBuilderForm({ formsDir, id: resolved.id, repo });
 }
 
 function validateAndPinCandidate({ id, candidate, templateInfo }) {
@@ -480,17 +632,18 @@ function validateAndPinCandidate({ id, candidate, templateInfo }) {
   return cloned;
 }
 
-/** Validate, format, atomically write `forms/<id>/form.json`, and reload the live registry. */
-export async function saveBuilderForm({ formsDir, registry = null, id, def, repo = null, actorUserId = null }) {
+/** Validate, format, persist `form.json` to DB (+ best-effort disk mirror), and reload the live registry. */
+export async function saveBuilderForm({ formsDir, registry = null, id, def, activate = null, repo = null, actorUserId = null }) {
   const { id: cleanId, dir } = safeFormDir(formsDir, id);
-  if (!(await isDir(dir))) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
-
+  const bundle = repo ? await repo.getFormBundle(cleanId) : null;
   const templateName = safeTemplateFilename(def?.template || 'template.pdf');
   const templatePath = path.join(dir, templateName);
-  if (!(await isFile(templatePath))) {
-    throw badRequest(`Template file "${templateName}" does not exist in forms/${cleanId}/`, { code: 'template_not_found' });
+  const hasDiskTemplate = await isFile(templatePath);
+  const templateBytes = bundle?.templatePdf || (hasDiskTemplate ? await readFile(templatePath) : null);
+  if (!templateBytes) {
+    if (!(await isDir(dir)) && !bundle) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
+    throw badRequest(`Template file "${templateName}" does not exist for form "${cleanId}"`, { code: 'template_not_found' });
   }
-  const templateBytes = await readFile(templatePath);
   const templateInfo = await inspectTemplatePdf(templateBytes);
   const candidate = validateAndPinCandidate({ id: cleanId, candidate: def, templateInfo });
 
@@ -514,8 +667,31 @@ export async function saveBuilderForm({ formsDir, registry = null, id, def, repo
   }
 
   const jsonText = formatFormJson(candidate);
-  await writeFileAtomic(path.join(dir, 'form.json'), jsonText);
-  registry?.reload?.();
+  let savedRow = null;
+  if (repo) {
+    const isBundled = registry?.isBundled?.(cleanId) || false;
+    savedRow = await repo.saveVaultForm({
+      id: cleanId,
+      title: candidate.title,
+      version: candidate.version || 1,
+      templateSha256: candidate.templateSha256,
+      origin: bundle?.origin || (isBundled ? 'bundled' : 'custom'),
+      category: candidate.category || bundle?.category || (isBundled ? '' : 'Custom'),
+      status: 'configured',
+      active: isBundled,
+      setActive: typeof activate === 'boolean' ? activate : null,
+      definition: candidate,
+      templatePdf: bundle?.templatePdf ? null : templateBytes,
+    });
+    const diskFiles = [['form.json', jsonText]];
+    if (!hasDiskTemplate) diskFiles.push([templateName, templateBytes]);
+    await mirrorDirAndWrite(dir, diskFiles, { ignoreReadOnly: true });
+    if (registry?.reloadFromRepo) await registry.reloadFromRepo(repo);
+    else registry?.reload?.();
+  } else {
+    await writeFileAtomic(path.join(dir, 'form.json'), jsonText);
+    registry?.reload?.();
+  }
 
   const overlayFieldCount = candidate.fields.filter((f) => f.source === 'overlay').length;
   if (repo?.appendAudit) {
@@ -536,6 +712,7 @@ export async function saveBuilderForm({ formsDir, registry = null, id, def, repo
   return {
     id: cleanId,
     saved: true,
+    active: savedRow ? savedRow.active : registry?.isActive?.(cleanId) ?? true,
     path: `forms/${cleanId}/form.json`,
     def: candidate,
     jsonText,
@@ -631,16 +808,17 @@ export function synthesizeSampleValues(def, overrides = {}) {
 }
 
 /** Render an unsaved builder definition against the PDF template with sample data and DRAFT stamp. */
-export async function previewBuilderForm({ formsDir, id, def, values = {} }) {
+export async function previewBuilderForm({ formsDir, id, def, values = {}, repo = null }) {
   const { id: cleanId, dir } = safeFormDir(formsDir, id);
-  if (!(await isDir(dir))) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
-
+  const bundle = repo ? await repo.getFormBundle(cleanId) : null;
   const templateName = safeTemplateFilename(def?.template || 'template.pdf');
   const templatePath = path.join(dir, templateName);
-  if (!(await isFile(templatePath))) {
-    throw badRequest(`Template file "${templateName}" does not exist in forms/${cleanId}/`, { code: 'template_not_found' });
+  const hasDiskTemplate = await isFile(templatePath);
+  const templateBytes = bundle?.templatePdf || (hasDiskTemplate ? await readFile(templatePath) : null);
+  if (!templateBytes) {
+    if (!(await isDir(dir)) && !bundle) throw notFound(`Form "${cleanId}" not found`, 'form_not_found');
+    throw badRequest(`Template file "${templateName}" does not exist for form "${cleanId}"`, { code: 'template_not_found' });
   }
-  const templateBytes = await readFile(templatePath);
   const templateInfo = await inspectTemplatePdf(templateBytes);
   const candidate = validateAndPinCandidate({ id: cleanId, candidate: def, templateInfo });
 

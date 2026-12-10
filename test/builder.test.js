@@ -423,11 +423,12 @@ describe('Visual Field Builder Backend API & Live Registry Reload', () => {
     assert.ok(ellipseCenters(prevText).length >= 2, 'preview draws circled checkbox + choice ellipse');
     assert.equal(await imageCount(prevBytes, 0), 1, 'preview embeds signature image');
 
-    // Save writes forms/custom-log/form.json and reloads live registry
+    // Save writes forms/custom-log/form.json + DB bundle (inactive in Vault until activated)
     const saveRes = await adminC.put('/api/admin/forms/custom-log', { def });
     assert.equal(saveRes.status, 200);
     const saveBody = await saveRes.json();
     assert.equal(saveBody.saved, true);
+    assert.equal(saveBody.active, false);
     assert.equal(saveBody.templateSha256, staged.templateInfo.sha256);
 
     const diskJson = readFileSync(path.join(tmpFormsDir, 'custom-log', 'form.json'), 'utf8');
@@ -435,6 +436,13 @@ describe('Visual Field Builder Backend API & Live Registry Reload', () => {
     assert.equal(parsedDisk.templateSha256, staged.templateInfo.sha256);
     assert.equal(parsedDisk.fields.length, 5);
     assert.match(diskJson, /\n {4}\{"name":"tail"/, 'one-field-per-line formatting');
+
+    // Newly saved custom form stays inactive in Vault (hidden from /api/forms) until activated
+    const beforeActForms = await (await adminC.get('/api/forms')).json();
+    assert.equal(beforeActForms.forms.some((f) => f.id === 'custom-log'), false);
+
+    const actRes = await adminC.post('/api/admin/vault/forms/custom-log/activate', {});
+    assert.equal(actRes.status, 200);
 
     // Public /api/forms now serves custom-log and POST /api/forms/custom-log/render works immediately
     const pubForms = await (await adminC.get('/api/forms')).json();

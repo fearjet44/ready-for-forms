@@ -116,6 +116,11 @@ export function validateFormDefinition(def, { dirName } = {}) {
     else if (def.drafts && hasStages(def)) errors.push('drafts is only for single-stage forms (multi-stage forms always support drafts)');
     else if (def.drafts && def.handler && def.handler !== 'generic') errors.push('drafts require the generic form handler');
   }
+  if (def.category !== undefined) {
+    if (typeof def.category !== 'string' || def.category.trim().length > 40) {
+      errors.push('category must be a string of 40 characters or fewer');
+    }
+  }
   if (def.carryForward !== undefined) {
     errors.push(...carryForwardConfigErrors(def));
   }
@@ -160,6 +165,19 @@ function carryForwardConfigErrors(def) {
   return errors;
 }
 
+function compileForm(def, { dir, templatePath, templateBytes, templateSha256 }) {
+  return {
+    def,
+    dir,
+    templatePath,
+    templateBytes,
+    templateSha256,
+    handler: handlerFor(def),
+    hooks: hooksFor(def),
+    fieldsByName: new Map(def.fields.map((f) => [f.name, f])),
+  };
+}
+
 function loadForm(formsDir, dirName) {
   const dir = path.join(formsDir, dirName);
   const def = JSON.parse(readFileSync(path.join(dir, 'form.json'), 'utf8'));
@@ -171,16 +189,7 @@ function loadForm(formsDir, dirName) {
   if (def.templateSha256 && def.templateSha256 !== templateSha256) {
     throw new Error(`Template for ${def.id} does not match pinned templateSha256 (got ${templateSha256})`);
   }
-  return {
-    def,
-    dir,
-    templatePath,
-    templateBytes,
-    templateSha256,
-    handler: handlerFor(def),
-    hooks: hooksFor(def),
-    fieldsByName: new Map(def.fields.map((f) => [f.name, f])),
-  };
+  return compileForm(def, { dir, templatePath, templateBytes, templateSha256 });
 }
 
 /**
@@ -212,14 +221,20 @@ export async function verifyTemplate(form) {
   if (errors.length) throw new Error(`Template field mapping for ${form.def.id} is wrong:\n  - ${errors.join('\n  - ')}`);
 }
 
-function loadAllForms(formsDir) {
+function loadDiskForms(formsDir) {
   const nextForms = new Map();
+  if (!existsSync(formsDir)) return nextForms;
   for (const entry of readdirSync(formsDir).sort()) {
     const dir = path.join(formsDir, entry);
     if (!statSync(dir).isDirectory() || !existsSync(path.join(dir, 'form.json'))) continue;
     const form = loadForm(formsDir, entry);
     nextForms.set(form.def.id, form);
   }
+  return nextForms;
+}
+
+function loadAllForms(formsDir) {
+  const nextForms = loadDiskForms(formsDir);
   validateRegistryLinks(nextForms);
   return nextForms;
 }
@@ -227,14 +242,98 @@ function loadAllForms(formsDir) {
 export function loadRegistry(formsDir) {
   const resolvedFormsDir = path.resolve(formsDir);
   let forms = loadAllForms(resolvedFormsDir);
+  let bundledIds = new Set(forms.keys());
+  let activeForms = new Map();
+  let formMeta = new Map();
+
+  const metaFor = (id) => {
+    const stored = formMeta.get(id);
+    if (stored) return stored;
+    const form = forms.get(id);
+    return {
+      origin: bundledIds.has(id) ? 'bundled' : 'custom',
+      category: form?.def?.category || '',
+      active: activeForms.has(id) ? activeForms.get(id) : true,
+      hasDbOverride: false,
+      serialConfig: null,
+    };
+  };
+
+  async function hydrateFromRepo(repo) {
+    if (!repo) {
+      forms = loadAllForms(resolvedFormsDir);
+      bundledIds = new Set(forms.keys());
+      return [...forms.keys()];
+    }
+    const diskForms = loadDiskForms(resolvedFormsDir);
+    bundledIds = new Set(diskForms.keys());
+    const nextForms = new Map(diskForms);
+    const nextActive = new Map();
+    const nextMeta = new Map();
+
+    for (const [id, form] of diskForms.entries()) {
+      nextActive.set(id, true);
+      nextMeta.set(id, {
+        origin: 'bundled',
+        category: form.def.category || '',
+        active: true,
+        hasDbOverride: false,
+        serialConfig: null,
+      });
+    }
+
+    const rows = await repo.listForms();
+    for (const row of rows) {
+      nextActive.set(row.id, Boolean(row.active));
+      const existingDisk = diskForms.get(row.id);
+      if (row.status === 'configured' && (row.hasDefinition || row.hasTemplatePdf)) {
+        const bundle = await repo.getFormBundle(row.id);
+        const def = bundle?.definition || existingDisk?.def || null;
+        const templateBytes = bundle?.templatePdf || existingDisk?.templateBytes || null;
+        if (def && templateBytes) {
+          validateFormDefinition(def, { dirName: row.id });
+          const templateSha256 = createHash('sha256').update(templateBytes).digest('hex');
+          if (def.templateSha256 && def.templateSha256 !== templateSha256) {
+            throw new Error(`DB template for ${row.id} does not match pinned templateSha256 (got ${templateSha256})`);
+          }
+          const dir = path.join(resolvedFormsDir, row.id);
+          const compiled = compileForm(def, {
+            dir,
+            templatePath: path.join(dir, def.template),
+            templateBytes,
+            templateSha256,
+          });
+          nextForms.set(row.id, compiled);
+        }
+      }
+      const loadedDef = nextForms.get(row.id)?.def;
+      nextMeta.set(row.id, {
+        origin: row.origin || (bundledIds.has(row.id) ? 'bundled' : 'custom'),
+        category: row.category || loadedDef?.category || '',
+        active: Boolean(row.active),
+        hasDbOverride: Boolean(row.hasDefinition || row.hasTemplatePdf),
+        serialConfig: row.serialConfig ?? null,
+      });
+    }
+
+    const sorted = new Map([...nextForms.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    validateRegistryLinks(sorted);
+    forms = sorted;
+    activeForms = nextActive;
+    formMeta = nextMeta;
+    return [...forms.keys()];
+  }
 
   return {
     formsDir: resolvedFormsDir,
     reload() {
       const next = loadAllForms(resolvedFormsDir);
+      bundledIds = new Set(next.keys());
       forms = next;
       return [...forms.keys()];
     },
+    hydrateFromRepo,
+    reloadFromRepo: hydrateFromRepo,
     has: (id) => forms.has(id),
     get(id) {
       const form = forms.get(id);
@@ -246,30 +345,51 @@ export function loadRegistry(formsDir) {
       return form;
     },
     ids: () => [...forms.keys()],
+    isActive: (id) => (activeForms.has(id) ? activeForms.get(id) : true),
+    isBundled: (id) => bundledIds.has(id),
+    getMeta: metaFor,
+    setActiveState(id, active) {
+      const flag = Boolean(active);
+      activeForms.set(id, flag);
+      const prev = formMeta.get(id);
+      if (prev) formMeta.set(id, { ...prev, active: flag });
+    },
+    setMetaSerialConfig(id, serialConfig) {
+      const prev = formMeta.get(id);
+      if (prev) formMeta.set(id, { ...prev, serialConfig });
+    },
     linkedChildren: (id) => linkedChildrenOf(forms, id),
     verifyTemplates: async () => {
       for (const form of forms.values()) await verifyTemplate(form);
     },
-    list: () =>
-      [...forms.values()].map(({ def, templateSha256 }) => ({
-        id: def.id,
-        title: def.title,
-        description: def.description || '',
-        version: def.version || 1,
-        fieldCount: def.fields.length,
-        stageCount: hasStages(def) ? def.stages.length : 1,
-        drafts: supportsInstances(def),
-        link: def.link
-          ? {
-              parentForm: def.link.parentForm,
-              cardinality: def.link.cardinality || 'many',
-              serialMode: def.link.serialMode || 'inherit',
-              autoCreateParent: Boolean(def.link.autoCreateParent),
-            }
-          : null,
-        linkedForms: linkedChildrenOf(forms, def.id),
-        templateSha256,
-        ui: def.ui || `/fill.html?form=${encodeURIComponent(def.id)}`,
-      })),
+    list: ({ includeInactive = false } = {}) =>
+      [...forms.values()]
+        .filter(({ def }) => includeInactive || (activeForms.has(def.id) ? activeForms.get(def.id) : true))
+        .map(({ def, templateSha256 }) => {
+          const meta = metaFor(def.id);
+          return {
+            id: def.id,
+            title: def.title,
+            description: def.description || '',
+            version: def.version || 1,
+            fieldCount: def.fields.length,
+            stageCount: hasStages(def) ? def.stages.length : 1,
+            drafts: supportsInstances(def),
+            active: meta.active,
+            origin: meta.origin,
+            category: meta.category,
+            link: def.link
+              ? {
+                  parentForm: def.link.parentForm,
+                  cardinality: def.link.cardinality || 'many',
+                  serialMode: def.link.serialMode || 'inherit',
+                  autoCreateParent: Boolean(def.link.autoCreateParent),
+                }
+              : null,
+            linkedForms: linkedChildrenOf(forms, def.id),
+            templateSha256,
+            ui: def.ui || `/fill.html?form=${encodeURIComponent(def.id)}`,
+          };
+        }),
   };
 }

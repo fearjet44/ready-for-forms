@@ -3,7 +3,7 @@ import { deliver, validateRecipients } from '../mail/deliver.js';
 import { stampSerial } from '../pdf/stamp.js';
 import { computeStageFieldsHash, computeStageHash, verifySubmissionStageChain } from '../storage/stage-chain.js';
 import { isLinkedForm } from './links.js';
-import { DRAFT_SERIAL, resolveSerialOwner, scopeDefaults, serialDataErrors, serialScopeFor } from './serial.js';
+import { DRAFT_SERIAL, resolveFormSerialConfig, resolveSerialOwner, resolveSerialTarget } from './serial.js';
 import { getOrgSerialSettings } from './serial-settings.js';
 import { runComputeStage, runValidateStage } from './hooks/index.js';
 import { effectiveStageRoles, getHookSettings, getOrgStageRoleOverrides } from './org-settings.js';
@@ -127,11 +127,18 @@ async function mergeCarryForward({ form, rawInput, body, repo }) {
 /** Create an unsigned draft holding the first stage's values. No serial is issued. */
 export async function createDraft({ form, body, repo, registry = null, actorUserId = null, now = new Date() }) {
   const { stages, fieldToStage } = requireStaged(form);
+  if (registry && !registry.isActive(form.def.id)) {
+    throw fail(403, `Form "${form.def.title}" is inactive in the Forms Vault and cannot accept new drafts`, 'form_inactive');
+  }
   if (!repo) throw fail(503, 'Form drafts need a database', 'no_database');
   const first = stages[0];
   assertEditableKeys({ raw: body?.values, form, stages, fieldToStage, activeIndex: 0 });
   const rawInput = { ...(body?.values ?? {}) };
   const hookSettings = await getHookSettings(repo);
+  const serialLineExtra =
+    typeof body?.serialLine === 'string' && body.serialLine.trim()
+      ? { __serialLine: body.serialLine.trim() }
+      : {};
 
   let instance;
   if (isLinkedForm(form.def)) {
@@ -167,7 +174,7 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
       const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
       const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
       const computed = { ...formulaComputed, ...hookComputed };
-      const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
+      const stored = { ...toStored(form.def, withoutSignatures(form.def, { ...values, ...computed })), ...serialLineExtra };
       instance = await repo.createLinkedSubmission({
         parentSubmissionId,
         expectedParentFormId: link.parentForm,
@@ -189,7 +196,7 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
       const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
       const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
       const computed = { ...formulaComputed, ...hookComputed };
-      const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
+      const stored = { ...toStored(form.def, withoutSignatures(form.def, { ...values, ...computed })), ...serialLineExtra };
       const childTail = tailOf(form, stored);
       const parentStages = resolveInstanceStages(parentForm.def);
       const parentScopeField = parentForm.def.serial?.scopeField || 'tail';
@@ -242,7 +249,7 @@ export async function createDraft({ form, body, repo, registry = null, actorUser
     const formulaComputed = evaluateFormFormulas(form.def, values, { allowedFields: first.fieldNames });
     const hookComputed = runComputeStage({ form, stage: first, values: { ...values, ...formulaComputed }, locked: {}, now, settings: hookSettings });
     const computed = { ...formulaComputed, ...hookComputed };
-    const stored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
+    const stored = { ...toStored(form.def, withoutSignatures(form.def, { ...values, ...computed })), ...serialLineExtra };
     instance = await repo.createSubmission({
       formId: form.def.id,
       formVersion: form.def.version || 1,
@@ -287,6 +294,11 @@ export async function updateDraft({ form, instanceId, body, repo, actorUserId = 
   const activeStored = toStored(form.def, withoutSignatures(form.def, { ...values, ...computed }));
   const base = Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) !== active.index));
   const merged = { ...base, ...activeStored };
+  if (body?.serialLine !== undefined && instance.status === 'draft') {
+    const cleanLine = String(body.serialLine ?? '').trim();
+    if (cleanLine) merged.__serialLine = cleanLine;
+    else delete merged.__serialLine;
+  }
   const updated = await repo.updateSubmissionDraft({
     id: instance.id,
     tail: tailOf(form, merged),
@@ -297,7 +309,7 @@ export async function updateDraft({ form, instanceId, body, repo, actorUserId = 
 }
 
 /** Render the PDF preview: locked stages + stored signatures + the active stage's current values. */
-export async function renderInstancePreview({ form, instanceId, body, repo, now = new Date() }) {
+export async function renderInstancePreview({ form, instanceId, body, repo, registry = null, now = new Date() }) {
   const { stages, fieldToStage } = requireStaged(form);
   const { instance, signatures } = await loadInstance(repo, form, instanceId);
   requireOpen(instance);
@@ -314,9 +326,21 @@ export async function renderInstancePreview({ form, instanceId, body, repo, now 
   const computed = { ...formulaComputed, ...hookComputed };
   const values = { ...locked, ...activeInputs, ...computed };
   let pdf = await form.handler.buildPdf(form, values, now);
-  const serial = instance.serialStatus === 'issued' ? instance.serial : null;
-  if (form.def.serial) pdf = await stampSerial(pdf, form.def.serial.stamp, serial || '');
-  return { pdf, filename: form.handler.message(form, { ...values, serial: serial || DRAFT_SERIAL }).filename };
+  let serial = instance.serialStatus === 'issued' ? instance.serial : null;
+  if (form.def.serial) {
+    const owner = resolveSerialOwner(form, registry);
+    const [ownerRecord, orgScheme] = await Promise.all([
+      repo ? repo.getVaultForm(owner.def.id) : null,
+      repo ? (await getOrgSerialSettings(repo)).scheme : null,
+    ]);
+    const serialCfg = resolveFormSerialConfig(owner.def, ownerRecord, { orgScheme });
+    if (serialCfg.mode !== 'none') {
+      pdf = await stampSerial(pdf, form.def.serial.stamp, serial || '');
+    } else {
+      serial = '';
+    }
+  }
+  return { pdf, filename: form.handler.message(form, { ...values, serial: serial ?? (form.def.serial ? DRAFT_SERIAL : '') }).filename };
 }
 
 /**
@@ -377,20 +401,35 @@ export async function signStage({
 
   let serialScheme = null;
   let serialOwner = null;
+  let serialCfg = null;
+  let serialTarget = null;
   let scopeData = { ...instance.data, ...allValues };
   if (def.serial) {
     serialOwner = resolveSerialOwner(form, registry);
-    serialScheme = (await getOrgSerialSettings(repo)).scheme;
-    if (instance.parentSubmissionId != null && serialOwner.def.serial?.scopeField) {
-      const sf = serialOwner.def.serial.scopeField;
-      if (!scopeData[sf] && instance.tail) scopeData[sf] = instance.tail;
-      if (!scopeData[sf]) {
+    const [ownerRecord, orgSettings] = await Promise.all([
+      repo.getVaultForm(serialOwner.def.id),
+      getOrgSerialSettings(repo),
+    ]);
+    serialScheme = orgSettings.scheme;
+    serialCfg = resolveFormSerialConfig(serialOwner.def, ownerRecord, { orgScheme: serialScheme });
+    const ownerField = serialCfg.lines?.scopeField || serialOwner.def.serial?.scopeField;
+    if (instance.parentSubmissionId != null && ownerField) {
+      if (!scopeData[ownerField] && instance.tail) scopeData[ownerField] = instance.tail;
+      if (!scopeData[ownerField]) {
         const parent = await repo.getSubmission(instance.parentSubmissionId);
-        if (parent?.tail) scopeData[sf] = parent.tail;
+        if (parent?.tail) scopeData[ownerField] = parent.tail;
       }
     }
-    if (idx === 0 && instance.serialStatus !== 'issued') {
-      errors.push(...serialDataErrors(serialOwner.def, scopeData, { scheme: serialScheme }));
+    if (idx === 0 && instance.serialStatus !== 'issued' && serialCfg.mode !== 'none') {
+      serialTarget = await resolveSerialTarget({
+        def: serialOwner.def,
+        formRecord: ownerRecord,
+        data: scopeData,
+        serialLine: body?.serialLine ?? instance.data?.__serialLine,
+        orgScheme: serialScheme,
+        repo,
+      });
+      errors.push(...serialTarget.errors);
     }
   }
   if (errors.length) throw fail(400, `Check: ${errors.join(', ')}`, 'invalid', { errors });
@@ -403,21 +442,25 @@ export async function signStage({
 
   let serial = null;
   let allocatedSerial = false;
-  if (def.serial) {
+  if (def.serial && serialCfg?.mode !== 'none') {
     if (idx === 0) {
       if (instance.serialStatus === 'void') {
         throw fail(409, "This record's serial was voided; it cannot be signed further", 'serial_void');
       }
       if (instance.serialStatus === 'issued') {
         serial = { formatted: instance.serial };
-      } else {
-        const scope = serialScopeFor(serialOwner.def, scopeData, { scheme: serialScheme });
+      } else if (serialTarget?.enabled) {
         const claimed = await repo.ensureSubmissionSerial({
           submissionId: instance.id,
-          scope,
-          ...scopeDefaults(serialOwner.def, scope),
+          scope: serialTarget.scope,
+          prefix: serialTarget.prefix,
+          padding: serialTarget.padding,
+          startNumber: serialTarget.startNumber,
           issuedBy: actorUserId,
           syncTail: tailOf(form, allValues),
+          formId: serialTarget.formId ?? null,
+          lineKey: serialTarget.lineKey ?? null,
+          label: serialTarget.label || '',
         });
         serial = claimed.serial;
         allocatedSerial = claimed.allocated;
@@ -426,11 +469,13 @@ export async function signStage({
       if (instance.serialStatus !== 'issued') throw fail(409, 'This record\'s serial was voided; it cannot be signed further', 'serial_void');
       serial = { formatted: instance.serial };
     }
-    try {
-      pdf = await stampSerial(pdf, def.serial.stamp, serial.formatted);
-    } catch (err) {
-      if (allocatedSerial) await voidUnlinked(repo, serial, actorUserId, 'PDF stamp failed after issue');
-      throw err;
+    if (serial) {
+      try {
+        pdf = await stampSerial(pdf, def.serial.stamp, serial.formatted);
+      } catch (err) {
+        if (allocatedSerial) await voidUnlinked(repo, serial, actorUserId, 'PDF stamp failed after issue');
+        throw err;
+      }
     }
   }
 
@@ -459,6 +504,7 @@ export async function signStage({
   const merged = {
     ...Object.fromEntries(Object.entries(instance.data).filter(([name]) => fieldToStage.get(name) !== idx)),
     ...stageData,
+    ...(serialTarget?.lineSource === 'picker' && serialTarget.lineKey ? { __serialLine: serialTarget.lineKey } : {}),
   };
   const retainPdf = def.retainPdf !== false;
 

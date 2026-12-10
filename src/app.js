@@ -15,8 +15,9 @@ import { resolveSerialOwner, resolveSerialScheme } from './forms/serial.js';
 import { serialRoutes } from './forms/serial-routes.js';
 import { hasStages } from './forms/stages.js';
 import { stageRoutes } from './forms/stage-routes.js';
-import { getOrgSerialSettings } from './forms/serial-settings.js';
+import { getFormSerialControlState, getOrgSerialSettings } from './forms/serial-settings.js';
 import { techLogRoutes } from './forms/tech-log-routes.js';
+import { vaultRoutes } from './forms/vault-routes.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
 import { recordsRoutes } from './records/routes.js';
@@ -169,7 +170,15 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       },
     ],
     ...authRoutes({ config, authService: auth, repo, limited, recentCount, requireAuth }),
-    ['GET', /^\/api\/forms$/, formRead(async () => json(200, { forms: registry.list() }))],
+    [
+      'GET',
+      /^\/api\/forms$/,
+      formRead(async ({ url }) => {
+        const inc = (url.searchParams.get('includeInactive') || '').trim().toLowerCase();
+        const includeInactive = inc === '1' || inc === 'true';
+        return json(200, { forms: registry.list({ includeInactive }) });
+      }),
+    ],
     [
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)$/,
@@ -184,11 +193,29 @@ export function createApp({ config, registry, repo = null, send, logger = consol
           );
         }
         const linkedForms = registry.linkedChildren(id);
-        const out = { ...(stages !== def.stages ? { ...def, stages } : def), templateSha256, linkedForms };
+        const active = registry.isActive(id);
+        const out = { ...(stages !== def.stages ? { ...def, stages } : def), templateSha256, linkedForms, active };
         if (def.serial) {
-          const ownerDef = resolveSerialOwner(form, registry).def;
-          const scheme = resolveSerialScheme(ownerDef, repo ? (await getOrgSerialSettings(repo)).scheme : null);
-          return json(200, { ...out, serial: { ...def.serial, scheme } });
+          const owner = resolveSerialOwner(form, registry);
+          const [ownerState, orgSettings] = await Promise.all([
+            getFormSerialControlState({ repo, registry, formId: owner.def.id }),
+            repo ? getOrgSerialSettings(repo) : null,
+          ]);
+          const scheme = resolveSerialScheme(owner.def, orgSettings?.scheme || null);
+          const serialCfg = ownerState.serialConfig;
+          return json(200, {
+            ...out,
+            serial: {
+              ...def.serial,
+              scheme,
+              mode: serialCfg.mode,
+              lineSource: serialCfg.lines?.lineSource || null,
+              scopeField: serialCfg.lines?.scopeField || def.serial.scopeField || null,
+              scopeLabel: serialCfg.lines?.scopeLabel || 'Serial Line',
+              allowAdHocLines: Boolean(serialCfg.lines?.allowAdHocLines),
+              activeLines: ownerState.activeLines,
+            },
+          });
         }
         return json(200, out);
       }),
@@ -202,7 +229,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
       'POST',
       /^\/api\/forms\/([a-z0-9-]+)\/render$/,
       formEdit(async ({ body }, [id]) => {
-        const out = await renderForm(registry.get(id), body, new Date(), { repo });
+        const out = await renderForm(registry.get(id), body, new Date(), { repo, registry });
         return pdf(out.pdf, out.filename);
       }),
     ],
@@ -230,6 +257,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
     ...recordsRoutes({ repo, registry, requireAuth }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
+    ...(repo ? vaultRoutes({ config, repo, registry, requireAuth }) : []),
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
     ...builderRoutes({ config, registry, repo, requireAuth }),
     ...stageRoutes({ config, repo, registry, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),

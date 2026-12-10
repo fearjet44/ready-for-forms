@@ -123,7 +123,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/render$`),
       formEdit(async ({ body }, [id, instanceId]) => {
-        const out = await renderInstancePreview({ form: stagedForm(id), instanceId, body, repo });
+        const out = await renderInstancePreview({ form: stagedForm(id), instanceId, body, repo, registry });
         return pdf(out.pdf, out.filename);
       }),
     ],

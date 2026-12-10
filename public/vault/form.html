@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Form Controls - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <div class="title-row">
+        <div>
+          <div class="micro">Forms Vault · Per-Form Serial Controls</div>
+          <h1 id="formControlTitle">Form Controls</h1>
+        </div>
+        <div class="actions">
+          <a href="/vault/"><button type="button" class="secondary">← Back to Vault</button></a>
+        </div>
+      </div>
+
+      <div id="ctrlErr" class="status err" role="alert" aria-live="assertive"></div>
+      <div id="ctrlMsg" class="status" role="status" aria-live="assertive"></div>
+
+      <section class="card" id="formOverviewCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro" id="formOriginMeta">Form Overview</div>
+            <h2 id="formOverviewName">Loading…</h2>
+          </div>
+          <span id="formActiveBadge" class="pill">Loading</span>
+        </div>
+        <p id="formOverviewDesc" class="hint"></p>
+        <div id="formOverviewTech" class="hint mono" style="margin-bottom: 12px"></div>
+        <div class="actions">
+          <button type="button" id="toggleFormActiveBtn" disabled>Toggle Active</button>
+          <a id="openFormLink" href="/"><button type="button" class="secondary">Open Form</button></a>
+          <a id="openBuilderLink" href="/builder/"><button type="button" class="secondary">Edit in Builder</button></a>
+          <a id="openRecordsLink" href="/records/"><button type="button" class="secondary">View Records</button></a>
+        </div>
+      </section>
+
+      <section class="card" id="serialPolicyCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Per-Form Serial Configuration</div>
+            <h2>Serial Numbering Policy</h2>
+          </div>
+          <span id="serialModeBadge" class="pill">Loading</span>
+        </div>
+
+        <div id="serialInheritedNotice" class="hint" hidden></div>
+        <div id="serialNoStampNotice" class="hint" hidden></div>
+
+        <form id="serialPolicyForm" autocomplete="off" novalidate hidden>
+          <div class="scheme-options" role="radiogroup" aria-label="Per-form serial numbering mode">
+            <label class="scheme-option" for="modeSingle">
+              <input id="modeSingle" type="radio" name="serialMode" value="single" disabled />
+              <div>
+                <strong>Single sequential counter</strong>
+                <div class="hint">
+                  One dedicated counter for this form (for example, <code>000123</code> or <code>MX-0001</code>).
+                </div>
+              </div>
+            </label>
+            <label class="scheme-option" for="modeLines">
+              <input id="modeLines" type="radio" name="serialMode" value="lines" disabled />
+              <div>
+                <strong>Multiple prefixed serial lines</strong>
+                <div class="hint">
+                  Run independent counters per line (for example, per aircraft tail, per physician, per clinic, or per department).
+                </div>
+              </div>
+            </label>
+            <label class="scheme-option" for="modeNone">
+              <input id="modeNone" type="radio" name="serialMode" value="none" disabled />
+              <div>
+                <strong>Disabled (no serial numbers)</strong>
+                <div class="hint">
+                  Do not allocate serial numbers or draw a serial stamp on new submissions of this form.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div id="singleConfigFields" style="margin-top: 14px" hidden>
+            <div id="singleStatusSummary" class="hint mono" style="margin-bottom: 10px"></div>
+            <div class="fields">
+              <div class="field">
+                <label for="singlePrefix">Prefix (optional, up to 16 chars)</label>
+                <input id="singlePrefix" type="text" maxlength="16" placeholder="e.g. MX- or blank" disabled />
+              </div>
+              <div class="field">
+                <label for="singlePadding">Zero-padding digits (0–12)</label>
+                <input id="singlePadding" type="text" inputmode="numeric" maxlength="2" disabled />
+              </div>
+              <div class="field">
+                <label for="singleStart">START number</label>
+                <input id="singleStart" type="text" inputmode="numeric" maxlength="12" disabled />
+              </div>
+            </div>
+            <div id="singlePreview" class="serial-preview hint mono" aria-live="polite"></div>
+          </div>
+
+          <div id="linesConfigFields" style="margin-top: 14px" hidden>
+            <div class="scheme-options" role="radiogroup" aria-label="How users choose a serial line" style="margin-bottom: 12px">
+              <label class="scheme-option" for="lineSourceField">
+                <input id="lineSourceField" type="radio" name="lineSource" value="field" disabled />
+                <div>
+                  <strong>Derive from form field</strong>
+                  <div class="hint">Use an input field on the form (such as <code>tail</code>) to select the line automatically.</div>
+                </div>
+              </label>
+              <label class="scheme-option" for="lineSourcePicker">
+                <input id="lineSourcePicker" type="radio" name="lineSource" value="picker" disabled />
+                <div>
+                  <strong>Explicit serial line selector</strong>
+                  <div class="hint">Show a dedicated Serial Line dropdown on the form header (ideal when no PDF field identifies the line, e.g. per-physician).</div>
+                </div>
+              </label>
+            </div>
+
+            <div class="fields">
+              <div class="field" id="scopeFieldWrap">
+                <label for="linesScopeField">Form field driving the line</label>
+                <select id="linesScopeField" disabled></select>
+              </div>
+              <div class="field">
+                <label for="linesScopeLabel">Line label (shown on form &amp; errors)</label>
+                <input id="linesScopeLabel" type="text" maxlength="40" placeholder="e.g. Aircraft Tail or Physician" disabled />
+              </div>
+              <div class="field" id="allowAdHocWrap">
+                <label class="check" for="linesAllowAdHoc" style="margin-top: 24px">
+                  <input id="linesAllowAdHoc" type="checkbox" disabled />
+                  <span>Auto-create new lines on first signature</span>
+                </label>
+              </div>
+              <div class="field">
+                <label for="linesPrefixTemplate">Default prefix template (supports <code>{value}</code> / <code>{value:3}</code>)</label>
+                <input id="linesPrefixTemplate" type="text" maxlength="24" placeholder="e.g. {value:3}  or DOC-" disabled />
+              </div>
+              <div class="field">
+                <label for="linesPadding">Default padding (0–12)</label>
+                <input id="linesPadding" type="text" inputmode="numeric" maxlength="2" disabled />
+              </div>
+              <div class="field">
+                <label for="linesStart">Default START</label>
+                <input id="linesStart" type="text" inputmode="numeric" maxlength="12" disabled />
+              </div>
+            </div>
+          </div>
+
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="savePolicyBtn" disabled>Save serial policy</button>
+          </div>
+          <div id="policyMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card" id="serialLinesCard" hidden>
+        <div class="micro">Independent Counters</div>
+        <h2>Serial Lines</h2>
+        <p class="hint">
+          Configure each serial line's prefix, zero-padding, and START number. Lowering START never moves an existing counter backwards; archiving a line stops future issues while preserving its history.
+        </p>
+        <div class="table-wrap">
+          <table class="admin-table" id="serialLinesTable">
+            <thead>
+              <tr>
+                <th>Line Key</th>
+                <th>Label</th>
+                <th>Prefix</th>
+                <th>Padding</th>
+                <th>START</th>
+                <th>Next #</th>
+                <th>Next Serial</th>
+                <th>Issued / Void</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="serialLinesBody"></tbody>
+          </table>
+        </div>
+
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Add or update serial line</h3>
+        <form id="serialLineForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="lineKey">Line key (1–32 chars, e.g. N602AB or DR-SMITH)</label>
+              <input id="lineKey" type="text" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="DR-SMITH" required disabled />
+            </div>
+            <div class="field">
+              <label for="lineLabel">Display label (e.g. Dr. Alice Smith)</label>
+              <input id="lineLabel" type="text" maxlength="80" autocomplete="off" placeholder="Dr. Alice Smith" disabled />
+            </div>
+            <div class="field">
+              <label for="linePrefix">Prefix (trailing spaces preserved)</label>
+              <input id="linePrefix" type="text" maxlength="16" autocomplete="off" placeholder="SM-" disabled />
+            </div>
+            <div class="field">
+              <label for="linePadding">Zero-padding (0–12)</label>
+              <input id="linePadding" type="text" inputmode="numeric" maxlength="2" disabled />
+            </div>
+            <div class="field">
+              <label for="lineStart">START number</label>
+              <input id="lineStart" type="text" inputmode="numeric" maxlength="12" disabled />
+            </div>
+          </div>
+          <div id="linePreview" class="serial-preview hint mono" aria-live="polite"></div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="saveLineBtn" disabled>Save serial line</button>
+            <button type="button" class="secondary" id="resetLineFormBtn" disabled>Clear</button>
+          </div>
+          <div id="lineMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card" id="formLedgerCard">
+        <div class="micro">Serial Ledger &amp; Voiding</div>
+        <h2>Issued &amp; Voided Serials</h2>
+        <p class="hint">
+          Inspect issued serials for this form and permanently void spoiled or mistaken numbers with a required audit reason. Voided serials remain consumed and are never reused.
+        </p>
+        <form id="ledgerFilterForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="ledgerLineFilter">Line</label>
+              <select id="ledgerLineFilter" disabled>
+                <option value="">All lines</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ledgerStatusFilter">Status</label>
+              <select id="ledgerStatusFilter" disabled>
+                <option value="">All statuses</option>
+                <option value="issued">issued</option>
+                <option value="void">void</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ledgerQuery">Serial search</label>
+              <input id="ledgerQuery" type="text" placeholder="Search serial or line…" disabled />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="ledgerSearchBtn" disabled>Filter</button>
+            <button type="button" class="secondary" id="ledgerResetBtn" disabled>Reset</button>
+          </div>
+        </form>
+        <div id="ledgerMsg" class="status" role="status" aria-live="assertive"></div>
+        <div class="table-wrap" style="margin-top: 14px">
+          <table class="admin-table" id="serialLedgerTable">
+            <thead>
+              <tr>
+                <th>Serial</th>
+                <th>Line / Scope</th>
+                <th>Status</th>
+                <th>Issued</th>
+                <th>Linked Record</th>
+                <th>Void Details</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="serialLedgerBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Irreversible Serial Control</div>
+        <h2 id="voidModalTitle">Void Serial</h2>
+        <p class="hint" id="voidModalDesc"></p>
+        <div class="warn-banner">
+          Voiding is permanent. The serial number stays consumed and will never be reused, any linked form submission is marked void, and your reason is permanently recorded in the audit log.
+        </div>
+        <form id="voidModalForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div class="fields single-col">
+            <div class="field">
+              <label for="voidReason">Reason for voiding <span class="req">*</span></label>
+              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry or spoiled form" required></textarea>
+            </div>
+          </div>
+          <div id="voidModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="voidModalSubmitBtn" class="danger">Void serial permanently</button>
+            <button type="button" class="secondary" id="voidModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="gate" id="vaultConfirmModal" role="dialog" aria-modal="true" aria-labelledby="vaultModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Linked Form Dependency</div>
+        <h2 id="vaultModalTitle">Confirm Form Action</h2>
+        <p class="hint" id="vaultModalDesc"></p>
+        <form id="vaultConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div id="vaultModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="vaultModalSubmitBtn">Confirm</button>
+            <button type="button" class="secondary" id="vaultModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/vault/form-control.js"></script>
+  </body>
+</html>

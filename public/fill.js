@@ -120,9 +120,21 @@ async function init() {
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
   if (def.grid) $('main').classList.add('wide');
-  if (def.serial) {
+  if (def.serial && def.serial.mode !== 'none') {
     $('serialStamp').hidden = false;
     showSerial(null);
+  }
+  renderSerialLineSelector(def);
+  renderSerialLineDatalist(def);
+
+  if (def.active === false && !instanceId) {
+    const ib = $('inactiveBanner');
+    if (ib) {
+      ib.hidden = false;
+      ib.textContent = 'This form is currently inactive in the Forms Vault and cannot accept new submissions.';
+    }
+    $('send').disabled = true;
+    $('saveDraft').disabled = true;
   }
 
   if (isDraftableForm(def)) {
@@ -497,7 +509,8 @@ function renderDraftableSingleForm() {
   const isChild = isLinkedChildForm(def);
 
   if (parentSerial) showSerial(parentSerial, { inherited: isChild || open, signed: Boolean(instance && !open) });
-  else if (def.serial) showSerial(null);
+  else if (def.serial && def.serial.mode !== 'none') showSerial(null);
+  renderSerialLineSelector(def, { savedLine: savedData.__serialLine, locked: !open || instance?.serialStatus === 'issued' });
 
   $('intentConfirm').checked = false;
   $('stageStepper').hidden = true;
@@ -531,7 +544,11 @@ function renderStagedForm() {
   $('intentConfirm').checked = false;
 
   if (instance?.serial) showSerial(instance.serial, { inherited: isLinkedChildForm(def), signed: Boolean(instance && instance.status !== 'draft' && instance.status !== 'in_progress') });
-  else if (def.serial) showSerial(null);
+  else if (def.serial && def.serial.mode !== 'none') showSerial(null);
+  renderSerialLineSelector(def, {
+    savedLine: savedData.__serialLine,
+    locked: Boolean(instance?.serialStatus === 'issued' || (instance && instance.status !== 'draft' && instance.status !== 'in_progress')),
+  });
   renderLinkedCard();
 
   const open = !instance || instance.status === 'draft' || instance.status === 'in_progress';
@@ -713,6 +730,56 @@ function updateStageActionBar() {
   $('preview').hidden = false;
 }
 
+function renderSerialLineSelector(def, { savedLine = '', locked = false } = {}) {
+  const row = $('serialLineRow');
+  const sel = $('serialLineSelect');
+  const lbl = $('serialLineLabel');
+  if (!row || !sel || !lbl) return;
+  const show = Boolean(def?.serial?.mode === 'lines' && def?.serial?.lineSource === 'picker');
+  row.hidden = !show;
+  if (!show) return;
+  const labelText = def.serial.scopeLabel || 'Serial Line';
+  lbl.textContent = labelText;
+  const activeLines = def.serial.activeLines || [];
+  sel.replaceChildren(
+    el('option', { value: '', textContent: activeLines.length ? `Select ${labelText}…` : `No active ${labelText} lines configured` }),
+    ...activeLines.map((l) =>
+      el('option', {
+        value: l.lineKey,
+        textContent: l.label && l.label !== l.lineKey ? `${l.label} (${l.nextFormatted})` : `${l.lineKey} (${l.nextFormatted})`,
+      }),
+    ),
+  );
+  if (savedLine) {
+    if (![...sel.options].some((o) => o.value === savedLine)) {
+      sel.append(el('option', { value: savedLine, textContent: savedLine }));
+    }
+    sel.value = savedLine;
+  }
+  sel.disabled = locked || Boolean(signedSerial);
+}
+
+function renderSerialLineDatalist(def) {
+  if (def?.serial?.mode !== 'lines' || def?.serial?.lineSource !== 'field' || !def?.serial?.scopeField) return;
+  const lines = def.serial.activeLines || [];
+  if (!lines.length) return;
+  let dl = document.getElementById('serial_lines_list');
+  if (!dl) {
+    dl = document.createElement('datalist');
+    dl.id = 'serial_lines_list';
+    $('main').append(dl);
+  }
+  dl.replaceChildren(...lines.map((l) => el('option', { value: l.lineKey, label: l.label || l.lineKey })));
+}
+
+function selectedSerialLine() {
+  const row = $('serialLineRow');
+  const sel = $('serialLineSelect');
+  if (!row || row.hidden || !sel) return undefined;
+  const v = sel.value.trim();
+  return v || undefined;
+}
+
 function showSerial(serial, { inherited = false, signed = false } = {}) {
   signedSerial = serial;
   $('serialValue').textContent = serialStampText(serial);
@@ -831,6 +898,9 @@ function renderField(f, { value = undefined, disabled = false } = {}) {
     ...(isCalc ? { className: 'calc-field', readOnly: true, placeholder: 'Calculated automatically' } : {}),
   });
   if (f.pickList && !fieldDisabled) input.setAttribute('list', `picklist_${f.pickList}`);
+  else if (!fieldDisabled && formDef?.serial?.mode === 'lines' && formDef?.serial?.lineSource === 'field' && formDef?.serial?.scopeField === f.name && (formDef?.serial?.activeLines || []).length > 0) {
+    input.setAttribute('list', 'serial_lines_list');
+  }
   return appendAll(wrap, label, input);
 }
 
@@ -1011,12 +1081,17 @@ async function saveDraft() {
   showStatus(null);
   try {
     const values = collectValues({ activeStageIndex: hasFormStages(formDef) ? active.index : null });
-    const createPayload = selectedParentId ? { values, parentSubmissionId: selectedParentId } : { values };
+    const serialLine = selectedSerialLine();
+    const createPayload = {
+      values,
+      ...(selectedParentId ? { parentSubmissionId: selectedParentId } : {}),
+      ...(serialLine ? { serialLine } : {}),
+    };
     const res = instanceId
       ? await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ values }),
+          body: JSON.stringify({ values, ...(serialLine !== undefined ? { serialLine } : {}) }),
         })
       : await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances`, {
           method: 'POST',
@@ -1074,6 +1149,8 @@ async function run(action) {
   showStatus(null);
   try {
     const body = { values: collectValues() };
+    const serialLine = selectedSerialLine();
+    if (serialLine) body.serialLine = serialLine;
     if (action === 'submit') {
       const ruleErrors = evaluateFormRules(formDef, body.values);
       if (ruleErrors.length) throw new Error(`Check: ${ruleErrors.join(', ')}`);
@@ -1114,7 +1191,10 @@ async function run(action) {
     }
     const j = await res.json();
     if (j.pdfBase64) setPdfDownload(j.pdfBase64, j.filename);
-    if (j.serial) showSerial(j.serial);
+    if (j.serial) {
+      showSerial(j.serial);
+      if ($('serialLineSelect')) $('serialLineSelect').disabled = true;
+    }
     if (!res.ok) throw new Error(j.error || `Request failed (${res.status})`);
     const signed = j.serial ? `Signed – serial ${j.serial}. Reload the page to start a new one.\n` : '';
     showStatus('ok', signed + deliverySummary(j));
@@ -1138,9 +1218,14 @@ async function runStaged(action) {
   showStatus(null);
   try {
     const values = collectValues({ activeStageIndex: hasFormStages(formDef) ? active.index : null });
+    const serialLine = selectedSerialLine();
     if (action === 'render') {
       if (!instanceId) {
-        const createBody = selectedParentId ? { values, parentSubmissionId: selectedParentId } : { values };
+        const createBody = {
+          values,
+          ...(selectedParentId ? { parentSubmissionId: selectedParentId } : {}),
+          ...(serialLine ? { serialLine } : {}),
+        };
         const created = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1190,6 +1275,7 @@ async function runStaged(action) {
     if (active.requirePin && !pin) throw new Error('Enter your signing PIN.');
 
     const body = skipping ? { values } : { values, intentConfirmed: Boolean($('intentConfirm').checked) };
+    if (serialLine && !skipping) body.serialLine = serialLine;
     if (pin) body.pin = pin;
     if (!skipping && (active.deliver || active.index === instanceState.stages.length - 1)) body.to = $('to').value;
     if (!instanceId && !skipping) {

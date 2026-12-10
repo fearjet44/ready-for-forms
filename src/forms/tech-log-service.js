@@ -297,6 +297,14 @@ export async function listTechLogTails({ repo, registry = null }) {
   for (const sc of scopes) {
     const name = String(sc.scope || '').trim();
     if (!name || name.toLowerCase() === GLOBAL_SCOPE || isDocumentScope(name)) continue;
+    if (sc.formId) {
+      if (sc.formId !== TECH_LOG_FORM_ID) continue;
+      const lk = String(sc.lineKey || '').trim();
+      if (!lk || lk.toLowerCase() === 'default') continue;
+      const upper = lk.toUpperCase();
+      if (!byTail.has(upper)) byTail.set(upper, []);
+      continue;
+    }
     const upper = name.toUpperCase();
     if (!byTail.has(upper)) byTail.set(upper, []);
   }

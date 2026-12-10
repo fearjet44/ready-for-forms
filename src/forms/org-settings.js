@@ -375,7 +375,7 @@ export async function resolveCrewPickList(repo = null) {
   return dedupeCaseInsensitive([...settings.entries, ...userNames]);
 }
 
-/** Combine non-global, non-document serial scopes + Tech Log tails, sorted uppercase. */
+/** Combine Tech Log serial scopes (formId === 'tech-log-form1' or legacy unscoped) + Tech Log tails, sorted uppercase. */
 export async function resolveTailPickList(repo = null) {
   if (!repo) return [];
   const [scopes, subs] = await Promise.all([
@@ -386,6 +386,13 @@ export async function resolveTailPickList(repo = null) {
   for (const s of scopes) {
     const sc = String(s.scope || '').trim();
     if (!sc || sc.toLowerCase() === GLOBAL_SCOPE || isDocumentScope(sc)) continue;
+    if (s.formId) {
+      if (s.formId !== 'tech-log-form1') continue;
+      const lk = String(s.lineKey || '').trim();
+      if (!lk || lk.toLowerCase() === 'default') continue;
+      tails.add(lk.toUpperCase());
+      continue;
+    }
     tails.add(sc.toUpperCase());
   }
   for (const sub of subs) {

@@ -139,13 +139,15 @@ export function serialRoutes({ repo, registry, requireAuth }) {
       /^\/api\/admin\/serials$/,
       adminHuman(async ({ url }) => {
         const q = url.searchParams;
+        const formId = (q.get('formId') || '').trim() || null;
+        const lineKey = (q.get('lineKey') || '').trim() || null;
         const scope = (q.get('scope') || '').trim() || null;
         const status = (q.get('status') || '').trim() || null;
         const query = (q.get('q') || '').trim() || null;
         const limit = clampInt(q.get('limit'), 100, 1, 200);
         const offset = clampInt(q.get('offset'), 0, 0, 1_000_000);
         const [serials, scopes] = await Promise.all([
-          repo.listSerialLedger({ scope, status, query, limit, offset }),
+          repo.listSerialLedger({ formId, lineKey, scope, status, query, limit, offset }),
           repo.listSerialScopes(),
         ]);
         return json(200, { serials, scopes });

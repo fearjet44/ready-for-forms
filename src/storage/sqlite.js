@@ -6,6 +6,9 @@ import {
   BATCH_SELECT,
   checkBatchLimits,
   DOC_SELECT,
+  FORM_METADATA_SELECT,
+  FORM_ORIGINS,
+  FORM_STATUSES,
   loadMigrations,
   mapAppSetting,
   mapAudit,
@@ -24,6 +27,7 @@ import {
   mapSubmissionSignature,
   mapUser,
   mapUserAuth,
+  mapVaultForm,
   MAX_VOID_REASON_LENGTH,
   normalizeVoidReason,
   notFound,
@@ -44,6 +48,9 @@ import {
 } from './repository.js';
 import {
   formatSerial,
+  FORM_ID_SCOPE_RE,
+  makeFormScopeKey,
+  normalizeLineKey,
   normalizeScope,
   scopeNotFound,
   StorageError,
@@ -658,18 +665,30 @@ export class SqliteRepository {
 
   // Forms and submissions
 
-  async upsertForm({ id, title, version, templateSha256 }) {
+  async upsertForm({ id, title, version, templateSha256, origin = 'bundled', category = '', active = true, status = 'configured' }) {
+    if (!FORM_ORIGINS.includes(origin)) throw new StorageError(`Invalid form origin "${origin}"`, { code: 'invalid_origin' });
+    if (!FORM_STATUSES.includes(status)) throw new StorageError(`Invalid form status "${status}"`, { code: 'invalid_status' });
+    const cleanCat = String(category ?? '').trim().slice(0, 40);
     return this.wrap(() =>
       mapForm(
         this.get(
-          `INSERT INTO forms (id, title, version, template_sha256) VALUES (?, ?, ?, ?)
-           ON CONFLICT (id) DO UPDATE SET title = excluded.title, version = excluded.version,
-             template_sha256 = excluded.template_sha256, updated_at = ${NOW}
+          `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+           ON CONFLICT (id) DO UPDATE SET
+             title = excluded.title,
+             version = excluded.version,
+             template_sha256 = excluded.template_sha256,
+             category = CASE WHEN forms.category = '' THEN excluded.category ELSE forms.category END,
+             updated_at = ${NOW}
            RETURNING *`,
           id,
           title,
           version,
           templateSha256,
+          origin,
+          cleanCat,
+          active ? 1 : 0,
+          status,
         ),
       ),
     );
@@ -677,6 +696,145 @@ export class SqliteRepository {
 
   async getForm(id) {
     return mapForm(this.get('SELECT * FROM forms WHERE id = ?', id)) || null;
+  }
+
+  async listForms() {
+    return this.all(`${FORM_METADATA_SELECT} ORDER BY id ASC`).map(mapVaultForm);
+  }
+
+  async getVaultForm(id) {
+    return mapVaultForm(this.get(`${FORM_METADATA_SELECT} WHERE id = ?`, id)) || null;
+  }
+
+  async getFormBundle(id) {
+    const row = this.get('SELECT * FROM forms WHERE id = ?', id);
+    if (!row) return null;
+    return {
+      ...mapVaultForm(row),
+      definition: row.definition == null ? null : typeof row.definition === 'string' ? JSON.parse(row.definition) : row.definition,
+      templatePdf: toBuffer(row.template_pdf),
+    };
+  }
+
+  async saveVaultForm({
+    id,
+    title,
+    version = 1,
+    templateSha256,
+    origin = 'custom',
+    category = '',
+    status = 'configured',
+    active = false,
+    setActive = null,
+    definition = null,
+    templatePdf = null,
+  }) {
+    if (!FORM_ORIGINS.includes(origin)) throw new StorageError(`Invalid form origin "${origin}"`, { code: 'invalid_origin' });
+    if (!FORM_STATUSES.includes(status)) throw new StorageError(`Invalid form status "${status}"`, { code: 'invalid_status' });
+    const cleanCat = String(category ?? '').trim().slice(0, 40);
+    const defJson = definition != null ? JSON.stringify(definition) : null;
+    const pdfBytes = templatePdf != null ? Buffer.from(templatePdf) : null;
+    const activeInt = active ? 1 : 0;
+    const setActiveInt = setActive === null || setActive === undefined ? null : setActive ? 1 : 0;
+    return this.wrap(() => {
+      const row = this.get(
+        `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, activated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?7 = 1 THEN ${NOW} ELSE NULL END)
+         ON CONFLICT (id) DO UPDATE SET
+           title = excluded.title,
+           version = excluded.version,
+           template_sha256 = excluded.template_sha256,
+           category = CASE WHEN excluded.category <> '' THEN excluded.category ELSE forms.category END,
+           status = excluded.status,
+           definition = COALESCE(excluded.definition, forms.definition),
+           template_pdf = COALESCE(excluded.template_pdf, forms.template_pdf),
+           active = COALESCE(?11, forms.active),
+           activated_at = CASE WHEN ?11 = 1 AND forms.active = 0 THEN ${NOW} ELSE forms.activated_at END,
+           updated_at = ${NOW}
+         RETURNING id`,
+        id,
+        title,
+        Number(version) || 1,
+        templateSha256,
+        origin,
+        cleanCat,
+        activeInt,
+        status,
+        defJson,
+        pdfBytes,
+        setActiveInt,
+      );
+      return this.getVaultForm(row.id);
+    });
+  }
+
+  async setFormActive({ id, active, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const isActive = Boolean(active);
+    return this.tx(() => {
+      const existing = this.get('SELECT id, title, active, status FROM forms WHERE id = ?', cleanId);
+      if (!existing) throw notFound('Form', cleanId);
+      this.db
+        .prepare(
+          `UPDATE forms SET
+             active = ?1,
+             activated_at = CASE WHEN ?1 = 1 THEN ${NOW} ELSE activated_at END,
+             activated_by = CASE WHEN ?1 = 1 THEN ?2 ELSE activated_by END,
+             updated_at = ${NOW}
+           WHERE id = ?3`,
+        )
+        .run(isActive ? 1 : 0, actorUserId, cleanId);
+      this.insertAudit({
+        actorUserId,
+        action: isActive ? 'form.activated' : 'form.deactivated',
+        entityType: 'form',
+        entityId: cleanId,
+        details: {
+          title: existing.title,
+          active: isActive,
+          previousActive: Boolean(existing.active),
+        },
+      });
+      return this.getVaultForm(cleanId);
+    });
+  }
+
+  async setFormSerialConfig({ id, serialConfig, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const jsonVal = serialConfig == null ? null : JSON.stringify(serialConfig);
+    return this.tx(() => {
+      const existing = this.get('SELECT id, title FROM forms WHERE id = ?', cleanId);
+      if (!existing) throw notFound('Form', cleanId);
+      this.db
+        .prepare(`UPDATE forms SET serial_config = ?1, updated_at = ${NOW} WHERE id = ?2`)
+        .run(jsonVal, cleanId);
+      this.insertAudit({
+        actorUserId,
+        action: 'form.serial_config_updated',
+        entityType: 'form',
+        entityId: cleanId,
+        details: { serialConfig: serialConfig ?? null },
+      });
+      return this.getVaultForm(cleanId);
+    });
+  }
+
+  async getFormSubmissionCounts() {
+    const rows = this.all(
+      `SELECT form_id, COUNT(*) AS n
+       FROM submissions s
+       WHERE NOT (
+         s.status = 'void'
+         AND s.signed_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id)
+         )
+       )
+       GROUP BY form_id`,
+    );
+    const counts = {};
+    for (const r of rows) counts[r.form_id] = Number(r.n);
+    return counts;
   }
 
   async createSubmission({
@@ -863,7 +1021,7 @@ export class SqliteRepository {
     });
   }
 
-  async ensureSubmissionSerial({ submissionId, scope, prefix = '', padding = 5, startNumber = 1, issuedBy = null, syncTail = null }) {
+  async ensureSubmissionSerial({ submissionId, scope, prefix = '', padding = 5, startNumber = 1, issuedBy = null, syncTail = null, formId = null, lineKey = null, label = '' }) {
     const s = normalizeScope(scope);
     const settings = validateScopeSettings({ prefix, padding, startNumber });
     return this.tx(() => {
@@ -885,7 +1043,7 @@ export class SqliteRepository {
         if (!rData.tail) rData.tail = cleanSyncTail;
         this.db.prepare(`UPDATE submissions SET tail = ?, data = ?, updated_at = ${NOW} WHERE id = ?`).run(cleanSyncTail, JSON.stringify(rData), root.id);
       }
-      this.ensureScopeIn(s, settings, issuedBy);
+      this.ensureScopeIn(s, settings, issuedBy, { formId, lineKey, label });
       const serial = this.allocateIn({ scope: s, submissionId: Number(root.id), issuedBy });
       return { serial, allocated: true, rootSubmissionId: Number(root.id) };
     });
@@ -1207,24 +1365,41 @@ export class SqliteRepository {
 
   // Serials
 
-  async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
+  async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null, formId = null, lineKey = null, label = '' }) {
     const s = normalizeScope(scope);
     const settings = validateScopeSettings({ prefix, padding, startNumber });
-    return this.tx(() => this.ensureScopeIn(s, settings, actorUserId));
+    return this.tx(() => this.ensureScopeIn(s, settings, actorUserId, { formId, lineKey, label }));
   }
 
-  ensureScopeIn(s, settings, actorUserId) {
+  ensureScopeIn(s, settings, actorUserId, { formId = null, lineKey = null, label = '' } = {}) {
+    const cleanFormId = formId ? String(formId).trim().toLowerCase() : null;
+    const cleanLineKey = lineKey != null ? normalizeLineKey(lineKey) : null;
+    const cleanLabel = String(label ?? '').trim().slice(0, 80);
     const created = this.get(
-      `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
-       VALUES (?1, ?2, ?3, ?4, ?4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
+      `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number, form_id, line_key, label, active)
+       VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1) ON CONFLICT (scope) DO NOTHING RETURNING *`,
       s,
       settings.prefix,
       settings.padding,
       settings.startNumber,
+      cleanFormId,
+      cleanLineKey,
+      cleanLabel,
     );
     if (!created) return mapScope(this.get('SELECT * FROM serial_scopes WHERE scope = ?', s));
     const result = mapScope(created);
-    this.insertAudit({ actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
+    this.insertAudit({
+      actorUserId,
+      action: 'serial_scope.create',
+      entityType: 'serial_scope',
+      entityId: s,
+      details: {
+        ...result,
+        ...(cleanFormId ? { formId: cleanFormId } : {}),
+        ...(cleanLineKey ? { lineKey: cleanLineKey } : {}),
+        ...(cleanLabel ? { label: cleanLabel } : {}),
+      },
+    });
     return result;
   }
 
@@ -1260,6 +1435,206 @@ export class SqliteRepository {
 
   async listSerialScopes() {
     return this.all(SERIAL_SCOPE_SUMMARY_SELECT).map(mapScopeSummary);
+  }
+
+  scopeSummaryByScope(scope) {
+    return mapScopeSummary(
+      this.get(
+        `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+            sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+            (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+            (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+         FROM serial_scopes sc WHERE sc.scope = ?`,
+        scope,
+      ),
+    );
+  }
+
+  async getFormSerialScope(formId, lineKey) {
+    const cleanFormId = String(formId ?? '').trim().toLowerCase();
+    if (!FORM_ID_SCOPE_RE.test(cleanFormId)) {
+      throw new StorageError(`Invalid form ID "${formId}"`, { code: 'invalid_scope' });
+    }
+    const lk = normalizeLineKey(lineKey);
+    return (
+      mapScopeSummary(
+        this.get(
+          `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+              sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+              (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+              (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+           FROM serial_scopes sc WHERE sc.form_id = ? AND sc.line_key = ?`,
+          cleanFormId,
+          lk,
+        ),
+      ) || null
+    );
+  }
+
+  async listFormSerialScopes(formId, { includeLegacyScopes = [] } = {}) {
+    const cleanFormId = String(formId ?? '').trim().toLowerCase();
+    if (!FORM_ID_SCOPE_RE.test(cleanFormId)) {
+      throw new StorageError(`Invalid form ID "${formId}"`, { code: 'invalid_scope' });
+    }
+    const legacyList = (includeLegacyScopes || [])
+      .map((s) => String(s ?? '').trim())
+      .filter(Boolean);
+    const baseSelect = `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+        sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+        (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+        (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+      FROM serial_scopes sc`;
+    const rows = legacyList.length
+      ? this.all(
+          `${baseSelect}
+           WHERE sc.form_id = ?1 OR (sc.form_id IS NULL AND sc.scope IN (${legacyList.map((_, i) => `?${i + 2}`).join(', ')}))
+           ORDER BY CASE WHEN sc.line_key = 'default' OR sc.scope = 'global' THEN 0 ELSE 1 END, COALESCE(sc.line_key, sc.scope) ASC`,
+          cleanFormId,
+          ...legacyList,
+        )
+      : this.all(
+          `${baseSelect}
+           WHERE sc.form_id = ?1
+           ORDER BY CASE WHEN sc.line_key = 'default' THEN 0 ELSE 1 END, sc.line_key ASC`,
+          cleanFormId,
+        );
+    return rows.map(mapScopeSummary);
+  }
+
+  async configureFormSerialScope({
+    formId,
+    lineKey,
+    label = '',
+    prefix = '',
+    padding = 5,
+    startNumber = 1,
+    active = true,
+    adoptLegacyScope = null,
+    actorUserId = null,
+  }) {
+    const cleanFormId = String(formId ?? '').trim().toLowerCase();
+    if (!FORM_ID_SCOPE_RE.test(cleanFormId)) {
+      throw new StorageError(`Invalid form ID "${formId}"`, { code: 'invalid_scope' });
+    }
+    const lk = normalizeLineKey(lineKey);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    const cleanLabel = String(label ?? '').trim().slice(0, 80);
+    const activeInt = active ? 1 : 0;
+    const legacy = adoptLegacyScope != null && String(adoptLegacyScope).trim() !== '' ? normalizeScope(adoptLegacyScope) : null;
+
+    return this.tx(() => {
+      const existingFormScope = this.get('SELECT * FROM serial_scopes WHERE form_id = ? AND line_key = ?', cleanFormId, lk);
+      let row;
+      if (existingFormScope) {
+        row = this.get(
+          `UPDATE serial_scopes SET
+             prefix = ?1,
+             padding = ?2,
+             start_number = ?3,
+             next_number = MAX(next_number, ?3),
+             label = ?4,
+             active = ?5,
+             updated_at = ${NOW}
+           WHERE scope = ?6 RETURNING *`,
+          settings.prefix,
+          settings.padding,
+          settings.startNumber,
+          cleanLabel,
+          activeInt,
+          existingFormScope.scope,
+        );
+      } else {
+        const legacyRow = legacy ? this.get('SELECT * FROM serial_scopes WHERE scope = ? AND form_id IS NULL', legacy) : null;
+        if (legacyRow) {
+          row = this.get(
+            `UPDATE serial_scopes SET
+               form_id = ?1,
+               line_key = ?2,
+               label = ?3,
+               prefix = ?4,
+               padding = ?5,
+               start_number = ?6,
+               next_number = MAX(next_number, ?6),
+               active = ?7,
+               updated_at = ${NOW}
+             WHERE scope = ?8 RETURNING *`,
+            cleanFormId,
+            lk,
+            cleanLabel,
+            settings.prefix,
+            settings.padding,
+            settings.startNumber,
+            activeInt,
+            legacyRow.scope,
+          );
+        } else {
+          const composite = makeFormScopeKey(cleanFormId, lk);
+          row = this.get(
+            `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number, form_id, line_key, label, active)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (scope) DO UPDATE SET
+               prefix = excluded.prefix,
+               padding = excluded.padding,
+               start_number = excluded.start_number,
+               next_number = MAX(serial_scopes.next_number, excluded.start_number),
+               form_id = excluded.form_id,
+               line_key = excluded.line_key,
+               label = excluded.label,
+               active = excluded.active,
+               updated_at = ${NOW}
+             RETURNING *`,
+            composite,
+            settings.prefix,
+            settings.padding,
+            settings.startNumber,
+            cleanFormId,
+            lk,
+            cleanLabel,
+            activeInt,
+          );
+        }
+      }
+      this.insertAudit({
+        actorUserId,
+        action: 'serial_scope.configure',
+        entityType: 'serial_scope',
+        entityId: row.scope,
+        details: {
+          ...mapScope(row),
+          formId: cleanFormId,
+          lineKey: lk,
+          label: cleanLabel,
+          active: Boolean(activeInt),
+        },
+      });
+      return this.scopeSummaryByScope(row.scope);
+    });
+  }
+
+  async setSerialScopeActive({ scope, active, actorUserId = null }) {
+    const s = normalizeScope(scope);
+    const activeInt = active ? 1 : 0;
+    return this.tx(() => {
+      const row = this.get(
+        `UPDATE serial_scopes SET active = ?1, updated_at = ${NOW} WHERE scope = ?2 RETURNING *`,
+        activeInt,
+        s,
+      );
+      if (!row) throw scopeNotFound(s);
+      this.insertAudit({
+        actorUserId,
+        action: active ? 'serial_scope.activate' : 'serial_scope.archive',
+        entityType: 'serial_scope',
+        entityId: s,
+        details: {
+          scope: s,
+          formId: row.form_id ?? null,
+          lineKey: row.line_key ?? null,
+          active: Boolean(active),
+        },
+      });
+      return this.scopeSummaryByScope(s);
+    });
   }
 
   async allocateSerial({ scope, submissionId = null, issuedBy = null }) {
@@ -1384,7 +1759,9 @@ export class SqliteRepository {
     return this.all('SELECT * FROM serials WHERE scope = ? ORDER BY number', normalizeScope(scope)).map(mapSerial);
   }
 
-  async listSerialLedger({ scope = null, status = null, query = null, limit = 100, offset = 0 } = {}) {
+  async listSerialLedger({ formId = null, lineKey = null, scope = null, status = null, query = null, limit = 100, offset = 0 } = {}) {
+    const cleanFormId = formId != null && String(formId).trim() !== '' ? String(formId).trim().toLowerCase() : null;
+    const cleanLineKey = lineKey != null && String(lineKey).trim() !== '' ? normalizeLineKey(lineKey) : null;
     const normScope = scope != null && String(scope).trim() !== '' ? normalizeScope(scope) : null;
     const normStatus = status != null && String(status).trim() !== '' ? String(status).trim() : null;
     if (normStatus && !SERIAL_STATUSES.includes(normStatus)) {
@@ -1397,11 +1774,15 @@ export class SqliteRepository {
       `${SERIAL_LEDGER_SELECT}
        WHERE (?1 IS NULL OR s.scope = ?1)
          AND (?2 IS NULL OR s.status = ?2)
-         AND (?3 IS NULL OR upper(s.formatted) LIKE '%' || upper(?3) || '%' OR upper(s.scope) LIKE '%' || upper(?3) || '%')
-       ORDER BY s.issued_at DESC, s.id DESC LIMIT ?4 OFFSET ?5`,
+         AND (?3 IS NULL OR upper(s.formatted) LIKE '%' || upper(?3) || '%' OR upper(s.scope) LIKE '%' || upper(?3) || '%' OR upper(coalesce(sc.line_key, '')) LIKE '%' || upper(?3) || '%' OR upper(coalesce(sc.label, '')) LIKE '%' || upper(?3) || '%')
+         AND (?4 IS NULL OR sc.form_id = ?4 OR sub.form_id = ?4 OR EXISTS (SELECT 1 FROM submissions ch WHERE ch.parent_submission_id = s.submission_id AND ch.form_id = ?4))
+         AND (?5 IS NULL OR sc.line_key = ?5 OR (sc.line_key IS NULL AND (s.scope = ?5 OR (?5 = 'default' AND s.scope = 'global'))))
+       ORDER BY s.issued_at DESC, s.id DESC LIMIT ?6 OFFSET ?7`,
       normScope,
       normStatus,
       cleanQuery,
+      cleanFormId,
+      cleanLineKey,
       safeLimit,
       safeOffset,
     ).map(mapSerialLedger);

@@ -1437,7 +1437,14 @@ async function saveCurrentForm() {
     setDirty(false);
     await fetchFormList({ selectId: state.formId });
     refreshAfterMutation();
-    setStatus('builderMsg', 'ok', `Saved ${parsed.data.path} (${state.def.fields.length} fields) and reloaded live registry.`);
+    const activeNote = parsed.data.active
+      ? 'Active in Forms Vault.'
+      : 'Saved in Forms Vault (inactive until activated).';
+    setStatus(
+      'builderMsg',
+      'ok',
+      `Saved ${parsed.data.path} (${state.def.fields.length} fields). ${activeNote} Manage activation & serials at /vault/form.html?form=${encodeURIComponent(state.formId)}.`,
+    );
   } finally {
     $('saveFormBtn').disabled = false;
   }

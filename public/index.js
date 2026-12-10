@@ -39,6 +39,27 @@ async function init() {
   }
 
   const list = document.getElementById('forms');
+  if (!forms.length) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const h = document.createElement('h2');
+    h.textContent = 'No active forms distributed yet';
+    const p = document.createElement('div');
+    p.className = 'card-desc';
+    p.textContent =
+      user.role === 'admin'
+        ? 'Open the Forms Vault to activate shipped or custom forms for your organization.'
+        : 'Ask an administrator to activate forms in the Forms Vault.';
+    card.append(h, p);
+    if (user.role === 'admin') {
+      const a = document.createElement('a');
+      a.href = '/vault/';
+      a.className = 'meta';
+      a.textContent = 'Open Forms Vault →';
+      card.append(a);
+    }
+    list.append(card);
+  }
   for (const f of forms) {
     const a = document.createElement('a');
     a.className = 'card';

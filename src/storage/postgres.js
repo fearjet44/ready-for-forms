@@ -6,6 +6,9 @@ import {
   BATCH_SELECT,
   checkBatchLimits,
   DOC_SELECT,
+  FORM_METADATA_SELECT,
+  FORM_ORIGINS,
+  FORM_STATUSES,
   loadMigrations,
   mapAppSetting,
   mapAudit,
@@ -24,6 +27,7 @@ import {
   mapSubmissionSignature,
   mapUser,
   mapUserAuth,
+  mapVaultForm,
   MAX_VOID_REASON_LENGTH,
   normalizeVoidReason,
   notFound,
@@ -44,6 +48,9 @@ import {
 } from './repository.js';
 import {
   formatSerial,
+  FORM_ID_SCOPE_RE,
+  makeFormScopeKey,
+  normalizeLineKey,
   normalizeScope,
   scopeNotFound,
   StorageError,
@@ -619,13 +626,21 @@ export class PostgresRepository {
 
   // Forms and submissions
 
-  async upsertForm({ id, title, version, templateSha256 }) {
+  async upsertForm({ id, title, version, templateSha256, origin = 'bundled', category = '', active = true, status = 'configured' }) {
+    if (!FORM_ORIGINS.includes(origin)) throw new StorageError(`Invalid form origin "${origin}"`, { code: 'invalid_origin' });
+    if (!FORM_STATUSES.includes(status)) throw new StorageError(`Invalid form status "${status}"`, { code: 'invalid_status' });
+    const cleanCat = String(category ?? '').trim().slice(0, 40);
     const { rows } = await this.run(
-      `INSERT INTO forms (id, title, version, template_sha256) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, version = EXCLUDED.version,
-         template_sha256 = EXCLUDED.template_sha256, updated_at = now()
+      `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         version = EXCLUDED.version,
+         template_sha256 = EXCLUDED.template_sha256,
+         category = CASE WHEN forms.category = '' THEN EXCLUDED.category ELSE forms.category END,
+         updated_at = now()
        RETURNING *`,
-      [id, title, version, templateSha256],
+      [id, title, version, templateSha256, origin, cleanCat, Boolean(active), status],
     );
     return mapForm(rows[0]);
   }
@@ -633,6 +648,136 @@ export class PostgresRepository {
   async getForm(id) {
     const { rows } = await this.run('SELECT * FROM forms WHERE id = $1', [id]);
     return mapForm(rows[0]) || null;
+  }
+
+  async listForms() {
+    const { rows } = await this.run(`${FORM_METADATA_SELECT} ORDER BY id ASC`);
+    return rows.map(mapVaultForm);
+  }
+
+  async getVaultForm(id) {
+    const { rows } = await this.run(`${FORM_METADATA_SELECT} WHERE id = $1`, [id]);
+    return mapVaultForm(rows[0]) || null;
+  }
+
+  async getFormBundle(id) {
+    const { rows } = await this.run('SELECT * FROM forms WHERE id = $1', [id]);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      ...mapVaultForm(row),
+      definition: row.definition == null ? null : typeof row.definition === 'string' ? JSON.parse(row.definition) : row.definition,
+      templatePdf: toBuffer(row.template_pdf),
+    };
+  }
+
+  async saveVaultForm({
+    id,
+    title,
+    version = 1,
+    templateSha256,
+    origin = 'custom',
+    category = '',
+    status = 'configured',
+    active = false,
+    setActive = null,
+    definition = null,
+    templatePdf = null,
+  }) {
+    if (!FORM_ORIGINS.includes(origin)) throw new StorageError(`Invalid form origin "${origin}"`, { code: 'invalid_origin' });
+    if (!FORM_STATUSES.includes(status)) throw new StorageError(`Invalid form status "${status}"`, { code: 'invalid_status' });
+    const cleanCat = String(category ?? '').trim().slice(0, 40);
+    const defJson = definition != null ? JSON.stringify(definition) : null;
+    const pdfBytes = templatePdf != null ? Buffer.from(templatePdf) : null;
+    const isActive = Boolean(active);
+    const setActiveBool = setActive === null || setActive === undefined ? null : Boolean(setActive);
+    const { rows } = await this.run(
+      `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, activated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, CASE WHEN $7 THEN now() ELSE NULL END)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         version = EXCLUDED.version,
+         template_sha256 = EXCLUDED.template_sha256,
+         category = CASE WHEN EXCLUDED.category <> '' THEN EXCLUDED.category ELSE forms.category END,
+         status = EXCLUDED.status,
+         definition = COALESCE(EXCLUDED.definition, forms.definition),
+         template_pdf = COALESCE(EXCLUDED.template_pdf, forms.template_pdf),
+         active = COALESCE($11::boolean, forms.active),
+         activated_at = CASE WHEN $11::boolean IS TRUE AND forms.active = FALSE THEN now() ELSE forms.activated_at END,
+         updated_at = now()
+       RETURNING id`,
+      [id, title, Number(version) || 1, templateSha256, origin, cleanCat, isActive, status, defJson, pdfBytes, setActiveBool],
+    );
+    return this.getVaultForm(rows[0].id);
+  }
+
+  async setFormActive({ id, active, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const isActive = Boolean(active);
+    return this.tx(async (c) => {
+      const existingRes = await c.query('SELECT id, title, active, status FROM forms WHERE id = $1 FOR UPDATE', [cleanId]);
+      if (!existingRes.rows.length) throw notFound('Form', cleanId);
+      const existing = existingRes.rows[0];
+      await c.query(
+        `UPDATE forms SET
+           active = $1::boolean,
+           activated_at = CASE WHEN $1::boolean THEN now() ELSE activated_at END,
+           activated_by = CASE WHEN $1::boolean THEN $2::bigint ELSE activated_by END,
+           updated_at = now()
+         WHERE id = $3`,
+        [isActive, actorUserId, cleanId],
+      );
+      await insertAudit(c, {
+        actorUserId,
+        action: isActive ? 'form.activated' : 'form.deactivated',
+        entityType: 'form',
+        entityId: cleanId,
+        details: {
+          title: existing.title,
+          active: isActive,
+          previousActive: Boolean(existing.active),
+        },
+      });
+      const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
+      return mapVaultForm(rows[0]);
+    });
+  }
+
+  async setFormSerialConfig({ id, serialConfig, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const jsonVal = serialConfig == null ? null : JSON.stringify(serialConfig);
+    return this.tx(async (c) => {
+      const existingRes = await c.query('SELECT id, title FROM forms WHERE id = $1 FOR UPDATE', [cleanId]);
+      if (!existingRes.rows.length) throw notFound('Form', cleanId);
+      await c.query('UPDATE forms SET serial_config = $1::jsonb, updated_at = now() WHERE id = $2', [jsonVal, cleanId]);
+      await insertAudit(c, {
+        actorUserId,
+        action: 'form.serial_config_updated',
+        entityType: 'form',
+        entityId: cleanId,
+        details: { serialConfig: serialConfig ?? null },
+      });
+      const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
+      return mapVaultForm(rows[0]);
+    });
+  }
+
+  async getFormSubmissionCounts() {
+    const { rows } = await this.run(
+      `SELECT form_id, COUNT(*) AS n
+       FROM submissions s
+       WHERE NOT (
+         s.status = 'void'
+         AND s.signed_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id)
+         )
+       )
+       GROUP BY form_id`,
+    );
+    const counts = {};
+    for (const r of rows) counts[r.form_id] = Number(r.n);
+    return counts;
   }
 
   async createSubmission({
@@ -790,7 +935,7 @@ export class PostgresRepository {
     });
   }
 
-  async ensureSubmissionSerial({ submissionId, scope, prefix = '', padding = 5, startNumber = 1, issuedBy = null, syncTail = null }) {
+  async ensureSubmissionSerial({ submissionId, scope, prefix = '', padding = 5, startNumber = 1, issuedBy = null, syncTail = null, formId = null, lineKey = null, label = '' }) {
     const s = normalizeScope(scope);
     const settings = validateScopeSettings({ prefix, padding, startNumber });
     return this.tx(async (c) => {
@@ -812,7 +957,7 @@ export class PostgresRepository {
         if (!rData.tail) rData.tail = cleanSyncTail;
         await c.query('UPDATE submissions SET tail = $2, data = $3, updated_at = now() WHERE id = $1', [root.id, cleanSyncTail, JSON.stringify(rData)]);
       }
-      await ensureScopeIn(c, s, settings, issuedBy);
+      await ensureScopeIn(c, s, settings, issuedBy, { formId, lineKey, label });
       const serial = await allocateIn(c, { scope: s, submissionId: Number(root.id), issuedBy });
       return { serial, allocated: true, rootSubmissionId: Number(root.id) };
     });
@@ -1084,10 +1229,10 @@ export class PostgresRepository {
 
   // Serials
 
-  async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
+  async ensureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null, formId = null, lineKey = null, label = '' }) {
     const s = normalizeScope(scope);
     const settings = validateScopeSettings({ prefix, padding, startNumber });
-    return this.tx((c) => ensureScopeIn(c, s, settings, actorUserId));
+    return this.tx((c) => ensureScopeIn(c, s, settings, actorUserId, { formId, lineKey, label }));
   }
 
   async configureSerialScope({ scope, prefix = '', padding = 5, startNumber = 1, actorUserId = null }) {
@@ -1120,6 +1265,193 @@ export class PostgresRepository {
   async listSerialScopes() {
     const { rows } = await this.run(SERIAL_SCOPE_SUMMARY_SELECT);
     return rows.map(mapScopeSummary);
+  }
+
+  async getFormSerialScope(formId, lineKey) {
+    const cleanFormId = String(formId ?? '').trim().toLowerCase();
+    if (!FORM_ID_SCOPE_RE.test(cleanFormId)) {
+      throw new StorageError(`Invalid form ID "${formId}"`, { code: 'invalid_scope' });
+    }
+    const lk = normalizeLineKey(lineKey);
+    const { rows } = await this.run(
+      `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+          sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+          (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+          (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+       FROM serial_scopes sc WHERE sc.form_id = $1 AND sc.line_key = $2`,
+      [cleanFormId, lk],
+    );
+    return mapScopeSummary(rows[0]) || null;
+  }
+
+  async listFormSerialScopes(formId, { includeLegacyScopes = [] } = {}) {
+    const cleanFormId = String(formId ?? '').trim().toLowerCase();
+    if (!FORM_ID_SCOPE_RE.test(cleanFormId)) {
+      throw new StorageError(`Invalid form ID "${formId}"`, { code: 'invalid_scope' });
+    }
+    const legacyList = (includeLegacyScopes || [])
+      .map((s) => String(s ?? '').trim())
+      .filter(Boolean);
+    const baseSelect = `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+        sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+        (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+        (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+      FROM serial_scopes sc`;
+    const { rows } = legacyList.length
+      ? await this.run(
+          `${baseSelect}
+           WHERE sc.form_id = $1 OR (sc.form_id IS NULL AND sc.scope = ANY($2::text[]))
+           ORDER BY CASE WHEN sc.line_key = 'default' OR sc.scope = 'global' THEN 0 ELSE 1 END, COALESCE(sc.line_key, sc.scope) ASC`,
+          [cleanFormId, legacyList],
+        )
+      : await this.run(
+          `${baseSelect}
+           WHERE sc.form_id = $1
+           ORDER BY CASE WHEN sc.line_key = 'default' THEN 0 ELSE 1 END, sc.line_key ASC`,
+          [cleanFormId],
+        );
+    return rows.map(mapScopeSummary);
+  }
+
+  async configureFormSerialScope({
+    formId,
+    lineKey,
+    label = '',
+    prefix = '',
+    padding = 5,
+    startNumber = 1,
+    active = true,
+    adoptLegacyScope = null,
+    actorUserId = null,
+  }) {
+    const cleanFormId = String(formId ?? '').trim().toLowerCase();
+    if (!FORM_ID_SCOPE_RE.test(cleanFormId)) {
+      throw new StorageError(`Invalid form ID "${formId}"`, { code: 'invalid_scope' });
+    }
+    const lk = normalizeLineKey(lineKey);
+    const settings = validateScopeSettings({ prefix, padding, startNumber });
+    const cleanLabel = String(label ?? '').trim().slice(0, 80);
+    const isActive = Boolean(active);
+    const legacy = adoptLegacyScope != null && String(adoptLegacyScope).trim() !== '' ? normalizeScope(adoptLegacyScope) : null;
+
+    return this.tx(async (c) => {
+      const existingRes = await c.query(
+        'SELECT * FROM serial_scopes WHERE form_id = $1 AND line_key = $2 FOR UPDATE',
+        [cleanFormId, lk],
+      );
+      let row;
+      if (existingRes.rows.length) {
+        const res = await c.query(
+          `UPDATE serial_scopes SET
+             prefix = $1,
+             padding = $2,
+             start_number = $3,
+             next_number = GREATEST(next_number, $3),
+             label = $4,
+             active = $5,
+             updated_at = now()
+           WHERE scope = $6 RETURNING *`,
+          [settings.prefix, settings.padding, settings.startNumber, cleanLabel, isActive, existingRes.rows[0].scope],
+        );
+        row = res.rows[0];
+      } else {
+        const legacyRes = legacy
+          ? await c.query('SELECT * FROM serial_scopes WHERE scope = $1 AND form_id IS NULL FOR UPDATE', [legacy])
+          : { rows: [] };
+        if (legacyRes.rows.length) {
+          const res = await c.query(
+            `UPDATE serial_scopes SET
+               form_id = $1,
+               line_key = $2,
+               label = $3,
+               prefix = $4,
+               padding = $5,
+               start_number = $6,
+               next_number = GREATEST(next_number, $6),
+               active = $7,
+               updated_at = now()
+             WHERE scope = $8 RETURNING *`,
+            [cleanFormId, lk, cleanLabel, settings.prefix, settings.padding, settings.startNumber, isActive, legacyRes.rows[0].scope],
+          );
+          row = res.rows[0];
+        } else {
+          const composite = makeFormScopeKey(cleanFormId, lk);
+          const res = await c.query(
+            `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number, form_id, line_key, label, active)
+             VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8)
+             ON CONFLICT (scope) DO UPDATE SET
+               prefix = EXCLUDED.prefix,
+               padding = EXCLUDED.padding,
+               start_number = EXCLUDED.start_number,
+               next_number = GREATEST(serial_scopes.next_number, EXCLUDED.start_number),
+               form_id = EXCLUDED.form_id,
+               line_key = EXCLUDED.line_key,
+               label = EXCLUDED.label,
+               active = EXCLUDED.active,
+               updated_at = now()
+             RETURNING *`,
+            [composite, settings.prefix, settings.padding, settings.startNumber, cleanFormId, lk, cleanLabel, isActive],
+          );
+          row = res.rows[0];
+        }
+      }
+      await insertAudit(c, {
+        actorUserId,
+        action: 'serial_scope.configure',
+        entityType: 'serial_scope',
+        entityId: row.scope,
+        details: {
+          ...mapScope(row),
+          formId: cleanFormId,
+          lineKey: lk,
+          label: cleanLabel,
+          active: isActive,
+        },
+      });
+      const sumRes = await c.query(
+        `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+            sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+            (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+            (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+         FROM serial_scopes sc WHERE sc.scope = $1`,
+        [row.scope],
+      );
+      return mapScopeSummary(sumRes.rows[0]);
+    });
+  }
+
+  async setSerialScopeActive({ scope, active, actorUserId = null }) {
+    const s = normalizeScope(scope);
+    const isActive = Boolean(active);
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        'UPDATE serial_scopes SET active = $1, updated_at = now() WHERE scope = $2 RETURNING *',
+        [isActive, s],
+      );
+      if (!rows.length) throw scopeNotFound(s);
+      const row = rows[0];
+      await insertAudit(c, {
+        actorUserId,
+        action: isActive ? 'serial_scope.activate' : 'serial_scope.archive',
+        entityType: 'serial_scope',
+        entityId: s,
+        details: {
+          scope: s,
+          formId: row.form_id ?? null,
+          lineKey: row.line_key ?? null,
+          active: isActive,
+        },
+      });
+      const sumRes = await c.query(
+        `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+            sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
+            (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
+            (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
+         FROM serial_scopes sc WHERE sc.scope = $1`,
+        [s],
+      );
+      return mapScopeSummary(sumRes.rows[0]);
+    });
   }
 
   async allocateSerial({ scope, submissionId = null, issuedBy = null }) {
@@ -1217,7 +1549,9 @@ export class PostgresRepository {
     return rows.map(mapSerial);
   }
 
-  async listSerialLedger({ scope = null, status = null, query = null, limit = 100, offset = 0 } = {}) {
+  async listSerialLedger({ formId = null, lineKey = null, scope = null, status = null, query = null, limit = 100, offset = 0 } = {}) {
+    const cleanFormId = formId != null && String(formId).trim() !== '' ? String(formId).trim().toLowerCase() : null;
+    const cleanLineKey = lineKey != null && String(lineKey).trim() !== '' ? normalizeLineKey(lineKey) : null;
     const normScope = scope != null && String(scope).trim() !== '' ? normalizeScope(scope) : null;
     const normStatus = status != null && String(status).trim() !== '' ? String(status).trim() : null;
     if (normStatus && !SERIAL_STATUSES.includes(normStatus)) {
@@ -1230,9 +1564,11 @@ export class PostgresRepository {
       `${SERIAL_LEDGER_SELECT}
        WHERE ($1::text IS NULL OR s.scope = $1)
          AND ($2::text IS NULL OR s.status = $2)
-         AND ($3::text IS NULL OR upper(s.formatted) LIKE '%' || upper($3) || '%' OR upper(s.scope) LIKE '%' || upper($3) || '%')
-       ORDER BY s.issued_at DESC, s.id DESC LIMIT $4 OFFSET $5`,
-      [normScope, normStatus, cleanQuery, safeLimit, safeOffset],
+         AND ($3::text IS NULL OR upper(s.formatted) LIKE '%' || upper($3) || '%' OR upper(s.scope) LIKE '%' || upper($3) || '%' OR upper(coalesce(sc.line_key, '')) LIKE '%' || upper($3) || '%' OR upper(coalesce(sc.label, '')) LIKE '%' || upper($3) || '%')
+         AND ($4::text IS NULL OR sc.form_id = $4 OR sub.form_id = $4 OR EXISTS (SELECT 1 FROM submissions ch WHERE ch.parent_submission_id = s.submission_id AND ch.form_id = $4))
+         AND ($5::text IS NULL OR sc.line_key = $5 OR (sc.line_key IS NULL AND (s.scope = $5 OR ($5 = 'default' AND s.scope = 'global'))))
+       ORDER BY s.issued_at DESC, s.id DESC LIMIT $6 OFFSET $7`,
+      [normScope, normStatus, cleanQuery, cleanFormId, cleanLineKey, safeLimit, safeOffset],
     );
     return rows.map(mapSerialLedger);
   }
@@ -1579,18 +1915,32 @@ async function submissionIn(c, id) {
   return mapSubmission(rows[0]);
 }
 
-async function ensureScopeIn(c, s, settings, actorUserId) {
+async function ensureScopeIn(c, s, settings, actorUserId, { formId = null, lineKey = null, label = '' } = {}) {
+  const cleanFormId = formId ? String(formId).trim().toLowerCase() : null;
+  const cleanLineKey = lineKey != null ? normalizeLineKey(lineKey) : null;
+  const cleanLabel = String(label ?? '').trim().slice(0, 80);
   const created = await c.query(
-    `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number)
-     VALUES ($1, $2, $3, $4, $4) ON CONFLICT (scope) DO NOTHING RETURNING *`,
-    [s, settings.prefix, settings.padding, settings.startNumber],
+    `INSERT INTO serial_scopes (scope, prefix, padding, start_number, next_number, form_id, line_key, label, active)
+     VALUES ($1, $2, $3, $4, $4, $5, $6, $7, TRUE) ON CONFLICT (scope) DO NOTHING RETURNING *`,
+    [s, settings.prefix, settings.padding, settings.startNumber, cleanFormId, cleanLineKey, cleanLabel],
   );
   if (!created.rows.length) {
     const { rows } = await c.query('SELECT * FROM serial_scopes WHERE scope = $1', [s]);
     return mapScope(rows[0]);
   }
   const result = mapScope(created.rows[0]);
-  await insertAudit(c, { actorUserId, action: 'serial_scope.create', entityType: 'serial_scope', entityId: s, details: result });
+  await insertAudit(c, {
+    actorUserId,
+    action: 'serial_scope.create',
+    entityType: 'serial_scope',
+    entityId: s,
+    details: {
+      ...result,
+      ...(cleanFormId ? { formId: cleanFormId } : {}),
+      ...(cleanLineKey ? { lineKey: cleanLineKey } : {}),
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+    },
+  });
   return result;
 }
 

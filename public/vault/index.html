@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Forms Vault - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <div class="title-row">
+        <div>
+          <div class="micro">Form Catalog &amp; Distribution</div>
+          <h1>Forms Vault</h1>
+        </div>
+        <div class="actions">
+          <a class="secondary" href="/builder/"><button type="button" class="secondary">Open Visual Builder</button></a>
+        </div>
+      </div>
+
+      <div id="vaultErr" class="status err" role="alert" aria-live="assertive"></div>
+      <div id="vaultMsg" class="status" role="status" aria-live="assertive"></div>
+
+      <section class="card">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Browse &amp; Filter</div>
+            <h2>Catalog Controls</h2>
+          </div>
+          <span id="vaultSummaryBadge" class="pill">Loading</span>
+        </div>
+        <form id="vaultFilterForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="vaultQuery">Search forms</label>
+              <input id="vaultQuery" type="search" placeholder="Search title, ID, or category…" disabled />
+            </div>
+            <div class="field">
+              <label for="vaultStatusFilter">Vault status</label>
+              <select id="vaultStatusFilter" disabled>
+                <option value="all">All forms</option>
+                <option value="active">Active (distributed)</option>
+                <option value="inactive">In Vault (inactive)</option>
+                <option value="staged">Staged PDFs (unconfigured)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="vaultOriginFilter">Origin</label>
+              <select id="vaultOriginFilter" disabled>
+                <option value="all">All origins</option>
+                <option value="bundled">Shipped defaults</option>
+                <option value="custom">Custom / Builder</option>
+              </select>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Distributed to Crews &amp; Staff</div>
+            <h2>Active Forms</h2>
+          </div>
+          <span id="activeCountBadge" class="pill green">0 active</span>
+        </div>
+        <p class="hint">
+          Active forms appear on the home page (<a href="/">Forms</a>) for filling and signing. Deactivating a form hides it from new submissions while keeping existing records and open in-progress drafts intact.
+        </p>
+        <div id="activeFormsList" class="form-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Forms Store</div>
+            <h2>Available in Vault</h2>
+          </div>
+          <span id="catalogCountBadge" class="pill">0 forms</span>
+        </div>
+        <p class="hint">
+          Activate shipped or custom forms for your organization, or open any form's control view to configure its serial numbering policy, lines, and ledger.
+        </p>
+        <div id="vaultCatalogList" class="form-list"></div>
+      </section>
+    </main>
+
+    <div class="gate" id="vaultConfirmModal" role="dialog" aria-modal="true" aria-labelledby="vaultModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Linked Form Dependency</div>
+        <h2 id="vaultModalTitle">Confirm Form Action</h2>
+        <p class="hint" id="vaultModalDesc"></p>
+        <form id="vaultConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div id="vaultModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="vaultModalSubmitBtn">Confirm</button>
+            <button type="button" class="secondary" id="vaultModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/vault/vault.js"></script>
+  </body>
+</html>

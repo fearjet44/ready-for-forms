@@ -93,6 +93,13 @@ export const REPOSITORY_METHODS = [
   'listUsers',
   'upsertForm',
   'getForm',
+  'listForms',
+  'getVaultForm',
+  'getFormBundle',
+  'saveVaultForm',
+  'setFormActive',
+  'setFormSerialConfig',
+  'getFormSubmissionCounts',
   'createSubmission',
   'getSubmission',
   'getLatestSignedSubmission',
@@ -114,6 +121,10 @@ export const REPOSITORY_METHODS = [
   'ensureSerialScope',
   'getSerialScope',
   'listSerialScopes',
+  'getFormSerialScope',
+  'configureFormSerialScope',
+  'setSerialScopeActive',
+  'listFormSerialScopes',
   'allocateSerial',
   'voidSerial',
   'listSerials',
@@ -411,8 +422,35 @@ export const mapJoinedUser = (r) => ({
   updated_at: r.u_updated_at,
 });
 
+export const FORM_ORIGINS = ['bundled', 'custom'];
+export const FORM_STATUSES = ['staged', 'configured'];
+
+export const FORM_METADATA_SELECT = `SELECT id, title, version, template_sha256, origin, category, active, status,
+    (definition IS NOT NULL) AS has_definition, (template_pdf IS NOT NULL) AS has_template_pdf,
+    serial_config, activated_at, activated_by, created_at, updated_at
+  FROM forms`;
+
 export const mapForm = (r) =>
   r && { id: r.id, title: r.title, version: Number(r.version), templateSha256: r.template_sha256 };
+
+export const mapVaultForm = (r) =>
+  r && {
+    id: r.id,
+    title: r.title,
+    version: Number(r.version),
+    templateSha256: r.template_sha256,
+    origin: r.origin || 'bundled',
+    category: r.category || '',
+    active: r.active == null ? true : Boolean(r.active),
+    status: r.status || 'configured',
+    hasDefinition: Boolean(r.has_definition ?? r.definition != null),
+    hasTemplatePdf: Boolean(r.has_template_pdf ?? r.template_pdf != null),
+    serialConfig: toJsonOrNull(r.serial_config),
+    activatedAt: toIso(r.activated_at),
+    activatedBy: toNum(r.activated_by),
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
 
 export const mapSubmission = (r) =>
   r && {
@@ -478,7 +516,8 @@ export const mapScope = (r) =>
     nextNumber: Number(r.next_number),
   };
 
-export const SERIAL_SCOPE_SUMMARY_SELECT = `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number, sc.created_at, sc.updated_at,
+export const SERIAL_SCOPE_SUMMARY_SELECT = `SELECT sc.scope, sc.prefix, sc.padding, sc.start_number, sc.next_number,
+    sc.form_id, sc.line_key, sc.label, sc.active, sc.created_at, sc.updated_at,
     (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'issued') AS issued_count,
     (SELECT count(*) FROM serials s WHERE s.scope = sc.scope AND s.status = 'void') AS void_count
   FROM serial_scopes sc
@@ -487,6 +526,10 @@ export const SERIAL_SCOPE_SUMMARY_SELECT = `SELECT sc.scope, sc.prefix, sc.paddi
 export const mapScopeSummary = (r) =>
   r && {
     ...mapScope(r),
+    formId: r.form_id ?? null,
+    lineKey: r.line_key ?? null,
+    label: r.label ?? '',
+    active: r.active == null ? true : Boolean(r.active),
     nextFormatted: formatSerial(r.prefix, Number(r.padding), Number(r.next_number)),
     issuedCount: Number(r.issued_count ?? 0),
     voidCount: Number(r.void_count ?? 0),
@@ -513,12 +556,14 @@ export const mapSerial = (r) =>
 export const SERIAL_LEDGER_SELECT = `SELECT s.*, ui.display_name AS issued_by_name, uv.display_name AS voided_by_name,
     sub.form_id AS submission_form_id, sub.tail AS submission_tail, sub.status AS submission_status,
     (SELECT count(*) FROM submissions ch WHERE ch.parent_submission_id = s.submission_id) AS linked_count,
-    bd.batch_id AS batch_id, bd.filename AS batch_document_filename, bd.status AS batch_document_status
+    bd.batch_id AS batch_id, bd.filename AS batch_document_filename, bd.status AS batch_document_status,
+    sc.form_id AS scope_form_id, sc.line_key AS scope_line_key, sc.label AS scope_label
   FROM serials s
   LEFT JOIN users ui ON ui.id = s.issued_by
   LEFT JOIN users uv ON uv.id = s.voided_by
   LEFT JOIN submissions sub ON sub.id = s.submission_id
-  LEFT JOIN batch_documents bd ON bd.id = s.batch_document_id`;
+  LEFT JOIN batch_documents bd ON bd.id = s.batch_document_id
+  LEFT JOIN serial_scopes sc ON sc.scope = s.scope`;
 
 export const mapSerialLedger = (r) =>
   r && {
@@ -532,6 +577,9 @@ export const mapSerialLedger = (r) =>
     batchId: toNum(r.batch_id),
     batchDocumentFilename: r.batch_document_filename ?? null,
     batchDocumentStatus: r.batch_document_status ?? null,
+    scopeFormId: r.scope_form_id ?? null,
+    scopeLineKey: r.scope_line_key ?? null,
+    scopeLabel: r.scope_label ?? '',
   };
 
 export const mapAudit = (r) =>

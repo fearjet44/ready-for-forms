@@ -1,0 +1,887 @@
+import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
+import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
+import { validateVoidSerialInput } from '/configure/configure-logic.js';
+import {
+  computeEffectiveNextNumber,
+  expandPrefixTemplate,
+  formatSerialPreview,
+  validateFormSerialPolicyInput,
+  validateSerialLineInput,
+} from '/vault/vault-logic.js';
+
+const $ = (id) => document.getElementById(id);
+
+const CONTROLS = [
+  'toggleFormActiveBtn',
+  'modeSingle',
+  'modeLines',
+  'modeNone',
+  'singlePrefix',
+  'singlePadding',
+  'singleStart',
+  'lineSourceField',
+  'lineSourcePicker',
+  'linesScopeField',
+  'linesScopeLabel',
+  'linesAllowAdHoc',
+  'linesPrefixTemplate',
+  'linesPadding',
+  'linesStart',
+  'savePolicyBtn',
+  'lineKey',
+  'lineLabel',
+  'linePrefix',
+  'linePadding',
+  'lineStart',
+  'saveLineBtn',
+  'resetLineFormBtn',
+  'ledgerLineFilter',
+  'ledgerStatusFilter',
+  'ledgerQuery',
+  'ledgerSearchBtn',
+  'ledgerResetBtn',
+];
+
+let ctrlReady = false;
+let currentFormId = new URLSearchParams(location.search).get('form') || '';
+let currentState = null;
+let linePrefixTouched = false;
+let voidModalState = null;
+let confirmModalState = null;
+
+function setMsg(el, kind, text, { scroll = false } = {}) {
+  el.className = `status${kind ? ` show ${kind}` : ''}`;
+  if (kind === 'err') el.setAttribute('role', 'alert');
+  else if (kind === 'ok') el.setAttribute('role', 'status');
+  el.textContent = text;
+  if (scroll && kind && text) {
+    el.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function setControlsEnabled(enabled) {
+  for (const id of CONTROLS) {
+    const el = $(id);
+    if (el) el.disabled = !enabled;
+  }
+}
+
+function clearFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.remove('invalid');
+  el.removeAttribute('aria-invalid');
+}
+
+function markFieldInvalid(fieldId) {
+  const el = $(fieldId);
+  if (!el) return;
+  el.classList.add('invalid');
+  el.setAttribute('aria-invalid', 'true');
+  el.focus?.();
+}
+
+function cell(text, cls = '') {
+  const td = document.createElement('td');
+  if (cls) td.className = cls;
+  td.textContent = text;
+  return td;
+}
+
+function pillCell(text, kind = '') {
+  const td = document.createElement('td');
+  const span = document.createElement('span');
+  span.className = kind ? `pill ${kind}` : 'pill';
+  span.textContent = text;
+  td.append(span);
+  return td;
+}
+
+function findLine(key) {
+  const target = String(key || '').trim().toUpperCase();
+  return (currentState?.lines || []).find((l) => (l.lineKey || l.scope).toUpperCase() === target) || null;
+}
+
+function updateSinglePreview() {
+  const prefix = $('singlePrefix').value;
+  const paddingRaw = $('singlePadding').value.trim();
+  const startRaw = $('singleStart').value.trim();
+  const padding = /^\d+$/.test(paddingRaw) ? Number(paddingRaw) : -1;
+  const start = /^\d+$/.test(startRaw) ? Number(startRaw) : null;
+  if (padding < 0 || padding > 12 || start === null) {
+    $('singlePreview').textContent = 'Enter valid padding (0–12) and START number to preview.';
+    return;
+  }
+  const existing = currentState?.singleCounter?.configured ? currentState.singleCounter : null;
+  const effectiveNext = computeEffectiveNextNumber(start, existing ? existing.nextNumber : null);
+  const preview = formatSerialPreview(prefix, padding, effectiveNext);
+  $('singlePreview').textContent =
+    existing && existing.nextNumber > start
+      ? `Next serial stays "${preview}" (#${effectiveNext}) — lowering START never moves an existing counter backwards.`
+      : `Next serial: "${preview}" (#${effectiveNext}).`;
+}
+
+function updateLinePreview() {
+  const rawKey = $('lineKey').value.trim().toUpperCase();
+  const prefix = $('linePrefix').value;
+  const paddingRaw = $('linePadding').value.trim();
+  const startRaw = $('lineStart').value.trim();
+  const padding = /^\d+$/.test(paddingRaw) ? Number(paddingRaw) : -1;
+  const start = /^\d+$/.test(startRaw) ? Number(startRaw) : null;
+  if (!rawKey) {
+    $('linePreview').textContent = 'Enter a line key to preview its next serial.';
+    return;
+  }
+  if (padding < 0 || padding > 12 || start === null) {
+    $('linePreview').textContent = 'Enter valid padding (0–12) and START number to preview.';
+    return;
+  }
+  const existing = findLine(rawKey);
+  const effectiveNext = computeEffectiveNextNumber(start, existing ? existing.nextNumber : null);
+  const preview = formatSerialPreview(prefix, padding, effectiveNext);
+  $('linePreview').textContent =
+    existing && existing.nextNumber > start
+      ? `${rawKey}: next serial stays "${preview}" (#${effectiveNext}) — lowering START never moves backwards.`
+      : `${rawKey}: next serial "${preview}" (#${effectiveNext}).`;
+}
+
+function syncPolicySubsections() {
+  const mode = $('modeSingle').checked ? 'single' : $('modeLines').checked ? 'lines' : 'none';
+  $('singleConfigFields').hidden = mode !== 'single';
+  $('linesConfigFields').hidden = mode !== 'lines';
+  const isFieldSource = $('lineSourceField').checked;
+  $('scopeFieldWrap').hidden = !isFieldSource;
+  $('allowAdHocWrap').hidden = !isFieldSource;
+  if (ctrlReady) {
+    const hasInputs = ($('linesScopeField').options?.length || 0) > 0;
+    $('lineSourceField').disabled = !hasInputs;
+  }
+}
+
+function resetLineForm() {
+  linePrefixTouched = false;
+  $('lineKey').value = '';
+  $('lineLabel').value = '';
+  const tpl = currentState?.serialConfig?.lines?.prefixTemplate ?? '';
+  $('linePrefix').value = tpl.includes('{') ? '' : tpl;
+  $('linePadding').value = String(currentState?.serialConfig?.lines?.padding ?? 5);
+  $('lineStart').value = String(currentState?.serialConfig?.lines?.startNumber ?? 1);
+  for (const id of ['lineKey', 'lineLabel', 'linePrefix', 'linePadding', 'lineStart']) clearFieldInvalid(id);
+  updateLinePreview();
+}
+
+function loadLineIntoForm(line) {
+  linePrefixTouched = true;
+  $('lineKey').value = line.lineKey || line.scope;
+  $('lineLabel').value = line.label || '';
+  $('linePrefix').value = line.prefix;
+  $('linePadding').value = String(line.padding);
+  $('lineStart').value = String(line.startNumber);
+  for (const id of ['lineKey', 'lineLabel', 'linePrefix', 'linePadding', 'lineStart']) clearFieldInvalid(id);
+  updateLinePreview();
+  $('lineStart').focus?.();
+}
+
+function renderLinesTable(state) {
+  const body = $('serialLinesBody');
+  body.replaceChildren();
+  const lines = state.lines || [];
+  if (!lines.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 10;
+    td.className = 'hint';
+    td.textContent = 'No serial lines configured yet. Add one below.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const l of lines) {
+    const tr = document.createElement('tr');
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'secondary small';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => loadLineIntoForm(l));
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'secondary small';
+    toggleBtn.textContent = l.active === false ? 'Activate' : 'Archive';
+    toggleBtn.addEventListener('click', () => {
+      void toggleLineActive(l, l.active === false, toggleBtn);
+    });
+
+    const serialsBtn = document.createElement('button');
+    serialsBtn.type = 'button';
+    serialsBtn.className = 'secondary small';
+    serialsBtn.textContent = 'Serials';
+    serialsBtn.addEventListener('click', () => {
+      $('ledgerLineFilter').value = l.lineKey || l.scope;
+      void refreshLedger();
+      $('formLedgerCard').scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+
+    actTd.append(editBtn, toggleBtn, serialsBtn);
+    tr.append(
+      cell(l.lineKey || l.scope, 'mono'),
+      cell(l.label || l.lineKey || l.scope),
+      cell(JSON.stringify(l.prefix), 'mono'),
+      cell(String(l.padding), 'mono'),
+      cell(String(l.startNumber), 'mono'),
+      cell(String(l.nextNumber), 'mono'),
+      cell(l.nextFormatted, 'mono'),
+      cell(`${l.issuedCount} / ${l.voidCount}`, 'mono'),
+      pillCell(l.active === false ? 'archived' : 'active', l.active === false ? '' : 'green'),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+function renderState(state, { resetLine = false } = {}) {
+  currentState = state;
+  const f = state.form;
+  const cfg = state.serialConfig;
+
+  document.title = `${f.title} Controls - Ready 4 Forms`;
+  $('formControlTitle').textContent = f.title;
+  $('formOriginMeta').textContent = [f.origin === 'bundled' ? 'Shipped Form' : 'Custom Form', f.category].filter(Boolean).join(' · ');
+  $('formOverviewName').textContent = f.title;
+  $('formOverviewDesc').textContent = f.description || `Form ID: ${f.id}`;
+  $('formOverviewTech').textContent = `ID: ${f.id} · Version ${f.version} · Template SHA-256: ${String(f.templateSha256 || '').slice(0, 16)}…`;
+
+  const badge = $('formActiveBadge');
+  badge.textContent = f.active ? 'Active' : 'In Vault (Inactive)';
+  badge.className = f.active ? 'pill green' : 'pill';
+  $('toggleFormActiveBtn').textContent = f.active ? 'Deactivate Form' : 'Activate Form';
+  $('toggleFormActiveBtn').className = f.active ? 'secondary' : '';
+
+  $('openFormLink').hidden = !f.active;
+  $('openFormLink').href = f.id === 'cdc-attachment-a' ? '/forms/cdc-attachment-a/' : `/fill.html?form=${encodeURIComponent(f.id)}`;
+  $('openBuilderLink').href = `/builder/?form=${encodeURIComponent(f.id)}`;
+  $('openRecordsLink').href = `/records/?formId=${encodeURIComponent(f.id)}`;
+
+  const modeBadge = $('serialModeBadge');
+  if (cfg.mode === 'inherit') {
+    modeBadge.textContent = 'Inherited';
+    modeBadge.className = 'pill amber';
+    $('serialInheritedNotice').hidden = false;
+    $('serialInheritedNotice').replaceChildren(
+      document.createTextNode(`This form shares a lockstep serial counter with `),
+      Object.assign(document.createElement('a'), {
+        href: `/vault/form.html?form=${encodeURIComponent(state.ownerForm?.id || '')}`,
+        textContent: state.ownerForm?.title || state.ownerForm?.id || 'parent form',
+      }),
+      document.createTextNode('. Configure serial settings and lines on the parent form.'),
+    );
+    $('serialNoStampNotice').hidden = true;
+    $('serialPolicyForm').hidden = true;
+    $('serialLinesCard').hidden = true;
+  } else if (!f.hasStamp) {
+    modeBadge.textContent = 'No Serial Stamp';
+    modeBadge.className = 'pill';
+    $('serialInheritedNotice').hidden = true;
+    $('serialNoStampNotice').hidden = false;
+    $('serialNoStampNotice').replaceChildren(
+      document.createTextNode('This form has no Serial Stamp box on its PDF template yet. '),
+      Object.assign(document.createElement('a'), {
+        href: `/builder/?form=${encodeURIComponent(f.id)}`,
+        textContent: 'Place a Serial Stamp in Visual Builder →',
+      }),
+    );
+    $('serialPolicyForm').hidden = true;
+    $('serialLinesCard').hidden = true;
+  } else {
+    $('serialInheritedNotice').hidden = true;
+    $('serialNoStampNotice').hidden = true;
+    $('serialPolicyForm').hidden = false;
+    modeBadge.textContent = cfg.mode === 'single' ? 'Single Sequential' : cfg.mode === 'lines' ? 'Multiple Lines' : 'Disabled';
+    modeBadge.className = cfg.mode === 'none' ? 'pill' : 'pill green';
+
+    $('modeSingle').checked = cfg.mode === 'single';
+    $('modeLines').checked = cfg.mode === 'lines';
+    $('modeNone').checked = cfg.mode === 'none';
+
+    const sc = state.singleCounter || cfg.single || { prefix: '', padding: 5, startNumber: 1 };
+    $('singlePrefix').value = sc.prefix ?? '';
+    $('singlePadding').value = String(sc.padding ?? 5);
+    $('singleStart').value = String(sc.startNumber ?? 1);
+    $('singleStatusSummary').textContent = sc.configured
+      ? `Active counter · Next serial: "${sc.nextFormatted}" (#${sc.nextNumber}) · Issued: ${sc.issuedCount}, Void: ${sc.voidCount}`
+      : `Not initialized yet · First issue would be "${formatSerialPreview(sc.prefix, sc.padding, sc.startNumber)}" (#${sc.startNumber})`;
+    updateSinglePreview();
+
+    const fieldSel = $('linesScopeField');
+    fieldSel.replaceChildren();
+    for (const inf of state.inputFields || []) {
+      const opt = document.createElement('option');
+      opt.value = inf.name;
+      opt.textContent = `${inf.label} (${inf.name})`;
+      fieldSel.append(opt);
+    }
+
+    const linesCfg = cfg.lines || {};
+    const effectiveSource = linesCfg.lineSource === 'field' && (state.inputFields || []).length > 0 ? 'field' : 'picker';
+    $('lineSourceField').checked = effectiveSource === 'field';
+    $('lineSourcePicker').checked = effectiveSource !== 'field';
+    if (linesCfg.scopeField) fieldSel.value = linesCfg.scopeField;
+    $('linesScopeLabel').value = linesCfg.scopeLabel || 'Serial Line';
+    $('linesAllowAdHoc').checked = Boolean(linesCfg.allowAdHocLines);
+    $('linesPrefixTemplate').value = linesCfg.prefixTemplate ?? '';
+    $('linesPadding').value = String(linesCfg.padding ?? 5);
+    $('linesStart').value = String(linesCfg.startNumber ?? 1);
+
+    syncPolicySubsections();
+    $('serialLinesCard').hidden = cfg.mode !== 'lines';
+    renderLinesTable(state);
+    if (resetLine) resetLineForm();
+  }
+
+  const lineFilter = $('ledgerLineFilter');
+  const prevFilter = lineFilter.value;
+  lineFilter.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: 'All lines' }));
+  if (state.singleCounter?.configured) {
+    lineFilter.append(Object.assign(document.createElement('option'), { value: 'default', textContent: 'Default (single counter)' }));
+  }
+  for (const l of state.lines || []) {
+    const key = l.lineKey || l.scope;
+    const label = l.label && l.label !== key ? `${key} — ${l.label}` : key;
+    lineFilter.append(Object.assign(document.createElement('option'), { value: key, textContent: label }));
+  }
+  lineFilter.value = [...lineFilter.options].some((o) => o.value === prevFilter) ? prevFilter : '';
+}
+
+function renderLedgerRows(serials) {
+  const body = $('serialLedgerBody');
+  body.replaceChildren();
+  if (!serials.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.className = 'hint';
+    td.textContent = 'No serials match these filters yet.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const s of serials) {
+    const tr = document.createElement('tr');
+    const recTd = document.createElement('td');
+    if (s.submissionId != null) {
+      const a = document.createElement('a');
+      a.href = `/records/?serial=${encodeURIComponent(s.formatted)}`;
+      a.textContent = `${s.submissionFormId || 'record'} #${s.submissionId}${s.submissionTail ? ` (${s.submissionTail})` : ''}`;
+      recTd.append(a);
+    } else {
+      recTd.className = 'hint';
+      recTd.textContent = '—';
+    }
+    const voidTd = document.createElement('td');
+    if (s.status === 'void') {
+      voidTd.textContent = [s.voidReason || 'Voided', s.voidedByName ? `by ${s.voidedByName}` : ''].filter(Boolean).join(' · ');
+    } else {
+      voidTd.className = 'hint';
+      voidTd.textContent = '—';
+    }
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    if (s.status === 'issued') {
+      const voidBtn = document.createElement('button');
+      voidBtn.type = 'button';
+      voidBtn.className = 'danger small';
+      voidBtn.textContent = 'Void';
+      voidBtn.addEventListener('click', () => openVoidModal(s, voidBtn));
+      actTd.append(voidBtn);
+    } else {
+      const span = document.createElement('span');
+      span.className = 'hint';
+      span.textContent = 'Voided';
+      actTd.append(span);
+    }
+    const lineDisplay = s.scopeLabel && s.scopeLineKey && s.scopeLabel !== s.scopeLineKey
+      ? `${s.scopeLineKey} (${s.scopeLabel})`
+      : s.scopeLineKey || s.scope;
+    tr.append(
+      cell(s.formatted, 'mono'),
+      cell(lineDisplay, 'mono'),
+      pillCell(s.status, s.status === 'issued' ? 'green' : 'red'),
+      cell(s.issuedAt ? new Date(s.issuedAt).toLocaleString() : '—'),
+      recTd,
+      voidTd,
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+async function refreshControl({ resetLine = false } = {}) {
+  const res = await authFetch(`/api/admin/forms/${encodeURIComponent(currentFormId)}/serial-control`);
+  const parsed = await parseApiResponse(res);
+  if (!parsed.ok || !parsed.isJson || !parsed.data?.form) {
+    setMsg($('ctrlErr'), 'err', formatAdminApiError(parsed, `Could not load controls for "${currentFormId}"`));
+    return false;
+  }
+  renderState(parsed.data, { resetLine });
+  return true;
+}
+
+async function refreshLedger() {
+  const params = new URLSearchParams();
+  if ($('ledgerLineFilter').value) params.set('lineKey', $('ledgerLineFilter').value);
+  if ($('ledgerStatusFilter').value) params.set('status', $('ledgerStatusFilter').value);
+  if ($('ledgerQuery').value.trim()) params.set('q', $('ledgerQuery').value.trim());
+  params.set('limit', '100');
+
+  const res = await authFetch(`/api/admin/forms/${encodeURIComponent(currentFormId)}/serials?${params.toString()}`);
+  const parsed = await parseApiResponse(res);
+  if (!parsed.ok || !parsed.isJson || !Array.isArray(parsed.data?.serials)) {
+    setMsg($('ledgerMsg'), 'err', formatAdminApiError(parsed, 'Could not load form serial ledger'));
+    return false;
+  }
+  renderLedgerRows(parsed.data.serials);
+  return true;
+}
+
+async function toggleLineActive(line, active, triggerEl) {
+  if (!ctrlReady) return;
+  setMsg($('lineMsg'), '', '');
+  triggerEl.disabled = true;
+  try {
+    const key = line.lineKey || line.scope;
+    const res = await authFetch(`/api/admin/forms/${encodeURIComponent(currentFormId)}/serial-lines/${encodeURIComponent(key)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.control) {
+      setMsg($('lineMsg'), 'err', formatAdminApiError(parsed, 'Could not update line status'), { scroll: true });
+      return;
+    }
+    renderState(parsed.data.control);
+    setMsg($('lineMsg'), 'ok', active ? `Reactivated serial line ${key}.` : `Archived serial line ${key}.`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('lineMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (ctrlReady) triggerEl.disabled = false;
+  }
+}
+
+function openConfirmModal({ title, desc, submitLabel, submitClass = '', action, triggerEl = null }) {
+  confirmModalState = { action, triggerEl, busy: false };
+  $('vaultModalTitle').textContent = title;
+  $('vaultModalDesc').textContent = desc;
+  const submitBtn = $('vaultModalSubmitBtn');
+  submitBtn.textContent = submitLabel;
+  submitBtn.className = submitClass;
+  submitBtn.disabled = false;
+  $('vaultModalCancelBtn').disabled = false;
+  setMsg($('vaultModalMsg'), '', '');
+  $('vaultConfirmModal').hidden = false;
+  submitBtn.focus?.();
+}
+
+function closeConfirmModal({ restoreFocus = true } = {}) {
+  const prev = confirmModalState?.triggerEl;
+  confirmModalState = null;
+  $('vaultConfirmModal').hidden = true;
+  setMsg($('vaultModalMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
+async function performToggleFormActive(active, extra = {}) {
+  setMsg($('ctrlMsg'), '', '');
+  const endpoint = `/api/admin/vault/forms/${encodeURIComponent(currentFormId)}/${active ? 'activate' : 'deactivate'}`;
+  $('toggleFormActiveBtn').disabled = true;
+  try {
+    const res = await authFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(extra),
+    });
+    const parsed = await parseApiResponse(res);
+    if (res.status === 409 && parsed.isJson) {
+      if (parsed.data?.code === 'parent_form_inactive') {
+        openConfirmModal({
+          title: 'Activate parent form too?',
+          desc: `This form links to "${parsed.data.parentFormTitle || parsed.data.parentFormId}", which is currently inactive. Activate both forms together?`,
+          submitLabel: 'Activate both forms',
+          triggerEl: $('toggleFormActiveBtn'),
+          action: () => performToggleFormActive(true, { includeParent: true }),
+        });
+        return false;
+      }
+      if (parsed.data?.code === 'active_linked_children') {
+        const names = (parsed.data.linkedChildren || []).map((c) => c.title || c.id).join(', ');
+        openConfirmModal({
+          title: 'Deactivate linked forms too?',
+          desc: `Deactivating this form will also deactivate active linked form(s): ${names}.`,
+          submitLabel: 'Deactivate all linked forms',
+          submitClass: 'danger',
+          triggerEl: $('toggleFormActiveBtn'),
+          action: () => performToggleFormActive(false, { cascade: true }),
+        });
+        return false;
+      }
+    }
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.form) {
+      setMsg($('ctrlMsg'), 'err', formatAdminApiError(parsed, 'Could not update form distribution status'), { scroll: true });
+      return false;
+    }
+    await refreshControl();
+    setMsg(
+      $('ctrlMsg'),
+      'ok',
+      active ? 'Form activated and distributed to Active Forms.' : 'Form moved out of Active Forms.',
+      { scroll: true },
+    );
+    return true;
+  } catch (err) {
+    if (!err.authRequired) setMsg($('ctrlMsg'), 'err', err.message, { scroll: true });
+    return false;
+  } finally {
+    if (ctrlReady) $('toggleFormActiveBtn').disabled = false;
+  }
+}
+
+function openVoidModal(serialObj, triggerEl = null) {
+  voidModalState = { serial: serialObj, triggerEl, busy: false };
+  $('voidModalForm').reset();
+  clearFieldInvalid('voidReason');
+  setMsg($('voidModalMsg'), '', '');
+  $('voidModalTitle').textContent = `Void serial ${serialObj.formatted}`;
+  $('voidModalDesc').textContent = `Scope: ${serialObj.scope} (#${serialObj.number}). Voiding will permanently mark this serial and any linked record void.`;
+  $('voidModalSubmitBtn').disabled = false;
+  $('voidModalCancelBtn').disabled = false;
+  $('voidSerialModal').hidden = false;
+  $('voidReason').focus?.();
+}
+
+function closeVoidModal({ restoreFocus = true } = {}) {
+  const prev = voidModalState?.triggerEl;
+  voidModalState = null;
+  $('voidSerialModal').hidden = true;
+  $('voidModalForm').reset();
+  clearFieldInvalid('voidReason');
+  setMsg($('voidModalMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
+// Synchronous event listener bindings before async init().
+$('toggleFormActiveBtn').addEventListener('click', () => {
+  if (!ctrlReady || !currentState) return;
+  void performToggleFormActive(!currentState.form.active);
+});
+
+for (const id of ['modeSingle', 'modeLines', 'modeNone', 'lineSourceField', 'lineSourcePicker']) {
+  $(id).addEventListener('change', syncPolicySubsections);
+}
+
+for (const id of ['singlePrefix', 'singlePadding', 'singleStart']) {
+  $(id).addEventListener('input', () => {
+    clearFieldInvalid(id);
+    updateSinglePreview();
+  });
+}
+
+for (const id of ['linePadding', 'lineStart']) {
+  $(id).addEventListener('input', () => {
+    clearFieldInvalid(id);
+    updateLinePreview();
+  });
+}
+
+$('linePrefix').addEventListener('input', () => {
+  linePrefixTouched = true;
+  clearFieldInvalid('linePrefix');
+  updateLinePreview();
+});
+
+$('lineKey').addEventListener('input', () => {
+  clearFieldInvalid('lineKey');
+  const raw = $('lineKey').value.trim().toUpperCase();
+  const existing = raw ? findLine(raw) : null;
+  if (!linePrefixTouched) {
+    if (existing) {
+      $('lineLabel').value = existing.label || '';
+      $('linePrefix').value = existing.prefix;
+      $('linePadding').value = String(existing.padding);
+      $('lineStart').value = String(existing.startNumber);
+    } else if (raw) {
+      const tpl = currentState?.serialConfig?.lines?.prefixTemplate ?? '';
+      $('linePrefix').value = expandPrefixTemplate(tpl, raw);
+    } else {
+      $('linePrefix').value = '';
+    }
+  }
+  updateLinePreview();
+});
+
+$('resetLineFormBtn').addEventListener('click', () => {
+  if (!ctrlReady) return;
+  resetLineForm();
+  setMsg($('lineMsg'), '', '');
+});
+
+$('serialPolicyForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('policyMsg'), '', '');
+  for (const id of [
+    'singlePrefix',
+    'singlePadding',
+    'singleStart',
+    'linesScopeField',
+    'linesScopeLabel',
+    'linesPrefixTemplate',
+    'linesPadding',
+    'linesStart',
+  ]) {
+    clearFieldInvalid(id);
+  }
+  if (!ctrlReady || !currentState) return;
+
+  const mode = $('modeSingle').checked ? 'single' : $('modeLines').checked ? 'lines' : 'none';
+  const lineSource = $('lineSourceField').checked ? 'field' : 'picker';
+  const check = validateFormSerialPolicyInput({
+    mode,
+    single: {
+      prefix: $('singlePrefix').value,
+      padding: $('singlePadding').value,
+      startNumber: $('singleStart').value,
+    },
+    lines: {
+      lineSource,
+      scopeField: $('linesScopeField').value,
+      scopeLabel: $('linesScopeLabel').value,
+      allowAdHocLines: $('linesAllowAdHoc').checked,
+      prefixTemplate: $('linesPrefixTemplate').value,
+      padding: $('linesPadding').value,
+      startNumber: $('linesStart').value,
+    },
+    availableFieldNames: (currentState.inputFields || []).map((f) => f.name),
+  });
+
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('policyMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('savePolicyBtn').disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/forms/${encodeURIComponent(currentFormId)}/serial-config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.serialConfig) {
+      setMsg($('policyMsg'), 'err', formatAdminApiError(parsed, 'Could not save serial policy'), { scroll: true });
+      return;
+    }
+    renderState(parsed.data, { resetLine: true });
+    await refreshLedger();
+    setMsg($('policyMsg'), 'ok', 'Saved per-form serial policy.', { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('policyMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (ctrlReady) $('savePolicyBtn').disabled = false;
+  }
+});
+
+$('serialLineForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('lineMsg'), '', '');
+  for (const id of ['lineKey', 'lineLabel', 'linePrefix', 'linePadding', 'lineStart']) clearFieldInvalid(id);
+  if (!ctrlReady) return;
+
+  const check = validateSerialLineInput({
+    lineKey: $('lineKey').value,
+    label: $('lineLabel').value,
+    prefix: $('linePrefix').value,
+    padding: $('linePadding').value,
+    startNumber: $('lineStart').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('lineMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('saveLineBtn').disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/forms/${encodeURIComponent(currentFormId)}/serial-lines`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.line) {
+      setMsg($('lineMsg'), 'err', formatAdminApiError(parsed, 'Could not save serial line'), { scroll: true });
+      return;
+    }
+    renderState(parsed.data.control, { resetLine: true });
+    const l = parsed.data.line;
+    const keptText = parsed.data.counterKept
+      ? ` Lowering START did not move the counter backwards; next serial remains "${l.nextFormatted}" (#${l.nextNumber}).`
+      : ` Next serial: "${l.nextFormatted}" (#${l.nextNumber}).`;
+    setMsg($('lineMsg'), 'ok', `Saved line ${l.lineKey}.${keptText}`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('lineMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (ctrlReady) $('saveLineBtn').disabled = false;
+  }
+});
+
+$('ledgerFilterForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  setMsg($('ledgerMsg'), '', '');
+  if (!ctrlReady) return;
+  void refreshLedger();
+});
+
+$('ledgerResetBtn').addEventListener('click', () => {
+  if (!ctrlReady) return;
+  $('ledgerLineFilter').value = '';
+  $('ledgerStatusFilter').value = '';
+  $('ledgerQuery').value = '';
+  setMsg($('ledgerMsg'), '', '');
+  void refreshLedger();
+});
+
+$('voidReason').addEventListener('input', () => clearFieldInvalid('voidReason'));
+
+$('voidModalForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!voidModalState || voidModalState.busy) return;
+  setMsg($('voidModalMsg'), '', '');
+  clearFieldInvalid('voidReason');
+
+  const check = validateVoidSerialInput({
+    scope: voidModalState.serial.scope,
+    number: voidModalState.serial.number,
+    reason: $('voidReason').value,
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('voidModalMsg'), 'err', check.message);
+    return;
+  }
+
+  voidModalState.busy = true;
+  $('voidModalSubmitBtn').disabled = true;
+  $('voidModalCancelBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/serials/void', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.serial) {
+      setMsg($('voidModalMsg'), 'err', formatAdminApiError(parsed, 'Could not void serial'));
+      return;
+    }
+    const v = parsed.data.serial;
+    await Promise.all([refreshControl(), refreshLedger()]);
+    closeVoidModal();
+    setMsg($('ledgerMsg'), 'ok', `Voided serial ${v.formatted} permanently. Reason: "${v.voidReason}".`, { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('voidModalMsg'), 'err', err.message || 'Could not void serial');
+  } finally {
+    if (voidModalState) {
+      voidModalState.busy = false;
+      $('voidModalSubmitBtn').disabled = false;
+      $('voidModalCancelBtn').disabled = false;
+    }
+  }
+});
+
+$('voidModalCancelBtn').addEventListener('click', () => closeVoidModal());
+$('voidSerialModal').addEventListener('click', (e) => {
+  if (e.target === $('voidSerialModal') && !voidModalState?.busy) closeVoidModal();
+});
+
+$('vaultConfirmForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!confirmModalState || confirmModalState.busy) return;
+  confirmModalState.busy = true;
+  $('vaultModalSubmitBtn').disabled = true;
+  $('vaultModalCancelBtn').disabled = true;
+  try {
+    const ok = await confirmModalState.action();
+    if (ok) closeConfirmModal();
+  } finally {
+    if (confirmModalState) {
+      confirmModalState.busy = false;
+      $('vaultModalSubmitBtn').disabled = false;
+      $('vaultModalCancelBtn').disabled = false;
+    }
+  }
+});
+
+$('vaultModalCancelBtn').addEventListener('click', () => closeConfirmModal());
+$('vaultConfirmModal').addEventListener('click', (e) => {
+  if (e.target === $('vaultConfirmModal') && !confirmModalState?.busy) closeConfirmModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (voidModalState && !voidModalState.busy && !$('voidSerialModal').hidden) closeVoidModal();
+    if (confirmModalState && !confirmModalState.busy && !$('vaultConfirmModal').hidden) closeConfirmModal();
+  }
+});
+
+async function init() {
+  try {
+    const authState = await fetchAuthState();
+    if (!authState) {
+      setMsg($('ctrlErr'), 'err', 'Unable to verify your session. Reload and sign in again.');
+      return;
+    }
+    if (!authState.authenticated && authState.mfaRequired) {
+      redirectToMfa();
+      return;
+    }
+    if (!authState.authenticated || !authState.user) {
+      redirectToLogin();
+      return;
+    }
+
+    renderNav(authState.user);
+    if (authState.user.role !== 'admin') {
+      setMsg($('ctrlErr'), 'err', 'Administrator access is required for per-form controls.');
+      return;
+    }
+    if (!authState.mfaConfigured) {
+      setMsg($('ctrlErr'), 'err', 'MFA_KEY is not configured on the server; Form Controls stay locked until MFA is configured.');
+      return;
+    }
+    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+      const errEl = $('ctrlErr');
+      errEl.className = 'status show err';
+      errEl.replaceChildren(
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing Form Controls. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+      );
+      return;
+    }
+
+    if (!currentFormId) {
+      setMsg($('ctrlErr'), 'err', 'No form specified. Open a form from the Forms Vault (/vault/).');
+      return;
+    }
+
+    ctrlReady = true;
+    setControlsEnabled(true);
+    const ok = await refreshControl({ resetLine: true });
+    if (ok) await refreshLedger();
+  } catch (err) {
+    setMsg($('ctrlErr'), 'err', err.message || 'Failed to load form controls.');
+  }
+}
+
+void init();

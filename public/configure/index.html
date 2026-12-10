@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#0b111b" />
-    <title>Configure Serials - Ready 4 Forms</title>
+    <title>Org Configure - Ready 4 Forms</title>
     <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
   </head>
@@ -15,143 +15,41 @@
       <span class="spacer"></span>
     </header>
     <main>
-      <div class="micro">Organization Numbering &amp; Fleet Counters</div>
+      <div class="micro">Organization Policy &amp; Cross-Org Ledger</div>
       <h1>Org Configure</h1>
       <div id="cfgErr" class="status err" role="alert" aria-live="assertive"></div>
 
-      <section class="card">
-        <div class="micro">Organization Policy</div>
-        <h2>Serial Numbering Scheme</h2>
-        <p class="hint">
-          Choose how serial numbers are allocated across serialized forms (such as Tech Log Form 1). Changing this setting affects future signatures; previously issued serials never change.
-        </p>
-        <form id="serialSchemeForm" autocomplete="off" novalidate>
-          <div class="scheme-options" role="radiogroup" aria-label="Serial numbering scheme">
-            <label class="scheme-option" for="schemePerTail">
-              <input id="schemePerTail" type="radio" name="serialScheme" value="per-tail" disabled />
-              <div>
-                <strong>Per tail</strong>
-                <div class="hint">
-                  One independent counter per aircraft with a tail-derived prefix (for example, <code>2AB 000001</code> for <code>N602AB</code>). Suited to multi-aircraft operators whose logbooks are kept per airframe.
-                </div>
-              </div>
-            </label>
-            <label class="scheme-option" for="schemeGlobal">
-              <input id="schemeGlobal" type="radio" name="serialScheme" value="global" disabled />
-              <div>
-                <strong>Plain sequential (global)</strong>
-                <div class="hint">
-                  One shared organization counter (<code>global</code> scope, for example <code>000123</code>). Suited to single-aircraft operators or fleets that want one continuous logbook sequence without a tail prefix.
-                </div>
-              </div>
-            </label>
-          </div>
-          <div class="actions" style="margin-top: 14px">
-            <button type="submit" id="saveSchemeBtn" disabled>Save numbering scheme</button>
-          </div>
-          <div id="schemeMsg" class="status" role="status" aria-live="assertive"></div>
-        </form>
-      </section>
-
-      <section class="card">
+      <section class="card" id="vaultDirectoryCard">
         <div class="card-head-row">
           <div>
-            <div class="micro">Organization Counter</div>
-            <h2>Global Serial Counter</h2>
+            <div class="micro">Per-Form Serial Controls</div>
+            <h2>Forms Vault &amp; Serial Lines</h2>
           </div>
-          <span id="globalActiveBadge" class="pill">Loading</span>
+          <a href="/vault/"><button type="button" class="secondary">Open Forms Vault →</button></a>
         </div>
         <p class="hint">
-          Used when the organization scheme is set to <strong>Plain sequential (global)</strong>. Raising START advances the next number; lowering START never moves an existing counter backwards.
-        </p>
-        <div id="globalStatusSummary" class="hint mono" style="margin-bottom: 12px"></div>
-        <form id="globalScopeForm" autocomplete="off" novalidate>
-          <div class="fields">
-            <div class="field">
-              <label for="globalPrefix">Prefix (optional, up to 16 chars)</label>
-              <input id="globalPrefix" type="text" maxlength="16" placeholder="Leave blank for 000123" disabled />
-            </div>
-            <div class="field">
-              <label for="globalPadding">Zero-padding digits (0–12)</label>
-              <input id="globalPadding" type="text" inputmode="numeric" maxlength="2" disabled />
-            </div>
-            <div class="field">
-              <label for="globalStart">START number</label>
-              <input id="globalStart" type="text" inputmode="numeric" maxlength="12" disabled />
-            </div>
-          </div>
-          <div id="globalPreview" class="serial-preview hint mono" aria-live="polite"></div>
-          <div class="actions" style="margin-top: 12px">
-            <button type="submit" id="saveGlobalBtn" disabled>Save global settings</button>
-            <button type="button" class="secondary" id="viewGlobalSerialsBtn" disabled>View global serials</button>
-          </div>
-          <div id="globalMsg" class="status" role="status" aria-live="assertive"></div>
-        </form>
-      </section>
-
-      <section class="card">
-        <div class="card-head-row">
-          <div>
-            <div class="micro">Airframe Counters</div>
-            <h2>Per-Tail START Settings</h2>
-          </div>
-          <span id="perTailActiveBadge" class="pill">Loading</span>
-        </div>
-        <p class="hint">
-          Configure an aircraft tail ahead of its first electronic page so it picks up seamlessly from your last paper page (for example, START <code>123</code> issues <code>2AB 000123</code> first). Lowering START never moves an existing counter backwards.
+          Serial numbering (single sequential counter vs. multiple prefixed lines, prefixes, padding, and START numbers) is configured per form inside the <a href="/vault/">Forms Vault</a>. Select any form below to manage its serial policy, lines, and ledger.
         </p>
         <div class="table-wrap">
-          <table class="admin-table" id="tailScopesTable">
+          <table class="admin-table" id="vaultFormsSummaryTable">
             <thead>
               <tr>
-                <th>Tail</th>
-                <th>Prefix</th>
-                <th>Padding</th>
-                <th>START</th>
-                <th>Next #</th>
-                <th>Next serial</th>
-                <th>Issued / Void</th>
+                <th>Form</th>
+                <th>Status</th>
+                <th>Serial Mode</th>
                 <th>Actions</th>
               </tr>
             </thead>
-            <tbody id="tailScopesBody"></tbody>
+            <tbody id="vaultFormsSummaryBody"></tbody>
           </table>
         </div>
-
-        <h3 style="margin-top: 18px; margin-bottom: 10px">Configure tail scope</h3>
-        <form id="tailScopeForm" autocomplete="off" novalidate>
-          <div class="fields">
-            <div class="field">
-              <label for="tailScope">Tail number (e.g. N602AB)</label>
-              <input id="tailScope" type="text" maxlength="10" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="N602AB" required disabled />
-            </div>
-            <div class="field">
-              <label for="tailPrefix">Prefix (trailing spaces preserved)</label>
-              <input id="tailPrefix" type="text" maxlength="16" autocomplete="off" placeholder="2AB " disabled />
-            </div>
-            <div class="field">
-              <label for="tailPadding">Zero-padding digits (0–12)</label>
-              <input id="tailPadding" type="text" inputmode="numeric" maxlength="2" disabled />
-            </div>
-            <div class="field">
-              <label for="tailStart">START number</label>
-              <input id="tailStart" type="text" inputmode="numeric" maxlength="12" disabled />
-            </div>
-          </div>
-          <div id="tailPreview" class="serial-preview hint mono" aria-live="polite"></div>
-          <div class="actions" style="margin-top: 12px">
-            <button type="submit" id="saveTailScopeBtn" disabled>Save tail settings</button>
-            <button type="button" class="secondary" id="resetTailFormBtn" disabled>Clear</button>
-          </div>
-          <div id="tailScopeMsg" class="status" role="status" aria-live="assertive"></div>
-        </form>
       </section>
 
       <section class="card" id="serialLedgerCard">
-        <div class="micro">Serial Ledger &amp; Voiding</div>
+        <div class="micro">Cross-Org &amp; Batch (DA) Ledger</div>
         <h2>Issued &amp; Voided Serials</h2>
         <p class="hint">
-          Inspect issued serials across all scopes and permanently void spoiled or mistaken numbers with a required audit reason. Voided serial numbers remain consumed and are never reused.
+          Inspect issued serials across all scopes (including Batch Duty Assignment <code>DA</code> letters and per-form counters) and permanently void spoiled or mistaken numbers with a required audit reason.
         </p>
         <form id="ledgerFilterForm" autocomplete="off" novalidate>
           <div class="fields">

@@ -1244,5 +1244,150 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal((await repo.getSubmission(c2.id)).status, 'void');
       });
     });
+
+    describe('Forms Vault & per-form serial scopes', () => {
+      it('persists custom form definitions and template PDFs in DB without overwriting admin active/serialConfig on upsertForm', async () => {
+        const admin = await repo.createUser({ email: 'vault-admin@example.com', displayName: 'Vault Admin', role: 'admin' });
+        const pdfBytes = Buffer.from('%PDF-1.4\n%vault-test\n');
+        const customDef = {
+          id: 'patient-intake',
+          title: 'Patient Intake',
+          version: 1,
+          template: 'template.pdf',
+          templateSha256: 'a'.repeat(64),
+          fields: [{ name: 'patient_name', label: 'Patient', type: 'input', widget: 'text', source: 'data' }],
+        };
+
+        const saved = await repo.saveVaultForm({
+          id: 'patient-intake',
+          title: 'Patient Intake',
+          version: 1,
+          templateSha256: 'a'.repeat(64),
+          origin: 'custom',
+          category: 'Healthcare',
+          status: 'configured',
+          active: false,
+          definition: customDef,
+          templatePdf: pdfBytes,
+        });
+        assert.equal(saved.active, false);
+        assert.equal(saved.origin, 'custom');
+        assert.equal(saved.category, 'Healthcare');
+        assert.equal(saved.hasDefinition, true);
+        assert.equal(saved.hasTemplatePdf, true);
+
+        const bundle = await repo.getFormBundle('patient-intake');
+        assert.deepEqual(bundle.definition, customDef);
+        assert.deepEqual(bundle.templatePdf, pdfBytes);
+
+        // Activate and save serialConfig
+        const activated = await repo.setFormActive({ id: 'patient-intake', active: true, actorUserId: admin.id });
+        assert.equal(activated.active, true);
+        assert.ok(activated.activatedAt);
+
+        const serialCfg = {
+          mode: 'lines',
+          single: { prefix: '', padding: 5, startNumber: 1 },
+          lines: { lineSource: 'picker', scopeField: null, scopeLabel: 'Physician', allowAdHocLines: false, prefixTemplate: '', padding: 4, startNumber: 1 },
+        };
+        const withCfg = await repo.setFormSerialConfig({ id: 'patient-intake', serialConfig: serialCfg, actorUserId: admin.id });
+        assert.deepEqual(withCfg.serialConfig, serialCfg);
+
+        // Boot-time upsertForm preserves active, serialConfig, and DB definition/template
+        await repo.upsertForm({
+          id: 'patient-intake',
+          title: 'Patient Intake',
+          version: 1,
+          templateSha256: 'a'.repeat(64),
+        });
+        const reloaded = await repo.getVaultForm('patient-intake');
+        assert.equal(reloaded.active, true);
+        assert.deepEqual(reloaded.serialConfig, serialCfg);
+        assert.equal(reloaded.hasDefinition, true);
+      });
+
+      it('isolates per-form serial scopes across forms, enforces monotonic START, adopts legacy bare scopes, and filters ledger by formId', async () => {
+        const admin = await repo.createUser({ email: 'sc-admin@example.com', displayName: 'Scope Admin', role: 'admin' });
+        await repo.upsertForm({ id: 'form-alpha', title: 'Form Alpha', version: 1, templateSha256: 'a'.repeat(64) });
+        await repo.upsertForm({ id: 'form-beta', title: 'Form Beta', version: 1, templateSha256: 'b'.repeat(64) });
+        await repo.upsertForm({ id: 'legacy-adopt', title: 'Legacy Adopt', version: 1, templateSha256: 'c'.repeat(64) });
+
+        // Both forms can share the same lineKey ('DR-SMITH' or 'default') with completely isolated counters
+        const alphaSmith = await repo.configureFormSerialScope({
+          formId: 'form-alpha',
+          lineKey: 'dr-smith',
+          label: 'Dr. Smith',
+          prefix: 'A-SM-',
+          padding: 4,
+          startNumber: 10,
+          actorUserId: admin.id,
+        });
+        const betaSmith = await repo.configureFormSerialScope({
+          formId: 'form-beta',
+          lineKey: 'DR-SMITH',
+          label: 'Dr. Smith (Beta)',
+          prefix: 'B-SM-',
+          padding: 4,
+          startNumber: 500,
+          actorUserId: admin.id,
+        });
+        assert.equal(alphaSmith.scope, 'form-alpha:DR-SMITH');
+        assert.equal(betaSmith.scope, 'form-beta:DR-SMITH');
+
+        const sA1 = await repo.allocateSerial({ scope: alphaSmith.scope, issuedBy: admin.id });
+        const sB1 = await repo.allocateSerial({ scope: betaSmith.scope, issuedBy: admin.id });
+        assert.equal(sA1.formatted, 'A-SM-0010');
+        assert.equal(sB1.formatted, 'B-SM-0500');
+
+        // Lowering START never moves counter backwards
+        const lowered = await repo.configureFormSerialScope({
+          formId: 'form-alpha',
+          lineKey: 'DR-SMITH',
+          label: 'Dr. Smith',
+          prefix: 'A-SM-',
+          padding: 4,
+          startNumber: 2,
+          actorUserId: admin.id,
+        });
+        assert.equal(lowered.nextNumber, 11);
+
+        // Archiving and reactivating a line
+        const archived = await repo.setSerialScopeActive({ scope: alphaSmith.scope, active: false, actorUserId: admin.id });
+        assert.equal(archived.active, false);
+        const reactivated = await repo.setSerialScopeActive({ scope: alphaSmith.scope, active: true, actorUserId: admin.id });
+        assert.equal(reactivated.active, true);
+
+        // Adopt an existing legacy unscoped scope in place without changing its scope key or next_number
+        await repo.configureSerialScope({ scope: 'N555AD', prefix: '5AD ', padding: 6, startNumber: 40, actorUserId: admin.id });
+        await repo.allocateSerial({ scope: 'N555AD', issuedBy: admin.id });
+        const adopted = await repo.configureFormSerialScope({
+          formId: 'legacy-adopt',
+          lineKey: 'N555AD',
+          label: 'N555AD',
+          prefix: '5AD ',
+          padding: 6,
+          startNumber: 40,
+          adoptLegacyScope: 'N555AD',
+          actorUserId: admin.id,
+        });
+        assert.equal(adopted.scope, 'N555AD');
+        assert.equal(adopted.formId, 'legacy-adopt');
+        assert.equal(adopted.lineKey, 'N555AD');
+        assert.equal(adopted.nextNumber, 41);
+
+        // Ledger filters cleanly by formId and lineKey
+        const alphaLedger = await repo.listSerialLedger({ formId: 'form-alpha' });
+        assert.equal(alphaLedger.length, 1);
+        assert.equal(alphaLedger[0].formatted, 'A-SM-0010');
+        assert.equal(alphaLedger[0].scopeFormId, 'form-alpha');
+        assert.equal(alphaLedger[0].scopeLineKey, 'DR-SMITH');
+
+        const betaLedger = await repo.listSerialLedger({ formId: 'form-beta', lineKey: 'DR-SMITH' });
+        assert.equal(betaLedger.length, 1);
+        assert.equal(betaLedger[0].formatted, 'B-SM-0500');
+
+        assert.equal((await repo.verifyAuditChain()).ok, true);
+      });
+    });
   });
 }

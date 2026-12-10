@@ -27,7 +27,16 @@
         </div>
       </div>
       <div id="stageStepper" class="stage-stepper" hidden aria-live="polite"></div>
+      <div id="serialLineRow" class="card" hidden style="margin-bottom: 16px">
+        <div class="fields">
+          <div class="field full">
+            <label id="serialLineLabel" for="serialLineSelect">Serial Line</label>
+            <select id="serialLineSelect"></select>
+          </div>
+        </div>
+      </div>
       <section id="linkedCard" class="card linked-card" hidden aria-live="polite"></section>
+      <div id="inactiveBanner" class="warn-banner" role="alert" hidden style="margin-bottom: 16px"></div>
       <div id="overdueBanner" class="warn-banner" role="alert" hidden style="margin-bottom: 16px"></div>
       <div id="carryForwardBanner" class="carry-banner" role="status" aria-live="polite" hidden></div>
       <form id="form" novalidate></form>
