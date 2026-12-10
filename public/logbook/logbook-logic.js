@@ -12,6 +12,36 @@ export function buildHistoryQuery({ from = '', to = '', includeVoid = false, ord
   return s ? `?${s}` : '';
 }
 
+export function buildExportQuery({ tail = '', from = '', to = '', includeVoid = false, includeDrafts = false, order = 'asc' } = {}) {
+  const params = new URLSearchParams();
+  const cleanTail = String(tail || '').trim().toUpperCase();
+  const cleanFrom = String(from || '').trim();
+  const cleanTo = String(to || '').trim();
+  if (cleanTail) params.set('tail', cleanTail);
+  if (cleanFrom) params.set('from', cleanFrom);
+  if (cleanTo) params.set('to', cleanTo);
+  if (includeVoid) params.set('includeVoid', '1');
+  if (includeDrafts) params.set('includeDrafts', '1');
+  if (String(order || '').toLowerCase() === 'desc') params.set('order', 'desc');
+  const s = params.toString();
+  return s ? `?${s}` : '';
+}
+
+export function parseDownloadFilename(contentDisposition, fallback) {
+  const cd = String(contentDisposition || '');
+  const utf8 = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(cd);
+  if (utf8) {
+    try {
+      const decoded = decodeURIComponent(utf8[1].trim().replace(/^["']|["']$/g, ''));
+      if (decoded) return decoded;
+    } catch {
+      // Fall through to quoted ASCII filename
+    }
+  }
+  const match = /filename\s*=\s*"([^"]+)"/i.exec(cd) || /filename\s*=\s*([^;\s]+)/i.exec(cd);
+  return match && match[1] ? match[1] : fallback;
+}
+
 export function formatRouteSummary(legs = []) {
   const routes = [];
   for (const l of Array.isArray(legs) ? legs : []) {

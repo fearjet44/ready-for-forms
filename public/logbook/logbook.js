@@ -1,6 +1,14 @@
 import { authFetch, renderNav, requireAuth } from '/auth.js';
 import { statusPillKind } from '/logic.js';
-import { buildHistoryQuery, formatKpiSummary, formatLegCrew, formatLegTimes, formatRouteSummary } from '/logbook/logbook-logic.js';
+import {
+  buildExportQuery,
+  buildHistoryQuery,
+  formatKpiSummary,
+  formatLegCrew,
+  formatLegTimes,
+  formatRouteSummary,
+  parseDownloadFilename,
+} from '/logbook/logbook-logic.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -45,6 +53,22 @@ $('hResetBtn').addEventListener('click', () => {
   $('hOrder').value = 'desc';
   $('hIncludeVoid').checked = false;
   if (selectedTail) void loadHistory(selectedTail);
+});
+
+$('exportPagesCsvBtn').addEventListener('click', () => {
+  if (selectedTail) void downloadCsv('pages', { button: $('exportPagesCsvBtn') });
+});
+
+$('exportLegsCsvBtn').addEventListener('click', () => {
+  if (selectedTail) void downloadCsv('legs', { button: $('exportLegsCsvBtn') });
+});
+
+$('exportFleetPagesCsvBtn').addEventListener('click', () => {
+  void downloadCsv('pages', { fleet: true, button: $('exportFleetPagesCsvBtn') });
+});
+
+$('exportFleetLegsCsvBtn').addEventListener('click', () => {
+  void downloadCsv('legs', { fleet: true, button: $('exportFleetLegsCsvBtn') });
 });
 
 function syncUrlTail(tail) {
@@ -297,9 +321,7 @@ async function downloadPdf(id) {
       const body = await res.json().catch(() => ({}));
       return setMsg('err', body.error || 'Could not download PDF');
     }
-    const cd = res.headers.get('content-disposition') || '';
-    const match = /filename="([^"]+)"/.exec(cd);
-    const filename = match ? match[1] : `tech-log-${id}.pdf`;
+    const filename = parseDownloadFilename(res.headers.get('content-disposition'), `tech-log-${id}.pdf`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -311,6 +333,44 @@ async function downloadPdf(id) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (err) {
     if (!err.authRequired) setMsg('err', err.message);
+  }
+}
+
+async function downloadCsv(kind, { fleet = false, button = null } = {}) {
+  setMsg('', '');
+  if (button) button.disabled = true;
+  try {
+    const tail = fleet ? '' : selectedTail || '';
+    const qs = buildExportQuery({
+      tail,
+      from: $('hFrom').value,
+      to: $('hTo').value,
+      includeVoid: $('hIncludeVoid').checked,
+      order: $('hOrder').value,
+    });
+    const res = await authFetch(`/api/tech-log/export/${kind}.csv${qs}`);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return setMsg('err', body.error || `Could not export Tech Log ${kind} CSV`);
+    }
+    const filename = parseDownloadFilename(res.headers.get('content-disposition'), `tech-log-${kind}.csv`);
+    const rowCount = res.headers.get('x-row-count');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const scopeText = tail || 'all tails';
+    const countText = rowCount != null ? ` (${rowCount} row${rowCount === '1' ? '' : 's'})` : '';
+    setMsg('ok', `Exported Tech Log ${kind} CSV for ${scopeText}${countText}.`);
+  } catch (err) {
+    if (!err.authRequired) setMsg('err', err.message || `Could not export Tech Log ${kind} CSV`);
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 

@@ -20,8 +20,16 @@
       <div id="logbookMsg" class="status" role="status" aria-live="assertive"></div>
 
       <section class="card">
-        <div class="micro">Select Airframe</div>
-        <h2>Fleet Tails</h2>
+        <div class="title-row" style="margin-bottom: 12px">
+          <div>
+            <div class="micro">Select Airframe</div>
+            <h2 style="margin: 0">Fleet Tails</h2>
+          </div>
+          <div class="actions">
+            <button type="button" id="exportFleetPagesCsvBtn" class="secondary small">Fleet Pages CSV</button>
+            <button type="button" id="exportFleetLegsCsvBtn" class="secondary small">Fleet Legs CSV</button>
+          </div>
+        </div>
         <div id="tailCards" class="tail-grid" aria-live="polite"></div>
       </section>
 
@@ -67,6 +75,8 @@
             <div class="actions" style="margin-top: 12px">
               <button type="submit" id="hFilterBtn">Apply</button>
               <button type="button" id="hResetBtn" class="secondary">Reset</button>
+              <button type="button" id="exportPagesCsvBtn" class="secondary">Export Pages CSV</button>
+              <button type="button" id="exportLegsCsvBtn" class="secondary">Export Legs CSV</button>
             </div>
           </form>
 

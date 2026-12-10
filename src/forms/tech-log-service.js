@@ -313,6 +313,19 @@ export async function listTechLogTails({ repo, registry = null }) {
     .map((tail) => buildTailSummary(tail, byTail.get(tail), formDef));
 }
 
+function indexReleasesByParent(releases) {
+  const byParent = new Map();
+  for (const rel of releases) {
+    if (rel.parentSubmissionId == null) continue;
+    const existing = byParent.get(rel.parentSubmissionId);
+    // Prefer an active (non-void) release if one exists
+    if (!existing || (existing.status === 'void' && rel.status !== 'void')) {
+      byParent.set(rel.parentSubmissionId, rel);
+    }
+  }
+  return byParent;
+}
+
 /**
  * Full chronological logbook history for one aircraft tail, with current KPI summary,
  * leg breakdowns, linked Aircraft Release statuses, and date/status/void filters.
@@ -339,16 +352,7 @@ export async function getTailLogbookHistory({
     listAllSubmissions(repo, { formId: LINKED_RELEASE_FORM_ID, tail: cleanTail }),
   ]);
 
-  const releaseByParent = new Map();
-  for (const rel of releasesForTail) {
-    if (rel.parentSubmissionId == null) continue;
-    const existing = releaseByParent.get(rel.parentSubmissionId);
-    // Prefer an active (non-void) release if one exists
-    if (!existing || (existing.status === 'void' && rel.status !== 'void')) {
-      releaseByParent.set(rel.parentSubmissionId, rel);
-    }
-  }
-
+  const releaseByParent = indexReleasesByParent(releasesForTail);
   const summary = buildTailSummary(cleanTail, allForTail, formDef);
 
   const showVoid = Boolean(includeVoid) || status === 'void';
@@ -357,8 +361,8 @@ export async function getTailLogbookHistory({
     if (status && sub.status !== status) return false;
     if (!showVoid && sub.status === 'void') return false;
     const refTs = sub.signedAt || sub.createdAt;
-    if (from && refTs && refTs < from) return false;
-    if (to && refTs && refTs > to) return false;
+    if (from && (!refTs || refTs < from)) return false;
+    if (to && (!refTs || refTs > to)) return false;
     return true;
   });
 
@@ -374,5 +378,57 @@ export async function getTailLogbookHistory({
     summary,
     totalMatching: filtered.length,
     pages: slice.map((sub) => extractTechLogPage(sub, formDef, releaseByParent.get(sub.id) || null)),
+  };
+}
+
+/**
+ * List Tech Log pages across one tail or the entire fleet for CSV export.
+ * Defaults to signed pages (submitted / emailed) sorted oldest-first.
+ */
+export async function listTechLogPagesForExport({
+  repo,
+  registry = null,
+  tail = null,
+  status = null,
+  from = null,
+  to = null,
+  includeVoid = false,
+  includeDrafts = false,
+  order = 'asc',
+}) {
+  if (!repo) throw fail(503, 'Tech Log export requires a database', 'no_database');
+  const cleanTail = String(tail ?? '').trim().toUpperCase() || null;
+  const formDef = getFormDef(registry, TECH_LOG_FORM_ID);
+  const tailFilter = cleanTail ? { tail: cleanTail } : {};
+
+  const [submissions, releases] = await Promise.all([
+    listAllSubmissions(repo, { formId: TECH_LOG_FORM_ID, ...tailFilter }),
+    listAllSubmissions(repo, { formId: LINKED_RELEASE_FORM_ID, ...tailFilter }),
+  ]);
+
+  const releaseByParent = indexReleasesByParent(releases);
+
+  const filtered = submissions.filter((sub) => {
+    if (isDiscardedDraft(sub)) return false;
+    if (status) {
+      if (sub.status !== status) return false;
+    } else {
+      const keepSigned = SIGNED_STATUSES.has(sub.status);
+      const keepVoid = Boolean(includeVoid) && sub.status === 'void';
+      const keepDraft = Boolean(includeDrafts) && OPEN_SUBMISSION_STATUSES.includes(sub.status);
+      if (!keepSigned && !keepVoid && !keepDraft) return false;
+    }
+    const refTs = sub.signedAt || sub.createdAt;
+    if (from && (!refTs || refTs < from)) return false;
+    if (to && (!refTs || refTs > to)) return false;
+    return true;
+  });
+
+  const dir = String(order || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+  filtered.sort((a, b) => (dir === 'desc' ? compareDesc(a, b) : compareDesc(b, a)));
+
+  return {
+    tail: cleanTail,
+    pages: filtered.map((sub) => extractTechLogPage(sub, formDef, releaseByParent.get(sub.id) || null)),
   };
 }

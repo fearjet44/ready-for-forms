@@ -1,10 +1,19 @@
-import { json } from '../http.js';
-import { SUBMISSION_STATUSES } from '../storage/repository.js';
+import { file, json } from '../http.js';
+import { sha256, SUBMISSION_STATUSES } from '../storage/repository.js';
 import { resolveCrewPickList, resolveTailPickList } from './org-settings.js';
-import { getTailLogbookHistory, listTechLogTails, resolveCarryForward } from './tech-log-service.js';
+import { buildTechLogExportFilename, techLogLegsCsv, techLogPagesCsv } from './tech-log-csv.js';
+import {
+  getTailLogbookHistory,
+  listTechLogPagesForExport,
+  listTechLogTails,
+  resolveCarryForward,
+  TECH_LOG_FORM_ID,
+} from './tech-log-service.js';
 
 const FORM = '([a-z0-9-]+)';
 const TAIL = '([A-Za-z0-9-]{1,20})';
+const VALID_TAIL_RE = /^[A-Za-z0-9-]{1,20}$/;
+const TRUTHY_FLAGS = new Set(['1', 'true', 'yes']);
 
 function parseDateParam(raw, boundary) {
   const s = String(raw ?? '').trim();
@@ -41,6 +50,76 @@ function clampInt(raw, fallback, min, max) {
 export function techLogRoutes({ repo, registry, requireAuth }) {
   const formRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read'] })(fn);
   const logbookRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read', 'records:read'] })(fn);
+  const exportRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['records:read'] })(fn);
+
+  const exportCsvHandler = (kind) =>
+    exportRead(async ({ url, auth }) => {
+      const q = url.searchParams;
+      const rawTail = (q.get('tail') || '').trim();
+      if (rawTail && !VALID_TAIL_RE.test(rawTail)) {
+        return json(400, { error: 'Invalid tail parameter' });
+      }
+      const cleanTail = rawTail ? rawTail.toUpperCase() : null;
+
+      const status = (q.get('status') || '').trim() || null;
+      if (status && !SUBMISSION_STATUSES.includes(status)) {
+        return json(400, { error: `Invalid status "${status}"` });
+      }
+
+      const rawOrder = (q.get('order') || 'asc').trim().toLowerCase();
+      if (rawOrder !== 'asc' && rawOrder !== 'desc') {
+        return json(400, { error: 'order must be asc or desc' });
+      }
+
+      const includeVoid = TRUTHY_FLAGS.has(String(q.get('includeVoid') || '').trim().toLowerCase());
+      const includeDrafts = TRUTHY_FLAGS.has(String(q.get('includeDrafts') || '').trim().toLowerCase());
+      const from = parseDateParam(q.get('from'), 'start');
+      const to = parseDateParam(q.get('to'), 'end');
+
+      const { pages } = await listTechLogPagesForExport({
+        repo,
+        registry,
+        tail: cleanTail,
+        status,
+        from,
+        to,
+        includeVoid,
+        includeDrafts,
+        order: rawOrder,
+      });
+
+      const { csv, rowCount } = kind === 'legs' ? techLogLegsCsv(pages) : techLogPagesCsv(pages);
+      const bytes = Buffer.from(csv, 'utf8');
+      const csvSha256 = sha256(bytes);
+
+      await repo.appendAudit({
+        actorUserId: auth.user.id,
+        action: 'tech_log.csv.export',
+        entityType: 'form',
+        entityId: null,
+        details: {
+          formId: TECH_LOG_FORM_ID,
+          kind,
+          tail: cleanTail,
+          from,
+          to,
+          status,
+          includeVoid,
+          includeDrafts,
+          order: rawOrder,
+          pageCount: pages.length,
+          rowCount,
+          csvSha256,
+          ...(auth.type === 'token' ? { via: 'api-token' } : {}),
+        },
+      });
+
+      const filename = buildTechLogExportFilename({ kind, tail: cleanTail, from, to });
+      const out = file(bytes, filename, { type: 'text/csv; charset=utf-8', disposition: 'attachment' });
+      out.headers['X-Row-Count'] = String(rowCount);
+      out.headers['X-Export-SHA256'] = csvSha256;
+      return out;
+    });
 
   return [
     [
@@ -65,6 +144,8 @@ export function techLogRoutes({ repo, registry, requireAuth }) {
       /^\/api\/tech-log\/tails$/,
       logbookRead(async () => json(200, { tails: await listTechLogTails({ repo, registry }) })),
     ],
+    ['GET', /^\/api\/tech-log\/export\/pages\.csv$/, exportCsvHandler('pages')],
+    ['GET', /^\/api\/tech-log\/export\/legs\.csv$/, exportCsvHandler('legs')],
     [
       'GET',
       new RegExp(`^/api/tech-log/tails/${TAIL}/history$`),
