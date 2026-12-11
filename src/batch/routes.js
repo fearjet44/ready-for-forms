@@ -1,3 +1,4 @@
+import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { file, json, readRaw } from '../http.js';
 import { megabytes } from '../storage/repository.js';
 import { signedFilename } from './pdf.js';
@@ -149,6 +150,16 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
         const { filename, chunks } = await service.zip(Number(id), { actorUserId: auth.user.id });
         return { ...file(Buffer.alloc(0), filename, { type: 'application/zip', disposition: 'attachment' }), body: chunks };
       }),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/complete`),
+      humanEdit(async ({ req, auth }, [id]) => ok(await service.complete(Number(id), { actorUserId: auth.user.id, baseUrl: resolveRequestBaseUrl(req, config), redeliver: false }))),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/deliver`),
+      humanEdit(async ({ req, auth }, [id]) => ok(await service.complete(Number(id), { actorUserId: auth.user.id, baseUrl: resolveRequestBaseUrl(req, config), redeliver: true }))),
     ],
   ];
 }

@@ -391,7 +391,26 @@ letters exported from Word. The flow, the iPad steps, and the Render and Neon ch
 - **Download ZIP** returns every signed PDF plus `manifest.csv` (serial, both filenames, both
   SHA-256s, signer, signed-at UTC). Skipped and unsigned letters are rows in the manifest and
   not files in the ZIP.
-- Uploads, placements, signs, voids, and downloads are appended to `audit_log`.
+- **Complete & Deliver Batch** locks the batch against further uploads/edits and dispatches `batch.completed` (signed ZIP + `manifest.csv`) to configured org/batch delivery destinations, with a **Re-deliver** action available anytime afterwards.
+- Uploads, placements, signs, voids, completions, and downloads are appended to `audit_log`.
+
+### Delivery Destinations & Durable Outbox (`/delivery/`)
+
+MFA-verified administrators can configure automatic downstream delivery rules on `/delivery/` (org-wide, per-form, or batch-only) and on each form's `/vault/form.html` page:
+
+- **Durable outbox (`delivery_jobs`)**: Signing a single-stage form, finishing a multi-stage form, or completing a batch enqueues idempotent delivery jobs processed asynchronously with exponential backoff (`30s → 2m → 10m → 30m → 2h`) and manual one-click **Retry** for `failed` / `dead` jobs.
+- **Email adapter**: Sends signed PDF attachments + metadata summary (or batch ZIP + `manifest.csv`) via Postmark or SMTP; respects `DRY_RUN=1`.
+- **Signed Webhook adapter**: Sends `POST` requests with `X-R4F-Event` (`form.signed`, `batch.completed`, or `delivery.test`), `X-R4F-Delivery-Id`, `X-R4F-Timestamp`, and `X-R4F-Signature: t=<unix>,v1=<hmac_sha256>` computed over `${timestamp}.${raw_body}` using an AES-256-GCM encrypted `whsec_...` secret (shown once on creation/rotation). Includes structured field values and a short-lived `GET /api/delivery/download/:token` URL (`DELIVERY_DOWNLOAD_TTL_MINUTES`, default 15 min). Refuses `http://` and private/loopback/metadata IPs unless `WEBHOOK_ALLOW_PRIVATE_URLS=1`.
+
+To verify a webhook signature on the receiving server:
+
+```js
+import crypto from 'node:crypto';
+// Expects rawBody (Buffer/string), X-R4F-Signature header, and your whsec_... secret
+const parts = Object.fromEntries(sigHeader.split(',').map((p) => p.split('=')));
+const expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${rawBody}`).digest('hex');
+const valid = crypto.timingSafeEqual(Buffer.from(parts.v1, 'hex'), Buffer.from(expected, 'hex'));
+```
 
 ## Deploying on Render
 

@@ -5,6 +5,10 @@ import { verifyAllStageChains } from './stage-chain.js';
 import {
   BATCH_SELECT,
   checkBatchLimits,
+  DELIVERY_ADAPTERS,
+  DELIVERY_EVENT_TYPES,
+  DELIVERY_JOB_STATUSES,
+  DELIVERY_SCOPE_TYPES,
   DOC_SELECT,
   FORM_METADATA_SELECT,
   FORM_ORIGINS,
@@ -15,6 +19,10 @@ import {
   mapApiToken,
   mapBatch,
   mapBatchDocument,
+  mapDeliveryDestination,
+  mapDeliveryDestinationWithSecret,
+  mapDeliveryDownloadToken,
+  mapDeliveryJob,
   mapForm,
   mapJoinedUser,
   mapScope,
@@ -1886,6 +1894,46 @@ export class SqliteRepository {
     });
   }
 
+  async completeBatch(id, { completedAt = new Date().toISOString(), completedBy = null } = {}) {
+    return this.tx(() => {
+      const existing = this.get('SELECT id, completed_at FROM batches WHERE id = ?', id);
+      if (!existing) throw notFound('Batch', id);
+      if (existing.completed_at != null) {
+        return { batch: this.batchIn(id), alreadyCompleted: true };
+      }
+      const counts = this.get(
+        `SELECT count(*) AS total,
+           coalesce(sum(CASE WHEN status = 'signed' THEN 1 ELSE 0 END), 0) AS signed,
+           coalesce(sum(CASE WHEN status = 'signing' THEN 1 ELSE 0 END), 0) AS signing
+         FROM batch_documents WHERE batch_id = ?`,
+        id,
+      );
+      if (Number(counts.signing) > 0) {
+        throw new StorageError('Wait for in-progress document signing to finish before completing this batch', {
+          code: 'signing_in_progress',
+          status: 409,
+        });
+      }
+      if (Number(counts.signed) < 1) {
+        throw new StorageError('Sign at least one document before completing this batch', {
+          code: 'no_signed_documents',
+          status: 409,
+        });
+      }
+      this.db
+        .prepare(`UPDATE batches SET completed_at = ?, completed_by = ?, updated_at = ${NOW} WHERE id = ?`)
+        .run(String(completedAt), completedBy, id);
+      this.insertAudit({
+        actorUserId: completedBy,
+        action: 'batch.complete',
+        entityType: 'batch',
+        entityId: id,
+        details: { signed: Number(counts.signed), total: Number(counts.total) },
+      });
+      return { batch: this.batchIn(id), alreadyCompleted: false };
+    });
+  }
+
   // Batch signing: documents
 
   async addBatchDocument({ batchId, filename, pdf, sha256: hash, pageCount, placement = null, maxDocuments, maxTotalBytes, actorUserId = null, via = null }) {
@@ -2148,6 +2196,381 @@ export class SqliteRepository {
       entityId == null ? null : String(entityId),
       limit,
     ).map(mapAudit);
+  }
+
+  // Delivery destinations, durable outbox & download tokens
+
+  async createDeliveryDestination({
+    name,
+    adapter,
+    scopeType,
+    formId = null,
+    events = ['form.signed'],
+    enabled = true,
+    config = {},
+    secretEncrypted = null,
+    secretHint = null,
+    actorUserId = null,
+  }) {
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName) throw new StorageError('Destination name is required', { code: 'invalid_destination', status: 400 });
+    if (!DELIVERY_ADAPTERS.includes(adapter)) throw new StorageError(`Invalid delivery adapter "${adapter}"`, { code: 'invalid_adapter', status: 400 });
+    if (!DELIVERY_SCOPE_TYPES.includes(scopeType)) throw new StorageError(`Invalid scope type "${scopeType}"`, { code: 'invalid_scope_type', status: 400 });
+    const cleanFormId = formId == null || formId === '' ? null : String(formId).trim().toLowerCase();
+    if (scopeType === 'form' && !cleanFormId) throw new StorageError('formId is required when scopeType is form', { code: 'invalid_scope_type', status: 400 });
+    if (scopeType !== 'form' && cleanFormId) throw new StorageError('formId must be null unless scopeType is form', { code: 'invalid_scope_type', status: 400 });
+    const cleanEvents = [...new Set(Array.isArray(events) ? events : [])].filter((e) => DELIVERY_EVENT_TYPES.includes(e));
+    if (!cleanEvents.length) throw new StorageError('At least one valid delivery event is required', { code: 'invalid_events', status: 400 });
+
+    return this.tx(() => {
+      const row = this.get(
+        `INSERT INTO delivery_destinations (name, adapter, scope_type, form_id, events, enabled, config, secret_encrypted, secret_hint, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        cleanName,
+        adapter,
+        scopeType,
+        cleanFormId,
+        JSON.stringify(cleanEvents),
+        enabled ? 1 : 0,
+        JSON.stringify(config ?? {}),
+        secretEncrypted,
+        secretHint,
+        actorUserId,
+        actorUserId,
+      );
+      this.insertAudit({
+        actorUserId,
+        action: 'delivery.destination.create',
+        entityType: 'delivery_destination',
+        entityId: row.id,
+        details: { adapter, scopeType, formId: cleanFormId, events: cleanEvents, enabled: Boolean(enabled) },
+      });
+      return mapDeliveryDestination(row);
+    });
+  }
+
+  async getDeliveryDestination(id, { includeSecret = false } = {}) {
+    const row = this.get('SELECT * FROM delivery_destinations WHERE id = ?', id);
+    if (!row) return null;
+    return includeSecret ? mapDeliveryDestinationWithSecret(row) : mapDeliveryDestination(row);
+  }
+
+  async listDeliveryDestinations({ scopeType = null, formId = null, enabledOnly = false, eventType = null } = {}) {
+    if (scopeType != null && !DELIVERY_SCOPE_TYPES.includes(scopeType)) {
+      throw new StorageError(`Invalid scope type "${scopeType}"`, { code: 'invalid_scope_type', status: 400 });
+    }
+    const cleanFormId = formId == null || formId === '' ? null : String(formId).trim().toLowerCase();
+    const rows = this.all(
+      `SELECT * FROM delivery_destinations
+       WHERE (?1 IS NULL OR scope_type = ?1)
+         AND (?2 IS NULL OR form_id = ?2)
+         AND (?3 = 0 OR enabled = 1)
+       ORDER BY id ASC`,
+      scopeType,
+      cleanFormId,
+      enabledOnly ? 1 : 0,
+    ).map(mapDeliveryDestination);
+    if (!eventType) return rows;
+    return rows.filter((d) => Array.isArray(d.events) && d.events.includes(eventType));
+  }
+
+  async updateDeliveryDestination(id, { name, enabled, events, config, secretEncrypted, secretHint, actorUserId = null } = {}) {
+    return this.tx(() => {
+      const cur = this.get('SELECT * FROM delivery_destinations WHERE id = ?', id);
+      if (!cur) throw notFound('Delivery destination', id);
+      const nextName = name !== undefined ? String(name ?? '').trim() : cur.name;
+      if (!nextName) throw new StorageError('Destination name is required', { code: 'invalid_destination', status: 400 });
+      const nextEvents =
+        events !== undefined
+          ? [...new Set(Array.isArray(events) ? events : [])].filter((e) => DELIVERY_EVENT_TYPES.includes(e))
+          : JSON.parse(cur.events);
+      if (!nextEvents.length) throw new StorageError('At least one valid delivery event is required', { code: 'invalid_events', status: 400 });
+      const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : cur.enabled;
+      const nextConfig = config !== undefined ? JSON.stringify(config ?? {}) : cur.config;
+      const nextSecret = secretEncrypted !== undefined ? secretEncrypted : cur.secret_encrypted;
+      const nextHint = secretHint !== undefined ? secretHint : cur.secret_hint;
+
+      const row = this.get(
+        `UPDATE delivery_destinations
+         SET name = ?2, events = ?3, enabled = ?4, config = ?5, secret_encrypted = ?6, secret_hint = ?7, updated_by = ?8, updated_at = ${NOW}
+         WHERE id = ?1 RETURNING *`,
+        id,
+        nextName,
+        JSON.stringify(nextEvents),
+        nextEnabled,
+        nextConfig,
+        nextSecret,
+        nextHint,
+        actorUserId,
+      );
+      this.insertAudit({
+        actorUserId,
+        action: 'delivery.destination.update',
+        entityType: 'delivery_destination',
+        entityId: id,
+        details: {
+          adapter: row.adapter,
+          scopeType: row.scope_type,
+          formId: row.form_id ?? null,
+          events: nextEvents,
+          enabled: Boolean(nextEnabled),
+          secretRotated: secretEncrypted !== undefined,
+        },
+      });
+      return mapDeliveryDestination(row);
+    });
+  }
+
+  async deleteDeliveryDestination(id, { actorUserId = null } = {}) {
+    return this.tx(() => {
+      const cur = this.get('SELECT * FROM delivery_destinations WHERE id = ?', id);
+      if (!cur) return false;
+      this.db.prepare('DELETE FROM delivery_destinations WHERE id = ?').run(id);
+      this.insertAudit({
+        actorUserId,
+        action: 'delivery.destination.delete',
+        entityType: 'delivery_destination',
+        entityId: id,
+        details: { adapter: cur.adapter, scopeType: cur.scope_type, formId: cur.form_id ?? null },
+      });
+      return true;
+    });
+  }
+
+  async enqueueDeliveryJob({
+    destinationId = null,
+    destinationName,
+    adapter,
+    eventType,
+    entityType,
+    entityId = null,
+    formId = null,
+    idempotencyKey,
+    maxAttempts = 5,
+    payloadMeta = {},
+    createdBy = null,
+  }) {
+    const cleanKey = String(idempotencyKey ?? '').trim();
+    if (!cleanKey) throw new StorageError('idempotencyKey is required', { code: 'invalid_delivery_job', status: 400 });
+    return this.tx(() => {
+      const inserted = this.get(
+        `INSERT INTO delivery_jobs (destination_id, destination_name, adapter, event_type, entity_type, entity_id, form_id, idempotency_key, max_attempts, payload_meta, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (idempotency_key) DO NOTHING
+         RETURNING *`,
+        destinationId,
+        String(destinationName),
+        adapter,
+        eventType,
+        entityType,
+        entityId,
+        formId,
+        cleanKey,
+        Math.max(1, Number(maxAttempts) || 5),
+        JSON.stringify(payloadMeta ?? {}),
+        createdBy,
+      );
+      if (inserted) return { job: mapDeliveryJob(inserted), created: true };
+      const existing = this.get('SELECT * FROM delivery_jobs WHERE idempotency_key = ?', cleanKey);
+      return { job: mapDeliveryJob(existing), created: false };
+    });
+  }
+
+  async getDeliveryJob(id) {
+    return mapDeliveryJob(this.get('SELECT * FROM delivery_jobs WHERE id = ?', id)) || null;
+  }
+
+  async listDeliveryJobs({ status = null, destinationId = null, adapter = null, formId = null, entityType = null, entityId = null, limit = 100, offset = 0 } = {}) {
+    if (status != null && !DELIVERY_JOB_STATUSES.includes(status)) {
+      throw new StorageError(`Invalid delivery status "${status}"`, { code: 'invalid_status', status: 400 });
+    }
+    if (adapter != null && !DELIVERY_ADAPTERS.includes(adapter)) {
+      throw new StorageError(`Invalid delivery adapter "${adapter}"`, { code: 'invalid_adapter', status: 400 });
+    }
+    return this.all(
+      `SELECT * FROM delivery_jobs
+       WHERE (?1 IS NULL OR status = ?1)
+         AND (?2 IS NULL OR destination_id = ?2)
+         AND (?3 IS NULL OR adapter = ?3)
+         AND (?4 IS NULL OR form_id = ?4)
+         AND (?5 IS NULL OR entity_type = ?5)
+         AND (?6 IS NULL OR entity_id = ?6)
+       ORDER BY id DESC LIMIT ?7 OFFSET ?8`,
+      status,
+      destinationId,
+      adapter,
+      formId,
+      entityType,
+      entityId,
+      limit,
+      offset,
+    ).map(mapDeliveryJob);
+  }
+
+  async getDeliveryJobCounts({ formId = null } = {}) {
+    const rows = this.all(
+      `SELECT status, count(*) AS n FROM delivery_jobs WHERE (?1 IS NULL OR form_id = ?1) GROUP BY status`,
+      formId,
+    );
+    const counts = { pending: 0, processing: 0, succeeded: 0, failed: 0, dead: 0, total: 0 };
+    for (const r of rows) {
+      if (r.status in counts) {
+        counts[r.status] = Number(r.n);
+        counts.total += Number(r.n);
+      }
+    }
+    return counts;
+  }
+
+  async claimDueDeliveryJobs({ limit = 10, workerId = 'worker', now = new Date().toISOString(), staleBefore } = {}) {
+    const cap = Math.max(1, Math.min(100, Number(limit) || 10));
+    const stale = staleBefore || new Date(new Date(now).getTime() - 5 * 60_000).toISOString();
+    return this.tx(() => {
+      const due = this.all(
+        `SELECT id FROM delivery_jobs
+         WHERE (status IN ('pending', 'failed') AND next_attempt_at <= ?1)
+            OR (status = 'processing' AND locked_at <= ?2)
+         ORDER BY next_attempt_at ASC, id ASC
+         LIMIT ?3`,
+        String(now),
+        String(stale),
+        cap,
+      );
+      if (!due.length) return [];
+      const claimed = [];
+      const stmt = this.db.prepare(
+        `UPDATE delivery_jobs
+         SET status = 'processing', locked_at = ?2, locked_by = ?3, attempts = attempts + 1, updated_at = ?2
+         WHERE id = ?1
+         RETURNING *`,
+      );
+      for (const { id } of due) {
+        const row = stmt.get(id, String(now), String(workerId));
+        if (row) claimed.push(mapDeliveryJob(row));
+      }
+      return claimed;
+    });
+  }
+
+  async claimDeliveryJobById(id, { workerId = 'worker', now = new Date().toISOString() } = {}) {
+    return this.tx(() => {
+      const row = this.get(
+        `UPDATE delivery_jobs
+         SET status = 'processing', locked_at = ?2, locked_by = ?3, attempts = attempts + 1, updated_at = ?2
+         WHERE id = ?1 AND status IN ('pending', 'failed')
+         RETURNING *`,
+        id,
+        String(now),
+        String(workerId),
+      );
+      return mapDeliveryJob(row) || null;
+    });
+  }
+
+  async completeDeliveryJob(id, { status, completedAt = null, nextAttemptAt = null, lastError = null, responseStatus = null, externalId = null, payloadMeta = undefined }) {
+    if (!['succeeded', 'failed', 'dead'].includes(status)) {
+      throw new StorageError(`Invalid completed delivery status "${status}"`, { code: 'invalid_status', status: 400 });
+    }
+    return this.tx(() => {
+      const cur = this.get('SELECT payload_meta FROM delivery_jobs WHERE id = ?', id);
+      if (!cur) throw notFound('Delivery job', id);
+      const nextMeta = payloadMeta !== undefined ? JSON.stringify(payloadMeta ?? {}) : cur.payload_meta;
+      const row = this.get(
+        `UPDATE delivery_jobs
+         SET status = ?2,
+             completed_at = ?3,
+             next_attempt_at = COALESCE(?4, next_attempt_at),
+             locked_at = NULL,
+             locked_by = NULL,
+             last_error = ?5,
+             response_status = ?6,
+             external_id = COALESCE(?7, external_id),
+             payload_meta = ?8,
+             updated_at = ${NOW}
+         WHERE id = ?1
+         RETURNING *`,
+        id,
+        status,
+        completedAt,
+        nextAttemptAt,
+        lastError,
+        responseStatus,
+        externalId,
+        nextMeta,
+      );
+      return mapDeliveryJob(row);
+    });
+  }
+
+  async retryDeliveryJob(id, { now = new Date().toISOString(), actorUserId = null } = {}) {
+    return this.tx(() => {
+      const cur = this.get('SELECT * FROM delivery_jobs WHERE id = ?', id);
+      if (!cur) throw notFound('Delivery job', id);
+      if (cur.status !== 'failed' && cur.status !== 'dead') {
+        throw new StorageError('Only failed or dead delivery jobs can be retried', { code: 'job_not_retryable', status: 409 });
+      }
+      const row = this.get(
+        `UPDATE delivery_jobs
+         SET status = 'pending',
+             next_attempt_at = ?2,
+             locked_at = NULL,
+             locked_by = NULL,
+             completed_at = NULL,
+             last_error = NULL,
+             max_attempts = max(max_attempts, attempts + 1),
+             updated_at = ?2
+         WHERE id = ?1
+         RETURNING *`,
+        id,
+        String(now),
+      );
+      this.insertAudit({
+        actorUserId,
+        action: 'delivery.job.retry',
+        entityType: 'delivery_job',
+        entityId: id,
+        details: { adapter: cur.adapter, eventType: cur.event_type, attempts: Number(cur.attempts) },
+      });
+      return mapDeliveryJob(row);
+    });
+  }
+
+  async createDeliveryDownloadToken({ tokenSha256, jobId = null, entityType, entityId, expiresAt }) {
+    return this.wrap(() =>
+      mapDeliveryDownloadToken(
+        this.get(
+          `INSERT INTO delivery_download_tokens (token_sha256, job_id, entity_type, entity_id, expires_at)
+           VALUES (?, ?, ?, ?, ?) RETURNING *`,
+          tokenSha256,
+          jobId,
+          entityType,
+          entityId,
+          String(expiresAt),
+        ),
+      ),
+    );
+  }
+
+  async consumeDeliveryDownloadToken(tokenSha256, { now = new Date().toISOString() } = {}) {
+    return this.tx(() =>
+      mapDeliveryDownloadToken(
+        this.get(
+          `UPDATE delivery_download_tokens
+           SET download_count = download_count + 1, last_downloaded_at = ?2
+           WHERE token_sha256 = ?1 AND expires_at > ?2
+           RETURNING *`,
+          tokenSha256,
+          String(now),
+        ),
+      ) || null,
+    );
+  }
+
+  async deleteExpiredDeliveryDownloadTokens({ now = new Date().toISOString() } = {}) {
+    return this.wrap(() => {
+      const { changes } = this.db.prepare('DELETE FROM delivery_download_tokens WHERE expires_at <= ?').run(String(now));
+      return Number(changes || 0);
+    });
   }
 }
 

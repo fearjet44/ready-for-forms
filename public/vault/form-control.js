@@ -2,6 +2,13 @@ import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } 
 import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
 import { validateVoidSerialInput } from '/configure/configure-logic.js';
 import {
+  canRetryJob,
+  filterDestinationsForForm,
+  jobStatusPillKind,
+  summarizeDestinationTarget,
+  validateDestinationInput,
+} from '/delivery/delivery-logic.js';
+import {
   computeEffectiveNextNumber,
   expandPrefixTemplate,
   formatSerialPreview,
@@ -40,11 +47,17 @@ const CONTROLS = [
   'ledgerQuery',
   'ledgerSearchBtn',
   'ledgerResetBtn',
+  'fdName',
+  'fdAdapter',
+  'fdEmailTo',
+  'fdWebhookUrl',
+  'fdSaveBtn',
 ];
 
 let ctrlReady = false;
 let currentFormId = new URLSearchParams(location.search).get('form') || '';
 let currentState = null;
+let allowPrivateDeliveryUrls = false;
 let linePrefixTouched = false;
 let voidModalState = null;
 let confirmModalState = null;
@@ -755,6 +768,193 @@ $('ledgerResetBtn').addEventListener('click', () => {
 
 $('voidReason').addEventListener('input', () => clearFieldInvalid('voidReason'));
 
+function syncFormDeliveryFields() {
+  const adapter = $('fdAdapter').value;
+  $('fdEmailWrap').hidden = adapter !== 'email';
+  $('fdWebhookWrap').hidden = adapter !== 'webhook';
+}
+
+function renderFormDeliveryDests(destinations) {
+  const body = $('formDeliveryDestsBody');
+  body.replaceChildren();
+  const matching = filterDestinationsForForm(destinations, currentFormId);
+  if (!matching.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 6;
+    td.className = 'hint';
+    td.textContent = 'No delivery destinations match this form yet.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const d of matching) {
+    const tr = document.createElement('tr');
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'secondary small';
+    testBtn.textContent = 'Test';
+    testBtn.addEventListener('click', async () => {
+      testBtn.disabled = true;
+      setMsg($('fdMsg'), '', '');
+      try {
+        const res = await authFetch(`/api/admin/delivery/destinations/${d.id}/test`, { method: 'POST' });
+        const parsed = await parseApiResponse(res);
+        if (!parsed.ok || !parsed.isJson || !parsed.data?.job) {
+          setMsg($('fdMsg'), 'err', formatAdminApiError(parsed, 'Test delivery failed'));
+          return;
+        }
+        await refreshFormDelivery();
+        const j = parsed.data.job;
+        setMsg(
+          $('fdMsg'),
+          j.status === 'succeeded' ? 'ok' : 'err',
+          j.status === 'succeeded' ? `Test delivery to "${d.name}" succeeded.` : `Test delivery ${j.status}: ${j.lastError || 'failed'}.`,
+        );
+      } finally {
+        if (ctrlReady) testBtn.disabled = false;
+      }
+    });
+    actTd.append(testBtn);
+    tr.append(
+      cell(d.name),
+      cell(d.adapter, 'mono'),
+      cell(d.scopeType === 'org' ? 'org-wide' : 'this form', 'mono'),
+      cell(summarizeDestinationTarget(d), 'mono'),
+      pillCell(d.enabled ? 'enabled' : 'disabled', d.enabled ? 'green' : ''),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+function renderFormDeliveryJobs(jobs) {
+  const body = $('formDeliveryJobsBody');
+  body.replaceChildren();
+  if (!jobs.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.className = 'hint';
+    td.textContent = 'No deliveries recorded for this form yet.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const j of jobs) {
+    const tr = document.createElement('tr');
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    if (canRetryJob(j)) {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'secondary small';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', async () => {
+        retryBtn.disabled = true;
+        try {
+          const res = await authFetch(`/api/admin/delivery/jobs/${j.id}/retry`, { method: 'POST' });
+          const parsed = await parseApiResponse(res);
+          if (parsed.ok) {
+            await refreshFormDelivery();
+            setMsg($('fdMsg'), 'ok', `Delivery job #${j.id} queued for retry.`);
+          } else {
+            setMsg($('fdMsg'), 'err', formatAdminApiError(parsed, 'Retry failed'));
+          }
+        } finally {
+          if (ctrlReady) retryBtn.disabled = false;
+        }
+      });
+      actTd.append(retryBtn);
+    }
+    const target = j.entityType === 'submission' ? `record #${j.entityId}` : `dest #${j.entityId}`;
+    const details = [j.responseStatus != null ? `HTTP ${j.responseStatus}` : null, j.lastError || (j.status === 'succeeded' ? 'delivered' : null)]
+      .filter(Boolean)
+      .join(' · ');
+    tr.append(
+      cell(`#${j.id}`, 'mono'),
+      cell(`${j.destinationName} (${j.adapter})`),
+      cell(target, 'mono'),
+      cell(`${j.attempts}/${j.maxAttempts}`, 'mono'),
+      pillCell(j.status, jobStatusPillKind(j.status)),
+      cell(details || '—'),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+async function refreshFormDelivery() {
+  const [dRes, jRes] = await Promise.all([
+    authFetch('/api/admin/delivery/destinations'),
+    authFetch(`/api/admin/delivery/jobs?formId=${encodeURIComponent(currentFormId)}&limit=25`),
+  ]);
+  const [dParsed, jParsed] = await Promise.all([parseApiResponse(dRes), parseApiResponse(jRes)]);
+  if (dParsed.ok && dParsed.isJson) {
+    allowPrivateDeliveryUrls = Boolean(dParsed.data.allowPrivateUrls);
+    renderFormDeliveryDests(dParsed.data.destinations || []);
+  }
+  if (jParsed.ok && jParsed.isJson) {
+    renderFormDeliveryJobs(jParsed.data.jobs || []);
+  }
+}
+
+$('fdAdapter').addEventListener('change', () => syncFormDeliveryFields());
+
+$('formDeliveryForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!ctrlReady) return;
+  setMsg($('fdMsg'), '', '');
+  $('formDeliverySecretBanner').hidden = true;
+  for (const id of ['fdName', 'fdEmailTo', 'fdWebhookUrl']) clearFieldInvalid(id);
+
+  const adapter = $('fdAdapter').value;
+  const check = validateDestinationInput({
+    name: $('fdName').value,
+    adapter,
+    scopeType: 'form',
+    formId: currentFormId,
+    events: ['form.signed'],
+    allowPrivateUrls: allowPrivateDeliveryUrls,
+    config: adapter === 'email' ? { to: $('fdEmailTo').value } : { url: $('fdWebhookUrl').value },
+  });
+  if (!check.ok) {
+    const fieldMap = { destName: 'fdName', destEmailTo: 'fdEmailTo', destWebhookUrl: 'fdWebhookUrl' };
+    markFieldInvalid(fieldMap[check.field] || 'fdName');
+    setMsg($('fdMsg'), 'err', check.message);
+    return;
+  }
+
+  $('fdSaveBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/delivery/destinations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.destination) {
+      setMsg($('fdMsg'), 'err', formatAdminApiError(parsed, 'Failed to add destination'));
+      return;
+    }
+    $('fdName').value = '';
+    $('fdEmailTo').value = '';
+    $('fdWebhookUrl').value = '';
+    if (parsed.data.signingSecret) {
+      $('formDeliverySecretBanner').textContent = `Signing secret (copy once): ${parsed.data.signingSecret}`;
+      $('formDeliverySecretBanner').hidden = false;
+    }
+    await refreshFormDelivery();
+    setMsg($('fdMsg'), 'ok', `Added "${parsed.data.destination.name}" for ${currentFormId}.`);
+  } catch (err) {
+    if (!err.authRequired) setMsg($('fdMsg'), 'err', err.message);
+  } finally {
+    if (ctrlReady) $('fdSaveBtn').disabled = false;
+  }
+});
+
 $('voidModalForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!voidModalState || voidModalState.busy) return;
@@ -877,8 +1077,9 @@ async function init() {
 
     ctrlReady = true;
     setControlsEnabled(true);
+    syncFormDeliveryFields();
     const ok = await refreshControl({ resetLine: true });
-    if (ok) await refreshLedger();
+    if (ok) await Promise.all([refreshLedger(), refreshFormDelivery()]);
   } catch (err) {
     setMsg($('ctrlErr'), 'err', err.message || 'Failed to load form controls.');
   }

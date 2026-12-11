@@ -1,6 +1,6 @@
 services:
   web:
-    image: ghcr.io/fearjet44/ready-for-forms:0.1.21
+    image: ghcr.io/fearjet44/ready-for-forms:0.1.22
     restart: unless-stopped
     environment:
       PORT: "3000"
@@ -42,6 +42,12 @@ services:
       PIN_MAX_ATTEMPTS: "${PIN_MAX_ATTEMPTS:-5}"
       PIN_LOCKOUT_MINUTES: "${PIN_LOCKOUT_MINUTES:-15}"
       BATCH_PIN_MINUTES: "${BATCH_PIN_MINUTES:-60}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      DELIVERY_DOWNLOAD_TTL_MINUTES: "${DELIVERY_DOWNLOAD_TTL_MINUTES:-15}"
+      DELIVERY_POLL_MS: "${DELIVERY_POLL_MS:-5000}"
+      DELIVERY_MAX_ATTEMPTS: "${DELIVERY_MAX_ATTEMPTS:-5}"
+      WEBHOOK_ALLOW_PRIVATE_URLS: "${WEBHOOK_ALLOW_PRIVATE_URLS:-false}"
+      DELIVERY_WORKER_ENABLED: "${DELIVERY_WORKER_ENABLED:-true}"
     volumes:
       - ${APP_DATA_DIR:-.}/data/out:/data/out
     depends_on:

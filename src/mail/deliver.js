@@ -4,17 +4,19 @@ import nodemailer from 'nodemailer';
 
 const EMAIL = /^[^\s@,;<>"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 export const MAX_RECIPIENTS = 5;
+export const MAX_DELIVERY_RECIPIENTS = 10;
 export const RECIPIENTS_ERROR = `email to (one or more valid addresses, max ${MAX_RECIPIENTS})`;
 
 export const parseEmails = (s) =>
   (Array.isArray(s) ? s : String(s || '').split(/[,;\s]+/)).map((x) => String(x).trim()).filter(Boolean);
 
-/** "Email to": blank is allowed (download only); otherwise 1-5 valid addresses. */
-export function validateRecipients(raw, { required = false } = {}) {
+/** "Email to": blank is allowed (download only); otherwise 1-max valid addresses. */
+export function validateRecipients(raw, { required = false, max = MAX_RECIPIENTS } = {}) {
   const to = parseEmails(raw);
   const errors = [];
-  if (to.length > MAX_RECIPIENTS || to.some((x) => !EMAIL.test(x) || x.length > 254)) errors.push(RECIPIENTS_ERROR);
-  else if (required && to.length === 0) errors.push('email to');
+  if (to.length > max || to.some((x) => !EMAIL.test(x) || x.length > 254)) {
+    errors.push(max === MAX_RECIPIENTS ? RECIPIENTS_ERROR : `email to (one or more valid addresses, max ${max})`);
+  } else if (required && to.length === 0) errors.push('email to');
   return { to, errors };
 }
 
@@ -32,7 +34,22 @@ export const POSTMARK_ERRORS = {
 
 export class MailError extends Error {}
 
-export async function sendPostmark(cfg, { to, bcc, subject, text, filename, pdf }) {
+function normalizeAttachments(attachments, filename, pdf) {
+  if (Array.isArray(attachments)) {
+    return attachments.map((a) => ({
+      filename: a.filename,
+      content: Buffer.from(a.content),
+      contentType: a.contentType || 'application/octet-stream',
+    }));
+  }
+  if (pdf != null && filename) {
+    return [{ filename, content: Buffer.from(pdf), contentType: 'application/pdf' }];
+  }
+  return [];
+}
+
+export async function sendPostmark(cfg, { to, bcc, subject, text, filename, pdf, attachments }) {
+  const items = normalizeAttachments(attachments, filename, pdf);
   const r = await fetch('https://api.postmarkapp.com/email', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Postmark-Server-Token': cfg.postmarkToken },
@@ -43,7 +60,15 @@ export async function sendPostmark(cfg, { to, bcc, subject, text, filename, pdf 
       Subject: subject,
       TextBody: text,
       MessageStream: cfg.postmarkStream,
-      Attachments: [{ Name: filename, Content: pdf.toString('base64'), ContentType: 'application/pdf' }],
+      ...(items.length
+        ? {
+            Attachments: items.map((a) => ({
+              Name: a.filename,
+              Content: a.content.toString('base64'),
+              ContentType: a.contentType,
+            })),
+          }
+        : {}),
     }),
   });
   let j = {};
@@ -73,7 +98,8 @@ function mapSmtpError(err) {
   return new MailError('smtp error: SMTP send failed');
 }
 
-export async function sendSmtp(cfg, { to, bcc, subject, text, filename, pdf }) {
+export async function sendSmtp(cfg, { to, bcc, subject, text, filename, pdf, attachments }) {
+  const items = normalizeAttachments(attachments, filename, pdf);
   const transport = nodemailer.createTransport({
     host: cfg.smtp.host,
     port: cfg.smtp.port,
@@ -91,7 +117,7 @@ export async function sendSmtp(cfg, { to, bcc, subject, text, filename, pdf }) {
       ...(bcc && bcc.length ? { bcc: bcc.join(', ') } : {}),
       subject,
       text,
-      attachments: [{ filename, content: pdf, contentType: 'application/pdf' }],
+      attachments: items.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType })),
     });
     return { id: info.messageId };
   } catch (err) {

@@ -59,6 +59,7 @@ const HTML_PAGES = [
   '../public/configure/index.html',
   '../public/vault/index.html',
   '../public/vault/form.html',
+  '../public/delivery/index.html',
   '../public/builder/index.html',
   '../public/admin/index.html',
   '../public/records/index.html',

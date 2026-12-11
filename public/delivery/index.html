@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Delivery Destinations - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/">Ready 4 Forms</a>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <div class="title-row">
+        <div>
+          <div class="micro">Automated Dispatch &amp; Durable Outbox</div>
+          <h1>Delivery Destinations</h1>
+        </div>
+        <div class="actions">
+          <a href="/vault/"><button type="button" class="secondary">Forms Vault →</button></a>
+        </div>
+      </div>
+
+      <div id="deliveryErr" class="status err" role="alert" aria-live="assertive"></div>
+      <div id="deliveryInfo" class="hint" style="margin-bottom: 14px"></div>
+
+      <section class="card" id="destinationsCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Routing Rules</div>
+            <h2>Configured Destinations</h2>
+          </div>
+        </div>
+        <p class="hint">
+          Route signed forms and completed duty-assignment batches automatically to email recipients or HMAC-SHA256 signed webhooks. Failed deliveries retry with exponential backoff (30s → 2m → 10m → 30m → 2h) and can always be retried manually.
+        </p>
+
+        <div class="table-wrap">
+          <table class="admin-table" id="destinationsTable">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Adapter</th>
+                <th>Scope</th>
+                <th>Events</th>
+                <th>Target</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="destinationsBody"></tbody>
+          </table>
+        </div>
+        <div id="destTableMsg" class="status" role="status" aria-live="assertive"></div>
+
+        <h3 id="destFormHeading" style="margin-top: 20px; margin-bottom: 10px">Add delivery destination</h3>
+        <form id="destinationForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="destName">Destination name <span class="req">*</span></label>
+              <input id="destName" type="text" maxlength="80" placeholder="e.g. Ops Inbox or Zapier Intake" required disabled />
+            </div>
+            <div class="field">
+              <label for="destAdapter">Adapter</label>
+              <select id="destAdapter" disabled>
+                <option value="email">Email Recipients</option>
+                <option value="webhook">Signed Webhook</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="destScope">Scope</label>
+              <select id="destScope" disabled>
+                <option value="org">Org-wide (all forms / batches)</option>
+                <option value="form">Specific Form</option>
+                <option value="batch">Batches only</option>
+              </select>
+            </div>
+            <div class="field" id="destFormWrap" hidden>
+              <label for="destFormId">Target form</label>
+              <select id="destFormId" disabled></select>
+            </div>
+          </div>
+
+          <div class="fields" style="margin-top: 12px">
+            <div class="field">
+              <label>Trigger events</label>
+              <div class="actions">
+                <label class="check" for="destEventFormSigned">
+                  <input id="destEventFormSigned" type="checkbox" checked disabled />
+                  <span>form.signed</span>
+                </label>
+                <label class="check" for="destEventBatchCompleted">
+                  <input id="destEventBatchCompleted" type="checkbox" disabled />
+                  <span>batch.completed</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div id="emailConfigFields" class="fields" style="margin-top: 12px">
+            <div class="field" style="grid-column: 1 / -1">
+              <label for="destEmailTo">Recipients (1–10 addresses, comma or space separated) <span class="req">*</span></label>
+              <input id="destEmailTo" type="text" placeholder="ops@example.com, accounting@example.com" disabled />
+            </div>
+            <div class="field">
+              <label for="destSubjectPrefix">Subject prefix (optional)</label>
+              <input id="destSubjectPrefix" type="text" maxlength="80" placeholder="[OPS]" disabled />
+            </div>
+            <div class="field">
+              <label class="check" for="destAttachPdf" style="margin-top: 24px">
+                <input id="destAttachPdf" type="checkbox" checked disabled />
+                <span>Attach signed PDF / batch ZIP</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="webhookConfigFields" class="fields" style="margin-top: 12px" hidden>
+            <div class="field" style="grid-column: 1 / -1">
+              <label for="destWebhookUrl">Webhook URL <span class="req">*</span></label>
+              <input id="destWebhookUrl" type="url" maxlength="2048" placeholder="https://hooks.example.com/ready-for-forms" disabled />
+            </div>
+            <div class="field">
+              <label for="destWebhookTimeout">Timeout (ms, 1000–30000)</label>
+              <input id="destWebhookTimeout" type="text" inputmode="numeric" maxlength="5" value="10000" disabled />
+            </div>
+            <div class="field">
+              <label class="check" for="destIncludeValues" style="margin-top: 24px">
+                <input id="destIncludeValues" type="checkbox" checked disabled />
+                <span>Include structured field values JSON</span>
+              </label>
+            </div>
+            <div class="field">
+              <label class="check" for="destIncludeDownloadUrl" style="margin-top: 24px">
+                <input id="destIncludeDownloadUrl" type="checkbox" checked disabled />
+                <span>Include short-lived PDF/ZIP download URL</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="saveDestBtn" disabled>Save destination</button>
+            <button type="button" class="secondary" id="resetDestBtn" hidden disabled>Cancel edit</button>
+          </div>
+          <div id="destFormMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card" id="outboxCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Outbox Monitor &amp; Audit History</div>
+            <h2>Delivery Queue &amp; Log</h2>
+          </div>
+          <button type="button" class="secondary" id="refreshJobsBtn" disabled>Refresh</button>
+        </div>
+
+        <div class="kpi-grid" style="margin-bottom: 14px">
+          <div class="kpi-card">
+            <div class="micro">Pending</div>
+            <div class="kpi-val mono" id="kpiPending">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="micro">Succeeded</div>
+            <div class="kpi-val mono" id="kpiSucceeded">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="micro">Failed (Retrying)</div>
+            <div class="kpi-val mono" id="kpiFailed">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="micro">Dead</div>
+            <div class="kpi-val mono" id="kpiDead">0</div>
+          </div>
+        </div>
+
+        <form id="jobsFilterForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="jobsStatusFilter">Status</label>
+              <select id="jobsStatusFilter" disabled>
+                <option value="">All statuses</option>
+                <option value="pending">pending</option>
+                <option value="processing">processing</option>
+                <option value="succeeded">succeeded</option>
+                <option value="failed">failed</option>
+                <option value="dead">dead</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="jobsAdapterFilter">Adapter</label>
+              <select id="jobsAdapterFilter" disabled>
+                <option value="">All adapters</option>
+                <option value="email">email</option>
+                <option value="webhook">webhook</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="jobsFormFilter">Form</label>
+              <select id="jobsFormFilter" disabled>
+                <option value="">All forms / batches</option>
+              </select>
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="jobsSearchBtn" disabled>Filter</button>
+            <button type="button" class="secondary" id="jobsResetBtn" disabled>Reset</button>
+          </div>
+        </form>
+        <div id="jobsMsg" class="status" role="status" aria-live="assertive"></div>
+
+        <div class="table-wrap" style="margin-top: 14px">
+          <table class="admin-table" id="jobsTable">
+            <thead>
+              <tr>
+                <th>Job</th>
+                <th>Destination</th>
+                <th>Event</th>
+                <th>Target</th>
+                <th>Attempts</th>
+                <th>Status</th>
+                <th>Details</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="jobsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <div class="gate" id="secretModal" role="dialog" aria-modal="true" aria-labelledby="secretModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Webhook Signing Secret</div>
+        <h2 id="secretModalTitle">Copy your HMAC signing secret</h2>
+        <p class="hint" id="secretModalDesc">
+          Verify incoming requests by computing HMAC-SHA256 over <code>&lt;timestamp&gt;.&lt;raw_body&gt;</code> and comparing against <code>X-R4F-Signature: t=...,v1=...</code>. This secret is shown once.
+        </p>
+        <div class="serial-preview mono" id="secretModalValue" style="word-break: break-all"></div>
+        <div id="secretModalMsg" class="status" role="status" aria-live="assertive"></div>
+        <div class="actions" style="margin-top: 14px">
+          <button type="button" id="copySecretBtn">Copy secret</button>
+          <button type="button" class="secondary" id="closeSecretModalBtn">Done</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="gate" id="deleteDestModal" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle" hidden>
+      <div class="card">
+        <div class="micro">Remove Delivery Destination</div>
+        <h2 id="deleteModalTitle">Delete destination?</h2>
+        <p class="hint" id="deleteModalDesc"></p>
+        <form id="deleteDestForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div id="deleteModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="deleteModalSubmitBtn" class="danger">Delete destination</button>
+            <button type="button" class="secondary" id="deleteModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="/delivery/delivery.js"></script>
+  </body>
+</html>

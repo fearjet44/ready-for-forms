@@ -26,13 +26,19 @@ const httpError = (status, message, extra = {}) => Object.assign(new Error(messa
  *
  * `stamp` is injectable so tests can make stamping fail after a serial was issued.
  */
-export function createBatchService({ repo, limits, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
+export function createBatchService({ repo, limits, deliveryService = null, logger = console, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
   const scope = { scope: BATCH_SCOPE, ...DOCUMENT_SCOPES[BATCH_SCOPE] };
 
   async function batchOr404(batchId) {
     const batch = await repo.getBatch(batchId);
     if (!batch) throw httpError(404, 'Batch not found');
     return batch;
+  }
+
+  function requireMutable(batch) {
+    if (batch.completedAt != null) {
+      throw httpError(409, 'This batch has been completed and locked', { code: 'batch_completed' });
+    }
   }
 
   async function documentOr404(batchId, documentId) {
@@ -72,6 +78,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
     /** Validate and store one uploaded PDF. Rejections are audited (without the file name). */
     async upload(batchId, { filename, bytes, actorUserId = null, via = null }) {
       const batch = await batchOr404(batchId);
+      requireMutable(batch);
       const name = cleanFilename(filename);
       const reject = async (err) => {
         await repo.appendAudit({
@@ -137,6 +144,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
      */
     async setSignature(batchId, { signerProfileId, signerName, signature, useSaved = false, saveToProfile = false, actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
+      requireMutable(batch);
       let profile = signerProfileId ? await repo.getSignerProfile(Number(signerProfileId)) : null;
       if (signerProfileId && !profile) throw httpError(404, 'Signer profile not found');
       if (!profile) {
@@ -158,16 +166,21 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
 
     async setPlacement(batchId, placement, { actorUserId = null } = {}) {
       const batch = await batchOr404(batchId);
+      requireMutable(batch);
       return repo.setBatchPlacement(batch.id, normalizePlacement(placement), { actorUserId });
     },
 
     /** Per-document adjustment; `null` goes back to the batch placement. */
     async setDocumentPlacement(batchId, documentId, placement, { actorUserId = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
       const doc = await documentOr404(batchId, documentId);
       return repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement), { actorUserId });
     },
 
     async skip(batchId, documentId, { actorUserId = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
       const doc = await documentOr404(batchId, documentId);
       return repo.skipBatchDocument(doc.id, { actorUserId });
     },
@@ -215,6 +228,7 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
       const batch = await batchOr404(batchId);
       let doc = await documentOr404(batchId, documentId);
       if (doc.status === 'signed') return { document: doc, alreadySigned: true };
+      requireMutable(batch);
       if (!batch.hasSignature) throw httpError(409, 'Add the signature before signing');
 
       let use = effectivePlacement(batch, doc);
@@ -327,6 +341,40 @@ export function createBatchService({ repo, limits, stamp = stampDocument, clock 
         }
       }
       return { filename, chunks: chunks(), counts: { signed: signed.length, total: documents.length } };
+    },
+
+    /**
+     * Lock a completed batch (at least one signed document, none currently signing) and enqueue
+     * `batch.completed` deliveries to configured destinations. `redeliver: true` enqueues a fresh
+     * delivery pass on an already-completed batch.
+     */
+    async complete(batchId, { actorUserId = null, baseUrl = '', redeliver = false } = {}) {
+      let batch = await batchOr404(batchId);
+      if (batch.completedAt && !redeliver) {
+        return { batch, alreadyCompleted: true, deliveries: [] };
+      }
+      let triggerKey = 'complete';
+      let alreadyCompleted = Boolean(batch.completedAt);
+      if (!batch.completedAt) {
+        const res = await repo.completeBatch(batch.id, { completedAt: clock().toISOString(), completedBy: actorUserId });
+        batch = res.batch;
+        alreadyCompleted = res.alreadyCompleted;
+        if (alreadyCompleted && !redeliver) {
+          return { batch, alreadyCompleted: true, deliveries: [] };
+        }
+      }
+      if (alreadyCompleted && redeliver) {
+        triggerKey = `redeliver:${clock().getTime()}:${Math.random().toString(36).slice(2, 8)}`;
+      }
+      let deliveries = [];
+      if (deliveryService) {
+        try {
+          deliveries = await deliveryService.enqueueBatchCompleted({ batchId: batch.id, actorUserId, baseUrl, triggerKey });
+        } catch (err) {
+          logger?.warn?.(`[delivery] enqueue batch.completed failed for batch ${batch.id}: ${err.message}`);
+        }
+      }
+      return { batch, alreadyCompleted, deliveries };
     },
   };
 

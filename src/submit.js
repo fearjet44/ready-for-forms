@@ -115,6 +115,9 @@ export async function submitForm({
   config,
   repo = null,
   registry = null,
+  deliveryService = null,
+  baseUrl = '',
+  logger = console,
   send,
   actorUserId = null,
   signerName = null,
@@ -321,6 +324,20 @@ export async function submitForm({
           : {}),
       },
     });
+  }
+
+  if (deliveryService && submission) {
+    try {
+      await deliveryService.enqueueFormSigned({
+        submissionId: submission.id,
+        formId: form.def.id,
+        serial: serial?.formatted ?? submission.serial ?? null,
+        actorUserId,
+        baseUrl,
+      });
+    } catch (err) {
+      logger?.warn?.(`[delivery] enqueue form.signed failed for submission ${submission.id}: ${err.message}`);
+    }
   }
 
   return {

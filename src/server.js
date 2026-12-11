@@ -8,6 +8,7 @@ import { createAuthService } from './auth/service.js';
 import { bootstrapAdminIfEmpty } from './auth/bootstrap.js';
 import { createServer } from './app.js';
 import { createBatchService } from './batch/service.js';
+import { createDeliveryService } from './delivery/service.js';
 import { createBotActions } from './bot/actions.js';
 import { createBotApp } from './bot/routes.js';
 
@@ -28,7 +29,12 @@ await registry.verifyTemplates();
 const authService = createAuthService({ repo, config });
 await bootstrapAdminIfEmpty({ repo, authService, config });
 
-const server = createServer({ config, registry, repo, authService });
+const deliveryService = createDeliveryService({ repo, registry, config });
+if (config.delivery?.workerEnabled !== false) {
+  deliveryService.startWorker();
+}
+
+const server = createServer({ config, registry, repo, authService, deliveryService });
 server.listen(config.port, config.host, () => {
   console.log(
     `[ready-for-forms] listening on ${config.host}:${config.port} | forms: ${registry.ids().join(', ')} | ` +
@@ -48,6 +54,7 @@ if (config.bot.enabled) {
 
 function shutdown(signal) {
   console.log(`[ready-for-forms] ${signal}, shutting down`);
+  deliveryService.stopWorker();
   const closeMain = new Promise((resolve) => server.close(resolve));
   const closeBot = botServer ? new Promise((resolve) => botServer.close(resolve)) : Promise.resolve();
   Promise.all([closeMain, closeBot]).finally(() => repo.close().finally(() => process.exit(0)));

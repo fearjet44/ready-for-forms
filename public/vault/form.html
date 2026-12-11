@@ -272,6 +272,81 @@
           </table>
         </div>
       </section>
+
+      <section class="card" id="formDeliveryCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Automated Delivery</div>
+            <h2>Delivery Destinations</h2>
+          </div>
+          <a href="/delivery/"><button type="button" class="secondary">Open All Destinations →</button></a>
+        </div>
+        <p class="hint">
+          Signed submissions of this form automatically dispatch to matching form-scoped and org-wide destinations below.
+        </p>
+        <div class="table-wrap">
+          <table class="admin-table" id="formDeliveryDestsTable">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Adapter</th>
+                <th>Scope</th>
+                <th>Target</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="formDeliveryDestsBody"></tbody>
+          </table>
+        </div>
+        <div id="formDeliverySecretBanner" class="serial-preview mono" hidden style="word-break: break-all"></div>
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Add destination for this form</h3>
+        <form id="formDeliveryForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="fdName">Destination name <span class="req">*</span></label>
+              <input id="fdName" type="text" maxlength="80" placeholder="e.g. MX Desk Inbox or ERP Webhook" required disabled />
+            </div>
+            <div class="field">
+              <label for="fdAdapter">Adapter</label>
+              <select id="fdAdapter" disabled>
+                <option value="email">Email Recipients</option>
+                <option value="webhook">Signed Webhook</option>
+              </select>
+            </div>
+            <div class="field" id="fdEmailWrap">
+              <label for="fdEmailTo">Email recipients <span class="req">*</span></label>
+              <input id="fdEmailTo" type="text" placeholder="mx@example.com, ops@example.com" disabled />
+            </div>
+            <div class="field" id="fdWebhookWrap" hidden>
+              <label for="fdWebhookUrl">Webhook URL <span class="req">*</span></label>
+              <input id="fdWebhookUrl" type="url" maxlength="2048" placeholder="https://hooks.example.com/form" disabled />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="fdSaveBtn" disabled>Add form destination</button>
+          </div>
+          <div id="fdMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Recent deliveries for this form</h3>
+        <div class="table-wrap">
+          <table class="admin-table" id="formDeliveryJobsTable">
+            <thead>
+              <tr>
+                <th>Job</th>
+                <th>Destination</th>
+                <th>Record</th>
+                <th>Attempts</th>
+                <th>Status</th>
+                <th>Details</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="formDeliveryJobsBody"></tbody>
+          </table>
+        </div>
+      </section>
     </main>
 
     <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" hidden>

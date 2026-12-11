@@ -81,6 +81,32 @@ export function loadBotConfig(env = process.env) {
   };
 }
 
+export function loadDeliveryConfig(env = process.env) {
+  const rawPublicUrl = String(env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  let publicUrl = '';
+  if (rawPublicUrl) {
+    try {
+      const parsed = new URL(rawPublicUrl);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        publicUrl = `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname}`.replace(/\/+$/, '');
+      }
+    } catch {
+      publicUrl = '';
+    }
+  }
+  const ttlRaw = Math.floor(positive(env.DELIVERY_DOWNLOAD_TTL_MINUTES, 15));
+  const pollRaw = Math.floor(positive(env.DELIVERY_POLL_MS, 5000));
+  const attemptsRaw = Math.floor(positive(env.DELIVERY_MAX_ATTEMPTS, 5));
+  return {
+    publicUrl,
+    downloadTtlMinutes: Math.min(Math.max(ttlRaw, 1), 1440),
+    pollIntervalMs: Math.min(Math.max(pollRaw, 250), 300_000),
+    maxAttempts: Math.min(Math.max(attemptsRaw, 1), 20),
+    allowPrivateUrls: parseBool(env.WEBHOOK_ALLOW_PRIVATE_URLS, false),
+    workerEnabled: parseBool(env.DELIVERY_WORKER_ENABLED, true),
+  };
+}
+
 /**
  * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ADMIN_PASSWORD,
  * DATABASE_URL) are only ever read from the environment.
@@ -115,6 +141,7 @@ export function loadConfig(env = process.env) {
     auth: loadAuthConfig(env),
     batch: loadBatchConfig(env),
     bot: loadBotConfig(env),
+    delivery: loadDeliveryConfig(env),
   };
 
   const missing = [];

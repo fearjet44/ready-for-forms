@@ -184,6 +184,23 @@ export const REPOSITORY_METHODS = [
   'operatorPromoteAdmin',
   'getAppSetting',
   'setAppSetting',
+  'completeBatch',
+  'createDeliveryDestination',
+  'getDeliveryDestination',
+  'listDeliveryDestinations',
+  'updateDeliveryDestination',
+  'deleteDeliveryDestination',
+  'enqueueDeliveryJob',
+  'getDeliveryJob',
+  'listDeliveryJobs',
+  'getDeliveryJobCounts',
+  'claimDueDeliveryJobs',
+  'claimDeliveryJobById',
+  'completeDeliveryJob',
+  'retryDeliveryJob',
+  'createDeliveryDownloadToken',
+  'consumeDeliveryDownloadToken',
+  'deleteExpiredDeliveryDownloadTokens',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
@@ -194,6 +211,10 @@ export const OPEN_SUBMISSION_STATUSES = ['draft', 'in_progress'];
 export const SERIAL_STATUSES = ['issued', 'void'];
 export const MAX_VOID_REASON_LENGTH = 500;
 export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped'];
+export const DELIVERY_ADAPTERS = Object.freeze(['email', 'webhook']);
+export const DELIVERY_SCOPE_TYPES = Object.freeze(['org', 'form', 'batch']);
+export const DELIVERY_EVENT_TYPES = Object.freeze(['form.signed', 'batch.completed']);
+export const DELIVERY_JOB_STATUSES = Object.freeze(['pending', 'processing', 'succeeded', 'failed', 'dead']);
 
 /** Batch document columns without the PDF blobs, joined with the document's issued serial (if any). */
 export const DOC_SELECT = `SELECT d.id, d.batch_id, d.position, d.filename, d.original_sha256, d.original_size, d.page_count,
@@ -203,7 +224,7 @@ export const DOC_SELECT = `SELECT d.id, d.batch_id, d.position, d.filename, d.or
 
 /** Batch columns without the signature blob, plus per-status document counts. */
 export const BATCH_SELECT = `SELECT b.id, b.kind, b.serial_scope, b.timezone, b.signer_profile_id, b.signer_name, b.signature_sha256,
-    b.placement, b.created_by, b.created_at, b.updated_at,
+    b.placement, b.created_by, b.completed_at, b.completed_by, b.created_at, b.updated_at,
     (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id) AS n_total,
     (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id AND d.status = 'signed') AS n_signed,
     (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id AND d.status = 'skipped') AS n_skipped,
@@ -303,6 +324,8 @@ export const mapBatch = (r) =>
     signatureSha256: r.signature_sha256 ?? null,
     placement: toJsonOrNull(r.placement),
     createdBy: toNum(r.created_by),
+    completedAt: toIso(r.completed_at),
+    completedBy: toNum(r.completed_by),
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
     counts: {
@@ -601,4 +624,68 @@ export const mapAppSetting = (r) =>
     value: toJson(r.value),
     updatedBy: toNum(r.updated_by),
     updatedAt: toIso(r.updated_at),
+  };
+
+export const mapDeliveryDestination = (r) =>
+  r && {
+    id: Number(r.id),
+    name: r.name,
+    adapter: r.adapter,
+    scopeType: r.scope_type,
+    formId: r.form_id ?? null,
+    events: toJson(r.events),
+    enabled: Boolean(r.enabled),
+    config: toJson(r.config),
+    hasSecret: Boolean(r.secret_encrypted),
+    secretHint: r.secret_hint ?? null,
+    createdBy: toNum(r.created_by),
+    updatedBy: toNum(r.updated_by),
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+
+export const mapDeliveryDestinationWithSecret = (r) =>
+  r && {
+    ...mapDeliveryDestination(r),
+    secretEncrypted: r.secret_encrypted ?? null,
+  };
+
+export const mapDeliveryJob = (r) =>
+  r && {
+    id: Number(r.id),
+    destinationId: toNum(r.destination_id),
+    destinationName: r.destination_name,
+    adapter: r.adapter,
+    eventType: r.event_type,
+    entityType: r.entity_type,
+    entityId: toNum(r.entity_id),
+    formId: r.form_id ?? null,
+    idempotencyKey: r.idempotency_key,
+    status: r.status,
+    attempts: Number(r.attempts ?? 0),
+    maxAttempts: Number(r.max_attempts ?? 5),
+    nextAttemptAt: toIso(r.next_attempt_at),
+    lockedAt: toIso(r.locked_at),
+    lockedBy: r.locked_by ?? null,
+    completedAt: toIso(r.completed_at),
+    lastError: r.last_error ?? null,
+    responseStatus: toNum(r.response_status),
+    externalId: r.external_id ?? null,
+    payloadMeta: toJson(r.payload_meta),
+    createdBy: toNum(r.created_by),
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+
+export const mapDeliveryDownloadToken = (r) =>
+  r && {
+    id: Number(r.id),
+    tokenSha256: r.token_sha256,
+    jobId: toNum(r.job_id),
+    entityType: r.entity_type,
+    entityId: Number(r.entity_id),
+    expiresAt: toIso(r.expires_at),
+    downloadCount: Number(r.download_count ?? 0),
+    lastDownloadedAt: toIso(r.last_downloaded_at),
+    createdAt: toIso(r.created_at),
   };

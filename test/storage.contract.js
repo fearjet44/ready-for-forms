@@ -1389,5 +1389,195 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal((await repo.verifyAuditChain()).ok, true);
       });
     });
+
+    describe('delivery destinations, outbox jobs, download tokens, and batch completion', () => {
+      it('manages destinations (without leaking secrets), outbox jobs, stale claim recovery, retry, download tokens, and batch locking', async () => {
+        const admin = await repo.createUser({ email: 'deliv-admin@example.com', displayName: 'Deliv Admin', role: 'admin' });
+        await repo.upsertForm({ id: 'deliv-form', title: 'Delivery Form', version: 1, templateSha256: 'e'.repeat(64) });
+
+        // Destination CRUD & secret isolation
+        const emailDest = await repo.createDeliveryDestination({
+          name: 'Ops Mail',
+          adapter: 'email',
+          scopeType: 'org',
+          events: ['form.signed', 'batch.completed'],
+          enabled: true,
+          config: { to: ['ops@example.com'] },
+          actorUserId: admin.id,
+        });
+        assert.equal(emailDest.hasSecret, false);
+
+        const hookDest = await repo.createDeliveryDestination({
+          name: 'Form Webhook',
+          adapter: 'webhook',
+          scopeType: 'form',
+          formId: 'deliv-form',
+          events: ['form.signed'],
+          enabled: true,
+          config: { url: 'https://hooks.example.com/ingest' },
+          secretEncrypted: 'v1:encrypted-blob',
+          secretHint: '…1234',
+          actorUserId: admin.id,
+        });
+        assert.equal(hookDest.hasSecret, true);
+        assert.equal(hookDest.secretHint, '…1234');
+        assert.equal('secretEncrypted' in hookDest, false);
+
+        const withSec = await repo.getDeliveryDestination(hookDest.id, { includeSecret: true });
+        assert.equal(withSec.secretEncrypted, 'v1:encrypted-blob');
+        assert.equal((await repo.getDeliveryDestination(hookDest.id)).secretEncrypted, undefined);
+
+        const batchTargets = await repo.listDeliveryDestinations({ enabledOnly: true, eventType: 'batch.completed' });
+        assert.deepEqual(batchTargets.map((d) => d.id), [emailDest.id]);
+
+        const updatedHook = await repo.updateDeliveryDestination(hookDest.id, {
+          name: 'Form Webhook v2',
+          enabled: false,
+          actorUserId: admin.id,
+        });
+        assert.equal(updatedHook.name, 'Form Webhook v2');
+        assert.equal(updatedHook.enabled, false);
+        assert.equal((await repo.listDeliveryDestinations({ enabledOnly: true })).length, 1);
+
+        // Idempotent job enqueue + claim + stale lock recovery + dead + retry
+        const first = await repo.enqueueDeliveryJob({
+          destinationId: emailDest.id,
+          destinationName: emailDest.name,
+          adapter: 'email',
+          eventType: 'form.signed',
+          entityType: 'submission',
+          entityId: 42,
+          formId: 'deliv-form',
+          idempotencyKey: 'form.signed:42:dest:' + emailDest.id,
+          maxAttempts: 3,
+          payloadMeta: { submissionId: 42 },
+          createdBy: admin.id,
+        });
+        assert.equal(first.created, true);
+        assert.equal(first.job.status, 'pending');
+
+        const dup = await repo.enqueueDeliveryJob({
+          destinationId: emailDest.id,
+          destinationName: emailDest.name,
+          adapter: 'email',
+          eventType: 'form.signed',
+          entityType: 'submission',
+          entityId: 42,
+          formId: 'deliv-form',
+          idempotencyKey: 'form.signed:42:dest:' + emailDest.id,
+        });
+        assert.equal(dup.created, false);
+        assert.equal(dup.job.id, first.job.id);
+
+        const t0 = new Date(Date.now() + 5000);
+        const claimed = await repo.claimDueDeliveryJobs({ limit: 5, workerId: 'w1', now: t0.toISOString(), staleBefore: new Date(t0.getTime() - 300_000).toISOString() });
+        assert.equal(claimed.length, 1);
+        assert.equal(claimed[0].status, 'processing');
+        assert.equal(claimed[0].attempts, 1);
+
+        // Stale claim recovery when locked_at <= staleBefore
+        const tFuture = new Date(t0.getTime() + 600_000);
+        const recovered = await repo.claimDueDeliveryJobs({
+          limit: 5,
+          workerId: 'w2',
+          now: tFuture.toISOString(),
+          staleBefore: new Date(tFuture.getTime() - 300_000).toISOString(),
+        });
+        assert.equal(recovered.length, 1);
+        assert.equal(recovered[0].attempts, 2);
+        assert.equal(recovered[0].lockedBy, 'w2');
+
+        // Future nextAttemptAt skipped until due
+        const nextRetry = new Date(tFuture.getTime() + 60_000).toISOString();
+        const failed = await repo.completeDeliveryJob(recovered[0].id, {
+          status: 'failed',
+          nextAttemptAt: nextRetry,
+          lastError: 'HTTP 503',
+          responseStatus: 503,
+        });
+        assert.equal(failed.status, 'failed');
+        const notDueYet = await repo.claimDueDeliveryJobs({ limit: 5, workerId: 'w2', now: tFuture.toISOString() });
+        assert.equal(notDueYet.length, 0);
+
+        const dead = await repo.completeDeliveryJob(failed.id, {
+          status: 'dead',
+          completedAt: tFuture.toISOString(),
+          lastError: 'HTTP 400',
+          responseStatus: 400,
+        });
+        assert.equal(dead.status, 'dead');
+
+        const retried = await repo.retryDeliveryJob(dead.id, { now: tFuture.toISOString(), actorUserId: admin.id });
+        assert.equal(retried.status, 'pending');
+        assert.equal(retried.lastError, null);
+        assert.equal(retried.maxAttempts, 3);
+
+        const counts = await repo.getDeliveryJobCounts({ formId: 'deliv-form' });
+        assert.equal(counts.pending, 1);
+        assert.equal(counts.total, 1);
+
+        // Mark succeeded -> retry rejected 409
+        const claimedAgain = await repo.claimDeliveryJobById(retried.id, { workerId: 'w3', now: tFuture.toISOString() });
+        assert.equal(claimedAgain.attempts, 3);
+        const done = await repo.completeDeliveryJob(retried.id, { status: 'succeeded', completedAt: tFuture.toISOString(), responseStatus: 200 });
+        assert.equal(done.status, 'succeeded');
+        await assert.rejects(repo.retryDeliveryJob(done.id, { actorUserId: admin.id }), (e) => e.status === 409);
+
+        // Download tokens
+        const unexpired = new Date(tFuture.getTime() + 900_000).toISOString();
+        const expired = new Date(tFuture.getTime() - 10_000).toISOString();
+        await repo.createDeliveryDownloadToken({ tokenSha256: '1'.repeat(64), jobId: done.id, entityType: 'submission', entityId: 42, expiresAt: unexpired });
+        await repo.createDeliveryDownloadToken({ tokenSha256: '2'.repeat(64), jobId: done.id, entityType: 'submission', entityId: 42, expiresAt: expired });
+        const hit = await repo.consumeDeliveryDownloadToken('1'.repeat(64), { now: tFuture.toISOString() });
+        assert.equal(hit.downloadCount, 1);
+        assert.equal(await repo.consumeDeliveryDownloadToken('2'.repeat(64), { now: tFuture.toISOString() }), null);
+        assert.equal(await repo.deleteExpiredDeliveryDownloadTokens({ now: tFuture.toISOString() }), 1);
+
+        // Deleting destination keeps job history with destinationId = null
+        assert.equal(await repo.deleteDeliveryDestination(hookDest.id, { actorUserId: admin.id }), true);
+        assert.equal(await repo.deleteDeliveryDestination(hookDest.id, { actorUserId: admin.id }), false);
+
+        // Batch completion checks
+        const batch = await repo.createBatch({ serialScope: 'DA', createdBy: admin.id });
+        await assert.rejects(repo.completeBatch(batch.id, { completedBy: admin.id }), (e) => e.code === 'no_signed_documents');
+        const bDoc = await repo.addBatchDocument({
+          batchId: batch.id,
+          filename: 'letter.pdf',
+          pdf: Buffer.from('%PDF-1.4\n'),
+          sha256: 'a'.repeat(64),
+          pageCount: 1,
+          maxDocuments: 50,
+          maxTotalBytes: 50_000_000,
+        });
+        const claimB = await repo.claimDocumentSerial({
+          documentId: bDoc.id,
+          scope: 'DA',
+          prefix: 'DA-',
+          padding: 4,
+          startNumber: 1,
+          claimedAt: tFuture.toISOString(),
+          staleBefore: t0.toISOString(),
+          issuedBy: admin.id,
+        });
+        await repo.completeDocumentSigning({
+          documentId: bDoc.id,
+          serialId: claimB.serial.id,
+          signedPdf: Buffer.from('%PDF-1.4\nsigned\n'),
+          signedSha256: 'b'.repeat(64),
+          signedAt: tFuture.toISOString(),
+          signerName: 'Deliv Admin',
+          signatureSha256: 'c'.repeat(64),
+          placement: { page: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.1 },
+          actorUserId: admin.id,
+        });
+        const completed1 = await repo.completeBatch(batch.id, { completedAt: tFuture.toISOString(), completedBy: admin.id });
+        assert.equal(completed1.alreadyCompleted, false);
+        assert.ok(completed1.batch.completedAt);
+        const completed2 = await repo.completeBatch(batch.id, { completedAt: tFuture.toISOString(), completedBy: admin.id });
+        assert.equal(completed2.alreadyCompleted, true);
+
+        assert.equal((await repo.verifyAuditChain()).ok, true);
+      });
+    });
   });
 }

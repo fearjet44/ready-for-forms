@@ -356,6 +356,8 @@ export async function signStage({
   config,
   repo,
   registry = null,
+  deliveryService = null,
+  baseUrl = '',
   logger = null,
   send,
   actorUserId = null,
@@ -593,6 +595,20 @@ export async function signStage({
     });
   }
 
+  if (reachesEnd && deliveryService) {
+    try {
+      await deliveryService.enqueueFormSigned({
+        submissionId: instance.id,
+        formId: def.id,
+        serial: serial?.formatted ?? submission?.serial ?? null,
+        actorUserId,
+        baseUrl,
+      });
+    } catch (err) {
+      logger?.warn?.(`[delivery] enqueue form.signed failed for submission ${instance.id}: ${err.message}`);
+    }
+  }
+
   const allSignatures = await repo.listSubmissionSignatures(instance.id);
   return {
     status: result?.error ? 502 : 200,
@@ -625,6 +641,8 @@ export async function skipStage({
   body,
   repo,
   registry = null,
+  deliveryService = null,
+  baseUrl = '',
   logger = null,
   actorUserId = null,
   actorRole = null,
@@ -762,6 +780,19 @@ export async function skipStage({
 
   const finalPdf = cascade.lastPdf || pdf;
   const finalPdfSha = cascade.lastPdfSha || pdfSha256;
+  if (reachesEnd && deliveryService) {
+    try {
+      await deliveryService.enqueueFormSigned({
+        submissionId: instance.id,
+        formId: def.id,
+        serial: serial?.formatted ?? recorded?.submission?.serial ?? null,
+        actorUserId,
+        baseUrl,
+      });
+    } catch (err) {
+      logger?.warn?.(`[delivery] enqueue form.signed failed for submission ${instance.id}: ${err.message}`);
+    }
+  }
   const allSignatures = await repo.listSubmissionSignatures(instance.id);
   return {
     status: 200,

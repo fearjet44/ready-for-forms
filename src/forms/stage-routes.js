@@ -1,4 +1,5 @@
 import { json, pdf } from '../http.js';
+import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { createDraft, instanceDetail, renderInstancePreview, signStage, skipStage, updateDraft } from './stages-service.js';
 import { resolveInstanceStages, supportsInstances } from './stages.js';
 
@@ -6,7 +7,7 @@ const ID = '(\\d{1,12})';
 const FORM = '([a-z0-9-]+)';
 
 /** Multi-stage form instance routes (drafts, stage signing, discard) plus admin submission void. */
-export function stageRoutes({ config, repo, registry, requireAuth, send, auth, limitSubmit, logger = console }) {
+export function stageRoutes({ config, repo, registry, deliveryService = null, requireAuth, send, auth, limitSubmit, logger = console }) {
   const formRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read'] })(fn);
   const formEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
@@ -80,7 +81,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
     [
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances$`),
-      formEdit(async ({ body, ip, auth: sessionAuth }, [id]) => {
+      formEdit(async ({ req, body, ip, auth: sessionAuth }, [id]) => {
         const form = stagedForm(id);
         const { instance } = await createDraft({ form, body, repo, registry, actorUserId: sessionAuth.user.id });
         if (body?.sign !== true) {
@@ -95,6 +96,8 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
           config,
           repo,
           registry,
+          deliveryService,
+          baseUrl: resolveRequestBaseUrl(req, config),
           logger,
           send,
           actorUserId: sessionAuth.user.id,
@@ -130,7 +133,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
     [
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/stages/([a-z0-9][a-z0-9_-]*)/sign$`),
-      formEdit(async ({ body, ip, auth: sessionAuth }, [id, instanceId, stageId]) => {
+      formEdit(async ({ req, body, ip, auth: sessionAuth }, [id, instanceId, stageId]) => {
         const form = stagedForm(id);
         if (limitSubmit(ip)) return json(429, { error: 'Too many submissions' });
         const out = await signStage({
@@ -141,6 +144,8 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
           config,
           repo,
           registry,
+          deliveryService,
+          baseUrl: resolveRequestBaseUrl(req, config),
           logger,
           send,
           actorUserId: sessionAuth.user.id,
@@ -154,7 +159,7 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
     [
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/stages/([a-z0-9][a-z0-9_-]*)/skip$`),
-      formEdit(async ({ body, ip, auth: sessionAuth }, [id, instanceId, stageId]) => {
+      formEdit(async ({ req, body, ip, auth: sessionAuth }, [id, instanceId, stageId]) => {
         const form = stagedForm(id);
         if (limitSubmit(ip)) return json(429, { error: 'Too many submissions' });
         const out = await skipStage({
@@ -164,6 +169,8 @@ export function stageRoutes({ config, repo, registry, requireAuth, send, auth, l
           body,
           repo,
           registry,
+          deliveryService,
+          baseUrl: resolveRequestBaseUrl(req, config),
           logger,
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,

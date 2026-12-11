@@ -18,6 +18,8 @@ import { stageRoutes } from './forms/stage-routes.js';
 import { getFormSerialControlState, getOrgSerialSettings } from './forms/serial-settings.js';
 import { techLogRoutes } from './forms/tech-log-routes.js';
 import { vaultRoutes } from './forms/vault-routes.js';
+import { deliveryRoutes, resolveRequestBaseUrl } from './delivery/routes.js';
+import { createDeliveryService } from './delivery/service.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
 import { recordsRoutes } from './records/routes.js';
@@ -49,7 +51,18 @@ const STATIC_TYPES = {
  * Build the request handler. Dependencies are injected so tests can run the whole HTTP
  * surface with an in-memory repository; `send` overrides the mail transport.
  */
-export function createApp({ config, registry, repo = null, send, logger = console, batchService, authService }) {
+export function createApp({
+  config,
+  registry,
+  repo = null,
+  send,
+  logger = console,
+  batchService,
+  authService,
+  deliveryService,
+  fetchImpl,
+  dnsLookup,
+}) {
   const hits = new Map(); // key -> [timestamps]
   const limited = (key, max) => {
     const now = Date.now();
@@ -60,7 +73,8 @@ export function createApp({ config, registry, repo = null, send, logger = consol
   };
   const recentCount = (key) => (hits.get(key) || []).filter((t) => Date.now() - t < WINDOW_MS).length;
   const auth = authService || (repo ? createAuthService({ repo, config }) : null);
-  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch }) : null);
+  const delivery = deliveryService || (repo ? createDeliveryService({ repo, registry, config, send, fetchImpl, dnsLookup, logger }) : null);
+  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger }) : null);
 
   const recordAdminCreateRejection = async ({ req, url, status, code, actorUserId = null, writeAudit = false }) => {
     if (req.method !== 'POST' || url.pathname !== '/api/admin/users') return;
@@ -236,7 +250,7 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     [
       'POST',
       /^\/api\/forms\/([a-z0-9-]+)\/submit$/,
-      formEdit(async ({ body, ip, auth: sessionAuth }, [id]) => {
+      formEdit(async ({ req, body, ip, auth: sessionAuth }, [id]) => {
         const form = registry.get(id);
         if (limited('ok:' + ip, MAX_SUBMITS)) return json(429, { error: 'Too many submissions' });
         const out = await submitForm({
@@ -245,6 +259,9 @@ export function createApp({ config, registry, repo = null, send, logger = consol
           config,
           repo,
           registry,
+          deliveryService: delivery,
+          baseUrl: resolveRequestBaseUrl(req, config),
+          logger,
           send,
           actorUserId: sessionAuth.user.id,
           signerName: sessionAuth.user.displayName,
@@ -260,8 +277,9 @@ export function createApp({ config, registry, repo = null, send, logger = consol
     ...(repo ? vaultRoutes({ config, repo, registry, requireAuth }) : []),
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
     ...builderRoutes({ config, registry, repo, requireAuth }),
-    ...stageRoutes({ config, repo, registry, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
+    ...stageRoutes({ config, repo, registry, deliveryService: delivery, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...techLogRoutes({ repo, registry, requireAuth }),
+    ...(repo ? deliveryRoutes({ config, repo, registry, deliveryService: delivery, requireAuth }) : []),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 
@@ -314,8 +332,21 @@ export function createApp({ config, registry, repo = null, send, logger = consol
 }
 
 /** http.Server with config/registry defaults, for server.js and tests. */
-export function createServer({ config = loadConfig(), registry = loadRegistry(config.formsDir), repo = null, send, logger, batchService, authService } = {}) {
-  return http.createServer(createApp({ config, registry, repo, send, logger, batchService, authService }));
+export function createServer({
+  config = loadConfig(),
+  registry = loadRegistry(config.formsDir),
+  repo = null,
+  send,
+  logger,
+  batchService,
+  authService,
+  deliveryService,
+  fetchImpl,
+  dnsLookup,
+} = {}) {
+  return http.createServer(
+    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, fetchImpl, dnsLookup }),
+  );
 }
 
 async function serveStatic(pathname) {

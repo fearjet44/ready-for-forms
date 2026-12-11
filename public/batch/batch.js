@@ -123,7 +123,8 @@ async function showHome() {
   }
 }
 
-const batchSummary = (b) => `${b.counts.total} documents · ${b.counts.signed} signed · ${b.counts.skipped} skipped${b.signerName ? ` · ${b.signerName}` : ''}`;
+const batchSummary = (b) =>
+  `${b.counts.total} documents · ${b.counts.signed} signed · ${b.counts.skipped} skipped${b.signerName ? ` · ${b.signerName}` : ''}${b.completedAt ? ' · completed' : ''}`;
 
 $('newBatch').addEventListener('click', async () => {
   $('newBatch').disabled = true;
@@ -189,6 +190,7 @@ const seen = new Map();
 let uploadChain = Promise.resolve();
 
 function take(fileList) {
+  if (state.batch?.completedAt) return;
   const fresh = [];
   for (const file of fileList) {
     const key = `${file.name}:${file.size}:${file.lastModified}`;
@@ -290,15 +292,57 @@ $('saveSig').addEventListener('click', async () => {
 });
 
 function syncStart() {
-  const ready = state.documents.length > 0 && state.batch?.hasSignature;
+  const completed = Boolean(state.batch?.completedAt);
+  const ready = !completed && state.documents.length > 0 && state.batch?.hasSignature;
+  $('start').hidden = completed;
   $('start').disabled = !ready;
   $('start').textContent = state.batch?.placement ? 'Continue signing' : 'Place and sign';
+  $('drop').hidden = completed;
+  $('file').disabled = completed;
+  $('saveSig').disabled = completed;
+  $('useSaved').disabled = completed;
+  $('batchCompletedBadge').hidden = !completed;
+  $('completeBatchBtn').hidden = completed || !(state.batch?.counts?.signed >= 1 && state.batch?.counts?.signing === 0);
+  $('redeliverBatchBtn').hidden = !completed;
+  const zip = $('setupZip');
+  if (zip && state.batch) {
+    zip.hidden = state.batch.counts.signed < 1;
+    zip.href = `/api/batch/batches/${state.batch.id}/download.zip`;
+  }
 }
 
 $('start').addEventListener('click', () => {
   const i = state.documents.findIndex((d) => d.status === 'pending' || d.status === 'skipped');
   location.hash = `#/b/${state.batch.id}/q/${i < 0 ? 0 : i}`;
 });
+
+async function runBatchDelivery(redeliver) {
+  const btn = redeliver ? $('redeliverBatchBtn') : $('completeBatchBtn');
+  btn.disabled = true;
+  msg($('setupMsg'), '');
+  try {
+    const endpoint = redeliver ? 'deliver' : 'complete';
+    const data = await apiJson('POST', `/api/batch/batches/${state.batch.id}/${endpoint}`);
+    state.batch = data.batch;
+    syncStart();
+    const count = (data.deliveries || []).length;
+    const text = redeliver
+      ? count
+        ? `Re-delivery queued (${count} destination${count === 1 ? '' : 's'}).`
+        : 'Batch completed; no enabled batch/org delivery destinations matched.'
+      : count
+        ? `Batch completed & locked. Queued ${count} delivery job${count === 1 ? '' : 's'}.`
+        : 'Batch completed & locked. (No enabled batch/org delivery destinations configured.)';
+    msg($('setupMsg'), text, 'ok');
+  } catch (err) {
+    if (!err.locked) msg($('setupMsg'), err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('completeBatchBtn').addEventListener('click', () => void runBatchDelivery(false));
+$('redeliverBatchBtn').addEventListener('click', () => void runBatchDelivery(true));
 
 $('setupZip').addEventListener('click', (e) => {
   e.preventDefault();
