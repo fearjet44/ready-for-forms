@@ -1,7 +1,10 @@
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { agentRoutes } from './agent/routes.js';
+import { createAgentService } from './agent/service.js';
 import { authRoutes, hasCsrfHeader } from './auth/routes.js';
 import { createAuthService } from './auth/service.js';
 import { batchRoutes } from './batch/routes.js';
@@ -22,8 +25,11 @@ import { deliveryRoutes, resolveRequestBaseUrl } from './delivery/routes.js';
 import { createDeliveryService } from './delivery/service.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
+import { mcpRoutes } from './mcp/routes.js';
 import { recordsRoutes } from './records/routes.js';
 import { renderForm, submitForm } from './submit.js';
+
+const APP_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || 'unknown';
 
 const MAX_BODY_BYTES = 1_000_000;
 const WINDOW_MS = 600_000;
@@ -60,6 +66,8 @@ export function createApp({
   batchService,
   authService,
   deliveryService,
+  agentService,
+  version = APP_VERSION,
   fetchImpl,
   dnsLookup,
 }) {
@@ -73,6 +81,7 @@ export function createApp({
   };
   const recentCount = (key) => (hits.get(key) || []).filter((t) => Date.now() - t < WINDOW_MS).length;
   const auth = authService || (repo ? createAuthService({ repo, config }) : null);
+  const agent = agentService || (repo ? createAgentService({ repo }) : null);
   const delivery = deliveryService || (repo ? createDeliveryService({ repo, registry, config, send, fetchImpl, dnsLookup, logger }) : null);
   const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger }) : null);
 
@@ -280,6 +289,8 @@ export function createApp({
     ...stageRoutes({ config, repo, registry, deliveryService: delivery, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...techLogRoutes({ repo, registry, requireAuth }),
     ...(repo ? deliveryRoutes({ config, repo, registry, deliveryService: delivery, requireAuth }) : []),
+    ...agentRoutes({ config, repo, agentService: agent, requireAuth, limited, recentCount }),
+    ...mcpRoutes({ repo, registry, authService: auth, config, version, limited, recentCount }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
 
@@ -341,11 +352,13 @@ export function createServer({
   batchService,
   authService,
   deliveryService,
+  agentService,
+  version,
   fetchImpl,
   dnsLookup,
 } = {}) {
   return http.createServer(
-    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, fetchImpl, dnsLookup }),
+    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, agentService, version, fetchImpl, dnsLookup }),
   );
 }
 

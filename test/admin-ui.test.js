@@ -9,7 +9,9 @@ import { batchBackends } from './batch/backends.js';
 import { createAuthClient, loginAdminWithMfa, seedMfaAdmin, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 import {
   formatAdminApiError,
+  formatInviteStatus,
   parseApiResponse,
+  validateCreateInviteInput,
   validateCreateUserInput,
   validateResetPasswordInput,
   validateResetPinInput,
@@ -44,6 +46,8 @@ describe('Admin page markup, CSP, autofill protection, and synchronous bindings'
 
     // Buttons start disabled until init() finishes auth/MFA checks
     assert.match(html, /<button[^>]*id="createUserBtn"[^>]*\bdisabled\b/);
+    assert.match(html, /<button[^>]*id="quickAgentPromptBtn"[^>]*\bdisabled\b/);
+    assert.match(html, /<button[^>]*id="createInviteBtn"[^>]*\bdisabled\b/);
     assert.match(html, /<button[^>]*id="createTokenBtn"[^>]*\bdisabled\b/);
     assert.match(html, /<button[^>]*id="verifyAuditBtn"[^>]*\bdisabled\b/);
 
@@ -80,12 +84,18 @@ describe('Admin page markup, CSP, autofill protection, and synchronous bindings'
     assert.doesNotMatch(adminJs, /(?:^|\n)(?:(?:const|let|var)\s+[^;\n]*=\s*)?(?:await|for\s+await)\b/);
 
     const createUserBind = adminJs.indexOf("$('createUserForm').addEventListener('submit'");
+    const quickInviteBind = adminJs.indexOf("$('quickAgentPromptBtn').addEventListener('click'");
+    const createInviteBind = adminJs.indexOf("$('createInviteForm').addEventListener('submit'");
     const createTokenBind = adminJs.indexOf("$('createTokenForm').addEventListener('submit'");
     const initCall = adminJs.indexOf('void init();');
     assert.ok(createUserBind !== -1, 'createUserForm submit listener exists');
+    assert.ok(quickInviteBind !== -1, 'quickAgentPromptBtn click listener exists');
+    assert.ok(createInviteBind !== -1, 'createInviteForm submit listener exists');
     assert.ok(createTokenBind !== -1, 'createTokenForm submit listener exists');
     assert.ok(initCall !== -1, 'init() invocation exists');
     assert.ok(createUserBind < initCall, 'createUserForm listener registered before init()');
+    assert.ok(quickInviteBind < initCall, 'quickAgentPromptBtn listener registered before init()');
+    assert.ok(createInviteBind < initCall, 'createInviteForm listener registered before init()');
     assert.ok(createTokenBind < initCall, 'createTokenForm listener registered before init()');
   });
 });
@@ -184,6 +194,36 @@ describe('Admin UI pure logic helpers (admin-logic.js)', () => {
     const parsed502 = await parseApiResponse(gatewayRes);
     assert.equal(parsed502.isJson, false);
     assert.match(formatAdminApiError(parsed502), /non-JSON response \(HTTP 502\)/);
+  });
+
+  it('validates agent invite inputs and formats invite lifecycle statuses', () => {
+    assert.deepEqual(
+      validateCreateInviteInput({
+        label: '  Ops Assistant  ',
+        ttlMinutes: 60,
+        scopes: ['records:read', 'records:read', 'forms:read'],
+        userId: 1,
+      }),
+      {
+        ok: true,
+        value: {
+          label: 'Ops Assistant',
+          userId: 1,
+          ttlMinutes: 60,
+          scopes: ['records:read', 'forms:read'],
+        },
+      },
+    );
+    assert.equal(validateCreateInviteInput({ label: 'x'.repeat(81), ttlMinutes: 15, scopes: ['records:read'], userId: 1 }).field, 'invLabel');
+    assert.equal(validateCreateInviteInput({ label: 'Bot', ttlMinutes: 0, scopes: ['records:read'], userId: 1 }).field, 'invTtl');
+    assert.equal(validateCreateInviteInput({ label: 'Bot', ttlMinutes: 15, scopes: [], userId: 1 }).field, 'invScopes');
+    assert.equal(validateCreateInviteInput({ label: 'Bot', ttlMinutes: 15, scopes: ['records:read'], userId: 0 }).field, 'invUser');
+
+    const now = Date.parse('2026-12-12T12:00:00.000Z');
+    assert.equal(formatInviteStatus({ revokedAt: '2026-12-12T11:00:00.000Z', expiresAt: '2026-12-12T12:15:00.000Z' }, now).status, 'revoked');
+    assert.equal(formatInviteStatus({ consumedAt: '2026-12-12T11:05:00.000Z', expiresAt: '2026-12-12T12:15:00.000Z' }, now).status, 'consumed');
+    assert.equal(formatInviteStatus({ expiresAt: '2026-12-12T11:59:00.000Z' }, now).status, 'expired');
+    assert.equal(formatInviteStatus({ expiresAt: '2026-12-12T12:15:00.000Z' }, now).status, 'pending');
   });
 });
 

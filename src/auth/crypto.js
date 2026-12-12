@@ -7,6 +7,8 @@ const scrypt = promisify(crypto.scrypt);
 export const PASSWORD_MIN_LENGTH = 10;
 export const PIN_RE = /^\d{4,8}$/;
 export const API_TOKEN_SCOPES = Object.freeze(['bot:read', 'batch:read', 'batch:prepare', 'batch:download', 'records:read', 'forms:read']);
+/** Default read-only scopes for one-click agent self-registration invites. */
+export const DEFAULT_AGENT_READ_SCOPES = Object.freeze(['records:read', 'forms:read', 'batch:read', 'bot:read']);
 /** Scopes that mean anything on the bot listener (port 3412); a token with none of them is refused there. */
 export const BOT_LISTENER_SCOPES = Object.freeze(['bot:read', 'batch:read', 'batch:prepare', 'batch:download']);
 
@@ -60,6 +62,8 @@ export const verifyPin = (pin, stored) => verifySecret(pin, stored);
 export const generateSessionToken = () => crypto.randomBytes(32).toString('base64url');
 export const generateApiToken = () => `r4f_${crypto.randomBytes(32).toString('base64url')}`;
 export const apiTokenPrefix = (token) => String(token || '').slice(0, 12);
+export const generateAgentInviteCode = () => `r4fi_${crypto.randomBytes(24).toString('base64url')}`;
+export const agentInvitePrefix = (code) => String(code || '').slice(0, 12);
 export const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 
 export { eq };

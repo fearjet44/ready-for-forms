@@ -1,10 +1,96 @@
-import { authFetch, renderNav, requireAuth } from '/auth.js';
+import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import { instanceProgressText } from '/logic.js';
 
+const $ = (id) => document.getElementById(id);
+
+function showHomeAgentMsg(kind, text) {
+  const el = $('homeAgentMsg');
+  if (!el) return;
+  el.className = `status${kind ? ` show ${kind}` : ''}`;
+  el.textContent = text;
+}
+
+$('homeQuickAgentBtn')?.addEventListener('click', async () => {
+  showHomeAgentMsg('', '');
+  $('homeQuickAgentBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/agent-invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Owner AI Agent', ttlMinutes: 15 }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.agent_prompt) {
+      showHomeAgentMsg('err', body.error || 'Could not generate agent setup prompt');
+      return;
+    }
+    $('homeInviteMeta').textContent = `Single-use invite (${body.invite.codePrefix}...) expires ${new Date(body.invite.expiresAt).toLocaleString()}:`;
+    $('homeInvitePromptText').value = body.agent_prompt;
+    $('homeInviteReveal').hidden = false;
+    let copied = false;
+    try {
+      await navigator.clipboard?.writeText(body.agent_prompt);
+      copied = Boolean(navigator.clipboard?.writeText);
+    } catch {
+      copied = false;
+    }
+    showHomeAgentMsg(
+      'ok',
+      copied ? 'Setup prompt generated and copied to clipboard.' : 'Setup prompt generated — copy and paste it into your agent.',
+    );
+  } catch (err) {
+    if (!err.authRequired) showHomeAgentMsg('err', err.message);
+  } finally {
+    $('homeQuickAgentBtn').disabled = false;
+  }
+});
+
+$('homeCopyPromptBtn')?.addEventListener('click', () => {
+  navigator.clipboard?.writeText($('homeInvitePromptText').value || '').catch(() => {});
+});
+
+$('dismissAgentWelcomeBtn')?.addEventListener('click', () => {
+  try {
+    localStorage.setItem('r4f_hide_agent_welcome', '1');
+  } catch {
+    // Ignore storage errors in locked-down browsers.
+  }
+  const card = $('agentWelcomeCard');
+  if (card) card.hidden = true;
+});
+
 async function init() {
-  const user = await requireAuth();
-  if (!user) return;
+  const authState = await fetchAuthState();
+  if (!authState) return;
+  if (!authState.authenticated && authState.mfaRequired) {
+    redirectToMfa();
+    return;
+  }
+  if (!authState.authenticated || !authState.user) {
+    redirectToLogin();
+    return;
+  }
+  const user = authState.user;
   renderNav(user);
+
+  let hideWelcome = false;
+  try {
+    hideWelcome = localStorage.getItem('r4f_hide_agent_welcome') === '1';
+  } catch {
+    hideWelcome = false;
+  }
+  if (user.role === 'admin' && authState.mfaVerified && !hideWelcome) {
+    authFetch('/api/admin/tokens')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.tokens)) return;
+        const now = Date.now();
+        const activeTokens = data.tokens.filter((t) => !t.revokedAt && (!t.expiresAt || new Date(t.expiresAt).getTime() > now));
+        const card = $('agentWelcomeCard');
+        if (card && activeTokens.length === 0) card.hidden = false;
+      })
+      .catch(() => {});
+  }
 
   const [cfg, { forms }, openRes] = await Promise.all([
     authFetch('/api/config').then((r) => r.json()),

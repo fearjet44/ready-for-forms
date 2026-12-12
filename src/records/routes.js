@@ -1,82 +1,18 @@
 import { file, json } from '../http.js';
-import { sha256, SUBMISSION_STATUSES } from '../storage/repository.js';
+import { sha256 } from '../storage/repository.js';
 import { verifySubmissionStageChain } from '../storage/stage-chain.js';
+import { resolveFormTitle, searchRecords, verifyRecordIntegrity } from './query.js';
 
 const ID = '(\\d{1,12})';
 
-function parseDateParam(raw, boundary) {
-  const s = String(raw ?? '').trim();
-  if (!s) return null;
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (dateOnly) {
-    const [, yStr, mStr, dStr] = dateOnly;
-    const y = Number(yStr);
-    const m = Number(mStr);
-    const d = Number(dStr);
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
-      throw Object.assign(new Error(`Invalid date parameter "${s}"`), { status: 400 });
-    }
-    return boundary === 'end' ? `${s}T23:59:59.999Z` : `${s}T00:00:00.000Z`;
-  }
-  const parsed = new Date(s);
-  if (Number.isNaN(parsed.getTime())) {
-    throw Object.assign(new Error(`Invalid date parameter "${s}"`), { status: 400 });
-  }
-  return parsed.toISOString();
-}
-
-function clampInt(raw, fallback, min, max) {
-  if (raw == null || raw === '') return fallback;
-  const n = Number(raw);
-  if (!Number.isInteger(n)) return fallback;
-  return Math.min(Math.max(n, min), max);
-}
-
 /**
  * Signed form submission records routes: metadata search, single-record detail
- * with audit trail, and integrity-checked PDF download.
+ * with audit trail, cryptographic verification, and integrity-checked PDF download.
  */
 export function recordsRoutes({ repo, registry, requireAuth }) {
   const recordsRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['records:read'] })(fn);
 
-  const formTitle = (formId) => {
-    try {
-      return registry.get(formId).def.title;
-    } catch {
-      return formId;
-    }
-  };
-
-  const toSummary = (s) => ({
-    id: s.id,
-    formId: s.formId,
-    formTitle: formTitle(s.formId),
-    formVersion: s.formVersion,
-    parentSubmissionId: s.parentSubmissionId,
-    userId: s.userId,
-    tail: s.tail,
-    status: s.status,
-    serial: s.serial,
-    serialStatus: s.serialStatus,
-    serialScope: s.serialScope,
-    serialNumber: s.serialNumber,
-    serialVoidReason: s.serialVoidReason,
-    serialVoidedAt: s.serialVoidedAt,
-    pdfSha256: s.pdfSha256,
-    hasPdf: s.hasPdf,
-    signerName: s.signerName,
-    signedAt: s.signedAt,
-    signatureIntent: s.signatureIntent,
-    signatureSha256: s.signatureSha256,
-    createdAt: s.createdAt,
-    updatedAt: s.updatedAt,
-    stageCount: s.stageCount,
-    currentStageIndex: s.currentStageIndex,
-    currentStageId: s.currentStageId,
-    voidReason: s.voidReason,
-    voidedAt: s.voidedAt,
-  });
+  const formTitle = (formId) => resolveFormTitle(registry, formId);
 
   return [
     [
@@ -85,23 +21,28 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
       recordsRead(async ({ url }) => {
         if (!repo) return json(503, { error: 'Records require a database' });
         const q = url.searchParams;
-        const status = (q.get('status') || '').trim() || null;
-        if (status && !SUBMISSION_STATUSES.includes(status)) {
-          return json(400, { error: `Invalid status "${status}"` });
-        }
-        const from = parseDateParam(q.get('from'), 'start');
-        const to = parseDateParam(q.get('to'), 'end');
-        const rows = await repo.listSubmissions({
-          formId: (q.get('formId') || '').trim() || null,
-          tail: (q.get('tail') || '').trim() || null,
-          status,
-          serial: (q.get('serial') || '').trim() || null,
-          from,
-          to,
-          limit: clampInt(q.get('limit'), 50, 1, 200),
-          offset: clampInt(q.get('offset'), 0, 0, 1_000_000),
+        const incRaw = (q.get('includeData') || '').trim().toLowerCase();
+        const includeData = incRaw === '1' || incRaw === 'true';
+        const { records } = await searchRecords({
+          repo,
+          registry,
+          includeData,
+          filters: {
+            formId: q.get('formId'),
+            tail: q.get('tail'),
+            status: q.get('status'),
+            serial: q.get('serial'),
+            signer: q.get('signer'),
+            from: q.get('from'),
+            to: q.get('to'),
+            field: q.get('field'),
+            fieldValue: q.get('fieldValue'),
+            q: q.get('q'),
+            limit: q.get('limit'),
+            offset: q.get('offset'),
+          },
         });
-        return json(200, { records: rows.map(toSummary) });
+        return json(200, { records });
       }),
     ],
     [
@@ -138,6 +79,28 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
           parent: toLinked(parentRaw),
           linked: linkedRaw.map(toLinked),
         });
+      }),
+    ],
+    [
+      'GET',
+      new RegExp(`^/api/records/${ID}/verify$`),
+      recordsRead(async ({ auth }, [id]) => {
+        if (!repo) return json(503, { error: 'Records require a database' });
+        const report = await verifyRecordIntegrity({ repo, recordId: Number(id) });
+        if (!report) return json(404, { error: 'Record not found' });
+        await repo.appendAudit({
+          actorUserId: auth.user.id,
+          action: 'record.verify',
+          entityType: 'submission',
+          entityId: String(report.recordId),
+          details: {
+            formId: report.formId,
+            ok: report.ok,
+            pdfIntegrityOk: report.pdfIntegrityOk,
+            ...(auth.type === 'token' ? { via: 'api-token' } : {}),
+          },
+        });
+        return json(200, report);
       }),
     ],
     [

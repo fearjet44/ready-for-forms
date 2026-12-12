@@ -1143,3 +1143,32 @@ a.btn-link {
   background: var(--surface-2);
   border: 1px solid var(--border);
 }
+
+.invite-reveal {
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--green);
+  margin: 14px 0 16px;
+}
+
+.invite-reveal[hidden] { display: none; }
+
+.prompt-box {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.onboarding-card {
+  border-color: var(--accent);
+}

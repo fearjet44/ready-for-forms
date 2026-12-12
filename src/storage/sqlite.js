@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
 import { verifyAllStageChains } from './stage-chain.js';
 import {
+  AGENT_INVITE_SELECT,
   BATCH_SELECT,
   checkBatchLimits,
   DELIVERY_ADAPTERS,
@@ -14,6 +15,7 @@ import {
   FORM_ORIGINS,
   FORM_STATUSES,
   loadMigrations,
+  mapAgentInvite,
   mapAppSetting,
   mapAudit,
   mapApiToken,
@@ -917,7 +919,7 @@ export class SqliteRepository {
     );
   }
 
-  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, from = null, to = null, parentSubmissionId = null, excludeWithChildForm = null, limit = 100, offset = 0 } = {}) {
+  async listSubmissions({ formId = null, tail = null, status = null, open = false, serial = null, signer = null, from = null, to = null, parentSubmissionId = null, excludeWithChildForm = null, limit = 100, offset = 0 } = {}) {
     const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 500);
     const safeOffset = Math.max(0, Number(offset) || 0);
     return this.all(
@@ -931,6 +933,7 @@ export class SqliteRepository {
          AND (?9 = 0 OR s.status IN (${OPEN_SUBMISSION_STATUSES.map((x) => `'${x}'`).join(', ')}))
          AND (?10 IS NULL OR s.parent_submission_id = ?10)
          AND (?11 IS NULL OR NOT EXISTS (SELECT 1 FROM submissions ch WHERE ch.parent_submission_id = s.id AND ch.form_id = ?11 AND ch.status <> 'void'))
+         AND (?12 IS NULL OR lower(coalesce(s.signer_name, '')) LIKE '%' || lower(?12) || '%')
        ORDER BY s.created_at DESC, s.id DESC LIMIT ?7 OFFSET ?8`,
       formId || null,
       tail ? String(tail).trim() : null,
@@ -943,6 +946,7 @@ export class SqliteRepository {
       open ? 1 : 0,
       parentSubmissionId != null ? Number(parentSubmissionId) : null,
       excludeWithChildForm || null,
+      signer ? String(signer).trim() : null,
     ).map(mapSubmission);
   }
 
@@ -2570,6 +2574,154 @@ export class SqliteRepository {
     return this.wrap(() => {
       const { changes } = this.db.prepare('DELETE FROM delivery_download_tokens WHERE expires_at <= ?').run(String(now));
       return Number(changes || 0);
+    });
+  }
+
+  // Agent invites (single-use onboarding)
+
+  async createAgentInvite({
+    codeSha256,
+    codePrefix,
+    scopes,
+    label,
+    targetUserId,
+    createdByUserId = null,
+    expiresAt,
+    tokenExpiresInDays = null,
+  }) {
+    return this.wrap(() => {
+      const inserted = this.get(
+        `INSERT INTO agent_invites
+           (code_sha256, code_prefix, scopes_json, label, target_user_id, created_by_user_id, expires_at, token_expires_in_days)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
+        codeSha256,
+        codePrefix,
+        JSON.stringify(scopes),
+        label,
+        Number(targetUserId),
+        createdByUserId != null ? Number(createdByUserId) : null,
+        String(expiresAt),
+        tokenExpiresInDays != null ? Number(tokenExpiresInDays) : null,
+      );
+      return mapAgentInvite(this.get(`${AGENT_INVITE_SELECT} WHERE i.id = ?`, inserted.id));
+    });
+  }
+
+  async getAgentInvite(id) {
+    return mapAgentInvite(this.get(`${AGENT_INVITE_SELECT} WHERE i.id = ?`, Number(id))) || null;
+  }
+
+  async listAgentInvites({ limit = 100 } = {}) {
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 200);
+    return this.all(`${AGENT_INVITE_SELECT} ORDER BY i.created_at DESC, i.id DESC LIMIT ?`, safeLimit).map(mapAgentInvite);
+  }
+
+  async revokeAgentInvite(id, revokedAt = new Date().toISOString()) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const existing = this.get('SELECT id, consumed_at, revoked_at FROM agent_invites WHERE id = ?', numId);
+      if (!existing) throw notFound('Agent invite', numId);
+      if (existing.consumed_at != null) {
+        throw new StorageError('Invite was already redeemed; revoke its issued API token instead', {
+          code: 'already_consumed',
+          status: 409,
+        });
+      }
+      if (existing.revoked_at != null) {
+        throw new StorageError('Invite has already been revoked', { code: 'already_revoked', status: 409 });
+      }
+      this.get(
+        'UPDATE agent_invites SET revoked_at = ? WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL RETURNING id',
+        String(revokedAt),
+        numId,
+      );
+      return mapAgentInvite(this.get(`${AGENT_INVITE_SELECT} WHERE i.id = ?`, numId));
+    });
+  }
+
+  async redeemAgentInvite({
+    codeSha256,
+    now = new Date().toISOString(),
+    agentName = 'AI Agent',
+    tokenName,
+    tokenPrefix,
+    tokenSha256,
+    tokenExpiresAt = null,
+  }) {
+    const nowIso = String(now);
+    return this.tx(() => {
+      const claimed = this.get(
+        `UPDATE agent_invites
+         SET consumed_at = ?2, consumed_agent_name = ?3
+         WHERE code_sha256 = ?1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?2
+         RETURNING *`,
+        codeSha256,
+        nowIso,
+        String(agentName || 'AI Agent').slice(0, 64),
+      );
+      if (!claimed) {
+        const existing = this.get(
+          'SELECT id, consumed_at, revoked_at, expires_at FROM agent_invites WHERE code_sha256 = ?',
+          codeSha256,
+        );
+        if (!existing) throw new StorageError('Invalid invite code', { code: 'invalid_invite', status: 401 });
+        if (existing.revoked_at != null) {
+          throw new StorageError('This invite code has been revoked', { code: 'invite_revoked', status: 410 });
+        }
+        if (existing.consumed_at != null) {
+          throw new StorageError('This invite code has already been used', { code: 'invite_consumed', status: 409 });
+        }
+        throw new StorageError('This invite code has expired', { code: 'invite_expired', status: 410 });
+      }
+
+      const targetUser = mapUser(this.get('SELECT * FROM users WHERE id = ?', claimed.target_user_id));
+      if (!targetUser || !targetUser.active) {
+        throw new StorageError('Target user account is inactive', { code: 'inactive_user', status: 403 });
+      }
+
+      let effectiveTokenExpiresAt = tokenExpiresAt;
+      if (effectiveTokenExpiresAt == null && claimed.token_expires_in_days != null) {
+        effectiveTokenExpiresAt = new Date(
+          Date.parse(nowIso) + Number(claimed.token_expires_in_days) * 86_400_000,
+        ).toISOString();
+      }
+
+      const scopes = JSON.parse(claimed.scopes_json || '[]');
+      const finalTokenName = String(tokenName || `${claimed.label} — ${claimed.consumed_agent_name || 'AI Agent'}`).slice(0, 80);
+      const tokenRow = this.get(
+        `INSERT INTO api_tokens (user_id, name, token_prefix, token_sha256, scopes, expires_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        targetUser.id,
+        finalTokenName,
+        tokenPrefix,
+        tokenSha256,
+        JSON.stringify(scopes),
+        effectiveTokenExpiresAt,
+        claimed.created_by_user_id ?? targetUser.id,
+      );
+      this.db.prepare('UPDATE agent_invites SET issued_token_id = ? WHERE id = ?').run(tokenRow.id, claimed.id);
+
+      this.insertAudit({
+        actorUserId: targetUser.id,
+        action: 'agent_invite.redeem',
+        entityType: 'agent_invite',
+        entityId: String(claimed.id),
+        details: {
+          codePrefix: claimed.code_prefix,
+          agentName: claimed.consumed_agent_name,
+          issuedTokenId: Number(tokenRow.id),
+          tokenPrefix,
+          scopes,
+        },
+      });
+
+      const invite = mapAgentInvite(this.get(`${AGENT_INVITE_SELECT} WHERE i.id = ?`, claimed.id));
+      return {
+        invite,
+        tokenRecord: mapApiToken({ ...tokenRow, user_email: targetUser.email, user_display_name: targetUser.displayName }),
+        user: targetUser,
+      };
     });
   }
 }

@@ -1579,5 +1579,180 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal((await repo.verifyAuditChain()).ok, true);
       });
     });
+
+    describe('agent invites and signer filtering', () => {
+      it('filters submissions case-insensitively by signer substring', async () => {
+        await repo.upsertForm({ id: 'tech-log-form1', title: 'Form 1', version: 2, templateSha256: 'b'.repeat(64) });
+        const s1 = await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N701AA',
+          data: { origin: 'KTEB' },
+          signerName: 'Capt. Morgan Avery',
+          signedAt: '2026-12-10T12:00:00.000Z',
+        });
+        await repo.createSubmission({
+          formId: 'tech-log-form1',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          tail: 'N701AA',
+          data: { origin: 'KBOS' },
+          signerName: 'Alex Vance',
+          signedAt: '2026-12-10T13:00:00.000Z',
+        });
+        const hits = await repo.listSubmissions({ tail: 'N701AA', signer: 'morgan' });
+        assert.equal(hits.length, 1);
+        assert.equal(hits[0].id, s1.id);
+      });
+
+      it('enforces single-use atomic redemption, expiry, revocation, inactive rollback, and audit chain integrity', async () => {
+        const admin = await repo.createUser({ email: 'inv-admin@example.com', displayName: 'Invite Admin', role: 'admin' });
+        const viewer = await repo.createUser({ email: 'inv-viewer@example.com', displayName: 'Invite Viewer', role: 'viewer' });
+        const inactive = await repo.createUser({ email: 'inv-off@example.com', displayName: 'Off Crew', role: 'pilot', active: false });
+
+        const now = '2026-12-12T10:00:00.000Z';
+        const future = '2026-12-12T10:15:00.000Z';
+        const past = '2026-12-12T09:59:00.000Z';
+
+        const inv1 = await repo.createAgentInvite({
+          codeSha256: 'a'.repeat(64),
+          codePrefix: 'r4fi_aaaaaaa',
+          scopes: ['records:read', 'forms:read'],
+          label: 'Owner Bot',
+          targetUserId: admin.id,
+          createdByUserId: admin.id,
+          expiresAt: future,
+          tokenExpiresInDays: 30,
+        });
+        assert.equal(inv1.label, 'Owner Bot');
+        assert.deepEqual(inv1.scopes, ['records:read', 'forms:read']);
+        assert.equal(inv1.consumedAt, null);
+        assert.equal(inv1.issuedTokenId, null);
+
+        const listed = await repo.listAgentInvites();
+        assert.ok(listed.some((x) => x.id === inv1.id));
+        assert.equal((await repo.getAgentInvite(inv1.id)).codePrefix, 'r4fi_aaaaaaa');
+
+        // Unknown code rejected
+        await assert.rejects(
+          repo.redeemAgentInvite({
+            codeSha256: 'f'.repeat(64),
+            now,
+            agentName: 'Ghost',
+            tokenPrefix: 'r4f_ghost',
+            tokenSha256: '0'.repeat(64),
+          }),
+          (e) => e.code === 'invalid_invite' && e.status === 401,
+        );
+
+        // Single-use redemption mints scoped API token atomically
+        const redeemed = await repo.redeemAgentInvite({
+          codeSha256: 'a'.repeat(64),
+          now,
+          agentName: 'Claude Code',
+          tokenPrefix: 'r4f_tok11111',
+          tokenSha256: '1'.repeat(64),
+        });
+        assert.equal(redeemed.user.id, admin.id);
+        assert.equal(redeemed.tokenRecord.tokenPrefix, 'r4f_tok11111');
+        assert.deepEqual(redeemed.tokenRecord.scopes, ['records:read', 'forms:read']);
+        assert.ok(redeemed.tokenRecord.expiresAt);
+        assert.equal(redeemed.invite.consumedAgentName, 'Claude Code');
+        assert.equal(redeemed.invite.issuedTokenId, redeemed.tokenRecord.id);
+
+        // Replay rejected (409 invite_consumed)
+        await assert.rejects(
+          repo.redeemAgentInvite({
+            codeSha256: 'a'.repeat(64),
+            now,
+            agentName: 'Replay',
+            tokenPrefix: 'r4f_replay',
+            tokenSha256: '2'.repeat(64),
+          }),
+          (e) => e.code === 'invite_consumed' && e.status === 409,
+        );
+
+        // Revoking already consumed invite fails (409 already_consumed)
+        await assert.rejects(
+          repo.revokeAgentInvite(inv1.id, now),
+          (e) => e.code === 'already_consumed' && e.status === 409,
+        );
+
+        // Expired invite fails (410 invite_expired)
+        await repo.createAgentInvite({
+          codeSha256: 'b'.repeat(64),
+          codePrefix: 'r4fi_expired',
+          scopes: ['records:read'],
+          label: 'Expired Bot',
+          targetUserId: viewer.id,
+          createdByUserId: admin.id,
+          expiresAt: past,
+        });
+        await assert.rejects(
+          repo.redeemAgentInvite({
+            codeSha256: 'b'.repeat(64),
+            now,
+            agentName: 'Late',
+            tokenPrefix: 'r4f_late',
+            tokenSha256: '3'.repeat(64),
+          }),
+          (e) => e.code === 'invite_expired' && e.status === 410,
+        );
+
+        // Revoked invite fails (410 invite_revoked) and cannot be double-revoked
+        const invRev = await repo.createAgentInvite({
+          codeSha256: 'c'.repeat(64),
+          codePrefix: 'r4fi_revoke1',
+          scopes: ['records:read'],
+          label: 'Revokable Bot',
+          targetUserId: viewer.id,
+          createdByUserId: admin.id,
+          expiresAt: future,
+        });
+        const revoked = await repo.revokeAgentInvite(invRev.id, now);
+        assert.ok(revoked.revokedAt);
+        await assert.rejects(
+          repo.revokeAgentInvite(invRev.id, now),
+          (e) => e.code === 'already_revoked' && e.status === 409,
+        );
+        await assert.rejects(
+          repo.redeemAgentInvite({
+            codeSha256: 'c'.repeat(64),
+            now,
+            agentName: 'Revoked',
+            tokenPrefix: 'r4f_rev',
+            tokenSha256: '4'.repeat(64),
+          }),
+          (e) => e.code === 'invite_revoked' && e.status === 410,
+        );
+
+        // Inactive user rejection rolls back consumption cleanly
+        const invInactive = await repo.createAgentInvite({
+          codeSha256: 'd'.repeat(64),
+          codePrefix: 'r4fi_inactiv',
+          scopes: ['records:read'],
+          label: 'Inactive Target',
+          targetUserId: inactive.id,
+          createdByUserId: admin.id,
+          expiresAt: future,
+        });
+        await assert.rejects(
+          repo.redeemAgentInvite({
+            codeSha256: 'd'.repeat(64),
+            now,
+            agentName: 'Blocked',
+            tokenPrefix: 'r4f_blk',
+            tokenSha256: '5'.repeat(64),
+          }),
+          (e) => e.code === 'inactive_user' && e.status === 403,
+        );
+        const afterRollback = await repo.getAgentInvite(invInactive.id);
+        assert.equal(afterRollback.consumedAt, null);
+        assert.equal(afterRollback.issuedTokenId, null);
+
+        assert.equal((await repo.verifyAuditChain()).ok, true);
+      });
+    });
   });
 }

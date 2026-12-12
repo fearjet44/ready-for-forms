@@ -16,6 +16,24 @@
       <span id="mode" class="badge" hidden>DRY RUN</span>
     </header>
     <main>
+      <section id="agentWelcomeCard" class="card onboarding-card" hidden>
+        <div class="micro">60-Second Agent Setup</div>
+        <h2>Connect Your AI Agent</h2>
+        <p class="hint">The form is the database: generate a single-use setup prompt so your AI assistant can query signed records and verify PDFs in read-only mode (it can never sign or void).</p>
+        <div class="actions">
+          <button type="button" id="homeQuickAgentBtn">Generate &amp; Copy Setup Prompt</button>
+          <a class="button-link" href="/admin/#agent-invites">Invite settings →</a>
+          <button type="button" class="secondary small" id="dismissAgentWelcomeBtn">Dismiss</button>
+        </div>
+        <div id="homeAgentMsg" class="status" role="status" aria-live="polite"></div>
+        <div id="homeInviteReveal" class="invite-reveal" hidden>
+          <strong id="homeInviteMeta">One-time prompt ready — paste into your AI agent:</strong>
+          <textarea id="homeInvitePromptText" class="prompt-box" readonly rows="9" aria-label="Agent setup prompt"></textarea>
+          <div class="actions" style="margin-top: 10px">
+            <button type="button" class="secondary small" id="homeCopyPromptBtn">Copy Prompt</button>
+          </div>
+        </div>
+      </section>
       <section id="openSection" class="open-section" hidden>
         <div class="section-heading" style="margin-top: 0">
           <div class="micro">Awaiting Next Signature or Draft</div>

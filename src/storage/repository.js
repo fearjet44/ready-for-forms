@@ -201,6 +201,11 @@ export const REPOSITORY_METHODS = [
   'createDeliveryDownloadToken',
   'consumeDeliveryDownloadToken',
   'deleteExpiredDeliveryDownloadTokens',
+  'createAgentInvite',
+  'getAgentInvite',
+  'listAgentInvites',
+  'revokeAgentInvite',
+  'redeemAgentInvite',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
@@ -429,6 +434,38 @@ export const TOKEN_USER_JOIN_COLUMNS = `t.id, t.user_id, t.name, t.token_prefix,
   u.email AS user_email, u.display_name AS user_display_name,
   u.role AS u_role, u.active AS u_active, u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash,
   u.pin_locked_until AS u_pin_locked_until, u.mfa_secret AS u_mfa_secret, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
+
+export const AGENT_INVITE_SELECT = `SELECT i.id, i.code_prefix, i.scopes_json, i.label, i.target_user_id, i.created_by_user_id,
+    i.expires_at, i.consumed_at, i.consumed_agent_name, i.revoked_at, i.issued_token_id, i.token_expires_in_days, i.created_at,
+    tu.email AS target_user_email, tu.display_name AS target_user_display_name,
+    cu.display_name AS created_by_display_name,
+    tok.token_prefix AS issued_token_prefix, tok.revoked_at AS issued_token_revoked_at
+  FROM agent_invites i
+  JOIN users tu ON tu.id = i.target_user_id
+  LEFT JOIN users cu ON cu.id = i.created_by_user_id
+  LEFT JOIN api_tokens tok ON tok.id = i.issued_token_id`;
+
+export const mapAgentInvite = (r) =>
+  r && {
+    id: Number(r.id),
+    codePrefix: r.code_prefix,
+    scopes: toJson(r.scopes_json),
+    label: r.label,
+    targetUserId: Number(r.target_user_id),
+    targetUserEmail: r.target_user_email ?? null,
+    targetUserDisplayName: r.target_user_display_name ?? null,
+    createdByUserId: toNum(r.created_by_user_id),
+    createdByDisplayName: r.created_by_display_name ?? null,
+    expiresAt: toIso(r.expires_at),
+    consumedAt: toIso(r.consumed_at),
+    consumedAgentName: r.consumed_agent_name ?? null,
+    revokedAt: toIso(r.revoked_at),
+    issuedTokenId: toNum(r.issued_token_id),
+    issuedTokenPrefix: r.issued_token_prefix ?? null,
+    issuedTokenRevokedAt: toIso(r.issued_token_revoked_at),
+    tokenExpiresInDays: toNum(r.token_expires_in_days),
+    createdAt: toIso(r.created_at),
+  };
 
 export const mapJoinedUser = (r) => ({
   id: Number(r.user_id),

@@ -135,3 +135,56 @@ export function formatAdminApiError(parsed, fallback = 'Request failed') {
   }
   return `${fallback} (HTTP ${status})`;
 }
+
+export const DEFAULT_AGENT_READ_SCOPES = Object.freeze(['records:read', 'forms:read', 'batch:read', 'bot:read']);
+
+/**
+ * Validate admin agent-invite inputs before submitting to POST /api/admin/agent-invites.
+ */
+export function validateCreateInviteInput({ label, ttlMinutes = 15, scopes, userId } = {}) {
+  const cleanLabel = String(label ?? '').trim() || 'AI Agent';
+  if (cleanLabel.length > 80) {
+    return { ok: false, field: 'invLabel', message: 'Invite label must be 1–80 characters.' };
+  }
+
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) {
+    return { ok: false, field: 'invUser', message: 'Select an active user for the agent token.' };
+  }
+
+  const ttl = Number(ttlMinutes);
+  if (!Number.isInteger(ttl) || ttl < 1 || ttl > 1440) {
+    return { ok: false, field: 'invTtl', message: 'Invite expiry must be between 1 and 1440 minutes.' };
+  }
+
+  const cleanScopes = Array.isArray(scopes) ? [...new Set(scopes.map((s) => String(s).trim()).filter(Boolean))] : [];
+  if (!cleanScopes.length) {
+    return { ok: false, field: 'invScopes', message: 'Select at least one scope for the agent invite.' };
+  }
+
+  return {
+    ok: true,
+    value: {
+      label: cleanLabel,
+      userId: uid,
+      ttlMinutes: ttl,
+      scopes: cleanScopes,
+    },
+  };
+}
+
+/**
+ * Derive pill label, style kind, and detail text for an agent invite row.
+ */
+export function formatInviteStatus(invite, nowMs = Date.now()) {
+  if (invite?.revokedAt) {
+    return { status: 'revoked', label: 'Revoked', kind: 'red' };
+  }
+  if (invite?.consumedAt) {
+    return { status: 'consumed', label: 'Redeemed', kind: 'green' };
+  }
+  if (invite?.expiresAt && new Date(invite.expiresAt).getTime() <= nowMs) {
+    return { status: 'expired', label: 'Expired', kind: '' };
+  }
+  return { status: 'pending', label: 'Pending', kind: 'amber' };
+}

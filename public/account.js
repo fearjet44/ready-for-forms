@@ -83,6 +83,13 @@ function showRecoveryCodes(codes, user) {
   $('recoveryReveal').hidden = false;
 }
 
+function renderAgentOnboardSection(state) {
+  const card = $('agentOnboardCard');
+  if (!card) return;
+  const u = state?.user;
+  card.hidden = !(u && u.role === 'admin' && u.mfaEnabled && state.mfaVerified);
+}
+
 function showMsg(el, kind, text) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
   el.textContent = text;
@@ -96,6 +103,7 @@ if (authState) {
     renderNav(authState.user);
     renderProfile(authState);
     renderMfaSection(authState);
+    renderAgentOnboardSection(authState);
   }
 }
 
@@ -154,6 +162,7 @@ $('mfaConfirmForm').addEventListener('submit', async (e) => {
       renderNav(authState.user);
       renderProfile(authState);
       renderMfaSection(authState);
+      renderAgentOnboardSection(authState);
       showRecoveryCodes(body.recoveryCodes || [], authState.user);
     }
   } catch (err) {
@@ -291,4 +300,44 @@ $('pinForm').addEventListener('submit', async (e) => {
   } finally {
     $('pinBtn').disabled = false;
   }
+});
+
+$('acctQuickAgentBtn')?.addEventListener('click', async () => {
+  showMsg($('acctAgentMsg'), '', '');
+  $('acctQuickAgentBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/agent-invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Owner AI Agent', ttlMinutes: 15 }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.agent_prompt) {
+      showMsg($('acctAgentMsg'), 'err', body.error || 'Could not generate agent setup prompt');
+      return;
+    }
+    $('acctInviteMeta').textContent = `Single-use invite (${body.invite.codePrefix}...) expires ${new Date(body.invite.expiresAt).toLocaleString()}:`;
+    $('acctInvitePromptText').value = body.agent_prompt;
+    $('acctInviteReveal').hidden = false;
+    let copied = false;
+    try {
+      await navigator.clipboard?.writeText(body.agent_prompt);
+      copied = Boolean(navigator.clipboard?.writeText);
+    } catch {
+      copied = false;
+    }
+    showMsg(
+      $('acctAgentMsg'),
+      'ok',
+      copied ? 'Setup prompt generated and copied to clipboard.' : 'Setup prompt generated — copy and paste it into your agent.',
+    );
+  } catch (err) {
+    if (!err.authRequired) showMsg($('acctAgentMsg'), 'err', err.message);
+  } finally {
+    $('acctQuickAgentBtn').disabled = false;
+  }
+});
+
+$('acctCopyPromptBtn')?.addEventListener('click', () => {
+  navigator.clipboard?.writeText($('acctInvitePromptText').value || '').catch(() => {});
 });

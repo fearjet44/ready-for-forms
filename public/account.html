@@ -141,6 +141,24 @@
         </div>
       </section>
 
+      <section class="card onboarding-card" id="agentOnboardCard" hidden>
+        <div class="micro">60-Second Agent Setup</div>
+        <h2>Connect Your AI Agent</h2>
+        <p class="hint">Generate a one-time, single-use setup prompt to connect Claude Code, Codex, Antigravity, Cursor, or OpenCode to query your records and verify signed PDFs (read-only; agents can never sign or void).</p>
+        <div class="actions">
+          <button type="button" id="acctQuickAgentBtn">Generate &amp; Copy Setup Prompt</button>
+          <a class="button-link" href="/admin/#agent-invites">Manage agent invites →</a>
+        </div>
+        <div id="acctAgentMsg" class="status" role="status" aria-live="polite"></div>
+        <div id="acctInviteReveal" class="invite-reveal" hidden>
+          <strong id="acctInviteMeta">One-time prompt ready — paste into your AI agent:</strong>
+          <textarea id="acctInvitePromptText" class="prompt-box" readonly rows="9" aria-label="Agent setup prompt"></textarea>
+          <div class="actions" style="margin-top: 10px">
+            <button type="button" class="secondary small" id="acctCopyPromptBtn">Copy Prompt</button>
+          </div>
+        </div>
+      </section>
+
       <section class="card">
         <div class="micro">Account Access</div>
         <h2>Change password</h2>

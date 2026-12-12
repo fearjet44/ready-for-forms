@@ -103,6 +103,73 @@
         </form>
       </section>
 
+      <section class="card" id="agent-invites">
+        <div class="micro">60-Second Self-Registration</div>
+        <h2>Connect Your AI Agent (One-Time Invites)</h2>
+        <p class="hint">Generate a single-use, short-lived setup prompt to paste into Claude Code, Codex, Antigravity, Cursor, or OpenCode. The code burns on first use to mint a scoped Bearer token — your agent can read records and verify PDFs, but can never sign or void.</p>
+        <div class="actions" style="margin-bottom: 12px">
+          <button type="button" id="quickAgentPromptBtn" disabled>Generate &amp; Copy Read-Only Setup Prompt</button>
+        </div>
+        <div id="inviteReveal" class="invite-reveal" hidden>
+          <strong id="inviteRevealMeta">One-time prompt generated — copy now (the invite code will not be shown again):</strong>
+          <textarea id="invitePromptText" class="prompt-box" readonly rows="10" aria-label="Agent setup prompt"></textarea>
+          <div class="actions" style="margin-top: 10px">
+            <button type="button" class="secondary small" id="copyInvitePromptBtn">Copy Prompt</button>
+          </div>
+          <details style="margin-top: 10px">
+            <summary class="hint">Manual curl example</summary>
+            <div class="token-row" style="margin-top: 8px">
+              <code id="inviteCurlText"></code>
+              <button type="button" class="secondary small" id="copyInviteCurlBtn">Copy curl</button>
+            </div>
+          </details>
+        </div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>Code</th>
+                <th>Scopes</th>
+                <th>Status</th>
+                <th>Details</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="invitesBody"></tbody>
+          </table>
+        </div>
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Custom agent invite</h3>
+        <form id="createInviteForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="invLabel">Agent / Invite label</label>
+              <input id="invLabel" type="text" autocomplete="off" placeholder="Owner AI Agent" maxlength="80" />
+            </div>
+            <div class="field">
+              <label for="invUser">Act as user</label>
+              <select id="invUser"></select>
+            </div>
+            <div class="field">
+              <label for="invTtl">Expires after</label>
+              <select id="invTtl">
+                <option value="15" selected>15 minutes</option>
+                <option value="60">1 hour</option>
+                <option value="1440">24 hours</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label>Scopes</label>
+              <div id="invScopes" class="scope-list"></div>
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="createInviteBtn" disabled>Generate invite prompt</button>
+          </div>
+          <div id="inviteMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
       <section class="card">
         <div class="micro">Automation &amp; Scopes</div>
         <h2>API Tokens (Agents &amp; Integrations)</h2>
