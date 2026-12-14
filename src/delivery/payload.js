@@ -172,18 +172,27 @@ export async function buildBatchZipPackage({ repo, batchId, now = new Date() }) 
   const csv = manifestCsv(documents, voided);
   const zip = createZipWriter();
   const chunks = [];
+  const batchFiles = [];
   for (const d of signedDocs) {
     const docPdf = await repo.getBatchDocumentPdf(d.id, 'signed');
     if (!docPdf) {
       throw new DeliveryError(`Signed PDF missing for batch document ${d.id}`, { retryable: false, code: 'pdf_missing' });
     }
-    if (d.signedSha256 && sha256(docPdf) !== d.signedSha256) {
+    const digest = sha256(docPdf);
+    if (d.signedSha256 && digest !== d.signedSha256) {
       throw new DeliveryError(`Signed PDF for batch document ${d.id} failed SHA-256 check`, {
         retryable: false,
         code: 'pdf_integrity_failed',
       });
     }
-    chunks.push(zip.file(signedFilename(d.serial, d.filename), docPdf, new Date(d.signedAt)));
+    const fname = signedFilename(d.serial, d.filename);
+    batchFiles.push({
+      filename: fname,
+      content: docPdf,
+      contentType: 'application/pdf',
+      sha256: digest,
+    });
+    chunks.push(zip.file(fname, docPdf, new Date(d.signedAt)));
   }
   chunks.push(zip.file('manifest.csv', csv, now));
   chunks.push(zip.end());
@@ -194,7 +203,7 @@ export async function buildBatchZipPackage({ repo, batchId, now = new Date() }) 
   );
   const zipFilename = `DA-batch-${batch.id}-${datePart}.zip`;
 
-  return { batch, documents, signedDocs, csv, zipBytes, zipSha256, zipFilename };
+  return { batch, documents, signedDocs, batchFiles, csv, zipBytes, zipSha256, zipFilename };
 }
 
 export async function buildBatchCompletedArtifacts({
@@ -207,7 +216,7 @@ export async function buildBatchCompletedArtifacts({
   now = new Date(),
 }) {
   const pkg = await buildBatchZipPackage({ repo, batchId, now });
-  const { batch, documents, csv, zipBytes, zipSha256, zipFilename } = pkg;
+  const { batch, documents, batchFiles, csv, zipBytes, zipSha256, zipFilename } = pkg;
 
   let link = null;
   if (includeDownloadUrl) {
@@ -272,6 +281,7 @@ export async function buildBatchCompletedArtifacts({
       { filename: zipFilename, content: zipBytes, contentType: 'application/zip' },
       { filename: `batch-${batch.id}-manifest.csv`, content: Buffer.from(csv, 'utf8'), contentType: 'text/csv; charset=utf-8' },
     ],
+    batchFiles,
     meta: {
       batchId: batch.id,
       signedCount: batch.counts.signed,

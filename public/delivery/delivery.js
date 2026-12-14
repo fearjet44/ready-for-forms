@@ -23,6 +23,24 @@ const CONTROLS = [
   'destWebhookTimeout',
   'destIncludeValues',
   'destIncludeDownloadUrl',
+  'destS3Bucket',
+  'destS3Region',
+  'destS3Endpoint',
+  'destS3Prefix',
+  'destS3BatchMode',
+  'destS3ForcePathStyle',
+  'destS3IncludeJson',
+  'destS3AccessKey',
+  'destS3SecretKey',
+  'destDropboxFolder',
+  'destDropboxBatchMode',
+  'destDropboxMode',
+  'destDropboxAuthMode',
+  'destDropboxIncludeJson',
+  'destDropboxRefreshToken',
+  'destDropboxAppKey',
+  'destDropboxAppSecret',
+  'destDropboxAccessToken',
   'saveDestBtn',
   'resetDestBtn',
   'refreshJobsBtn',
@@ -90,6 +108,14 @@ function syncFormFields() {
   const adapter = $('destAdapter').value;
   $('emailConfigFields').hidden = adapter !== 'email';
   $('webhookConfigFields').hidden = adapter !== 'webhook';
+  $('s3ConfigFields').hidden = adapter !== 's3';
+  $('dropboxConfigFields').hidden = adapter !== 'dropbox';
+
+  const dbxAuth = $('destDropboxAuthMode').value;
+  $('dbxRefreshWrap').hidden = dbxAuth !== 'refresh_token';
+  $('dbxAppKeyWrap').hidden = dbxAuth !== 'refresh_token';
+  $('dbxAppSecretWrap').hidden = dbxAuth !== 'refresh_token';
+  $('dbxAccessWrap').hidden = dbxAuth !== 'access_token';
 
   const scope = $('destScope').value;
   $('destFormWrap').hidden = scope !== 'form';
@@ -127,7 +153,42 @@ function resetDestForm() {
   $('destWebhookTimeout').value = '10000';
   $('destIncludeValues').checked = true;
   $('destIncludeDownloadUrl').checked = true;
-  for (const id of ['destName', 'destEmailTo', 'destSubjectPrefix', 'destWebhookUrl', 'destWebhookTimeout']) {
+  $('destS3Bucket').value = '';
+  $('destS3Region').value = 'us-east-1';
+  $('destS3Endpoint').value = '';
+  $('destS3Prefix').value = 'ready-for-forms/{year}/{month}';
+  $('destS3BatchMode').value = 'individual';
+  $('destS3ForcePathStyle').checked = false;
+  $('destS3IncludeJson').checked = true;
+  $('destS3AccessKey').value = '';
+  $('destS3SecretKey').value = '';
+  $('destDropboxFolder').value = '/Ready 4 Forms/{year}/{month}';
+  $('destDropboxBatchMode').value = 'individual';
+  $('destDropboxMode').value = 'overwrite';
+  $('destDropboxAuthMode').value = 'refresh_token';
+  $('destDropboxIncludeJson').checked = false;
+  $('destDropboxRefreshToken').value = '';
+  $('destDropboxAppKey').value = '';
+  $('destDropboxAppSecret').value = '';
+  $('destDropboxAccessToken').value = '';
+  for (const id of [
+    'destName',
+    'destEmailTo',
+    'destSubjectPrefix',
+    'destWebhookUrl',
+    'destWebhookTimeout',
+    'destS3Bucket',
+    'destS3Region',
+    'destS3Endpoint',
+    'destS3Prefix',
+    'destS3AccessKey',
+    'destS3SecretKey',
+    'destDropboxFolder',
+    'destDropboxRefreshToken',
+    'destDropboxAppKey',
+    'destDropboxAppSecret',
+    'destDropboxAccessToken',
+  ]) {
     clearFieldInvalid(id);
   }
   syncFormFields();
@@ -148,11 +209,31 @@ function loadDestIntoForm(dest) {
     $('destEmailTo').value = (dest.config?.to || []).join(', ');
     $('destSubjectPrefix').value = dest.config?.subjectPrefix || '';
     $('destAttachPdf').checked = dest.config?.attachPdf !== false;
-  } else {
+  } else if (dest.adapter === 'webhook') {
     $('destWebhookUrl').value = dest.config?.url || '';
     $('destWebhookTimeout').value = String(dest.config?.timeoutMs || 10000);
     $('destIncludeValues').checked = dest.config?.includeValues !== false;
     $('destIncludeDownloadUrl').checked = dest.config?.includeDownloadUrl !== false;
+  } else if (dest.adapter === 's3') {
+    $('destS3Bucket').value = dest.config?.bucket || '';
+    $('destS3Region').value = dest.config?.region || 'us-east-1';
+    $('destS3Endpoint').value = dest.config?.endpoint || '';
+    $('destS3Prefix').value = dest.config?.prefix || 'ready-for-forms/{year}/{month}';
+    $('destS3BatchMode').value = dest.config?.batchFileMode || 'individual';
+    $('destS3ForcePathStyle').checked = Boolean(dest.config?.forcePathStyle);
+    $('destS3IncludeJson').checked = dest.config?.includeJson !== false;
+    $('destS3AccessKey').value = '';
+    $('destS3SecretKey').value = '';
+  } else if (dest.adapter === 'dropbox') {
+    $('destDropboxFolder').value = dest.config?.folderPath || '/Ready 4 Forms/{year}/{month}';
+    $('destDropboxBatchMode').value = dest.config?.batchFileMode || 'individual';
+    $('destDropboxMode').value = dest.config?.mode || 'overwrite';
+    $('destDropboxIncludeJson').checked = dest.config?.includeJson === true;
+    $('destDropboxAuthMode').value = String(dest.secretHint || '').startsWith('token:') ? 'access_token' : 'refresh_token';
+    $('destDropboxRefreshToken').value = '';
+    $('destDropboxAppKey').value = '';
+    $('destDropboxAppSecret').value = '';
+    $('destDropboxAccessToken').value = '';
   }
   syncFormFields();
   $('destName').focus?.();
@@ -201,7 +282,7 @@ function renderDestinations(list) {
     const tr = document.createElement('tr');
     const scopeText = d.scopeType === 'form' ? `form: ${d.formId}` : d.scopeType;
     const targetText =
-      d.adapter === 'webhook' && d.secretHint
+      d.secretHint
         ? `${summarizeDestinationTarget(d)} (${d.secretHint})`
         : summarizeDestinationTarget(d);
 
@@ -451,6 +532,7 @@ async function runRetryJob(job, btn) {
 
 $('destAdapter').addEventListener('change', () => syncFormFields());
 $('destScope').addEventListener('change', () => syncFormFields());
+$('destDropboxAuthMode').addEventListener('change', () => syncFormFields());
 $('resetDestBtn').addEventListener('click', () => {
   setMsg($('destFormMsg'), '', '');
   resetDestForm();
@@ -464,7 +546,24 @@ $('destinationForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!ready) return;
   setMsg($('destFormMsg'), '', '');
-  for (const id of ['destName', 'destEmailTo', 'destSubjectPrefix', 'destWebhookUrl', 'destWebhookTimeout']) {
+  for (const id of [
+    'destName',
+    'destEmailTo',
+    'destSubjectPrefix',
+    'destWebhookUrl',
+    'destWebhookTimeout',
+    'destS3Bucket',
+    'destS3Region',
+    'destS3Endpoint',
+    'destS3Prefix',
+    'destS3AccessKey',
+    'destS3SecretKey',
+    'destDropboxFolder',
+    'destDropboxRefreshToken',
+    'destDropboxAppKey',
+    'destDropboxAppSecret',
+    'destDropboxAccessToken',
+  ]) {
     clearFieldInvalid(id);
   }
 
@@ -473,27 +572,62 @@ $('destinationForm').addEventListener('submit', async (e) => {
   if ($('destEventBatchCompleted').checked) events.push('batch.completed');
 
   const adapter = $('destAdapter').value;
+  let config;
+  let credentials = null;
+  if (adapter === 'email') {
+    config = {
+      to: $('destEmailTo').value,
+      subjectPrefix: $('destSubjectPrefix').value,
+      attachPdf: $('destAttachPdf').checked,
+      includeSummary: true,
+    };
+  } else if (adapter === 'webhook') {
+    config = {
+      url: $('destWebhookUrl').value,
+      timeoutMs: $('destWebhookTimeout').value,
+      includeValues: $('destIncludeValues').checked,
+      includeDownloadUrl: $('destIncludeDownloadUrl').checked,
+    };
+  } else if (adapter === 's3') {
+    config = {
+      bucket: $('destS3Bucket').value,
+      region: $('destS3Region').value,
+      endpoint: $('destS3Endpoint').value,
+      prefix: $('destS3Prefix').value,
+      batchFileMode: $('destS3BatchMode').value,
+      forcePathStyle: $('destS3ForcePathStyle').checked,
+      includeJson: $('destS3IncludeJson').checked,
+    };
+    credentials = {
+      accessKeyId: $('destS3AccessKey').value,
+      secretAccessKey: $('destS3SecretKey').value,
+    };
+  } else if (adapter === 'dropbox') {
+    config = {
+      folderPath: $('destDropboxFolder').value,
+      batchFileMode: $('destDropboxBatchMode').value,
+      mode: $('destDropboxMode').value,
+      includeJson: $('destDropboxIncludeJson').checked,
+    };
+    credentials = {
+      authMode: $('destDropboxAuthMode').value,
+      refreshToken: $('destDropboxRefreshToken').value,
+      appKey: $('destDropboxAppKey').value,
+      appSecret: $('destDropboxAppSecret').value,
+      accessToken: $('destDropboxAccessToken').value,
+    };
+  }
+
   const check = validateDestinationInput({
     name: $('destName').value,
     adapter,
     scopeType: $('destScope').value,
     formId: $('destFormId').value,
     events,
+    isEdit: editingDestId != null,
     allowPrivateUrls,
-    config:
-      adapter === 'email'
-        ? {
-            to: $('destEmailTo').value,
-            subjectPrefix: $('destSubjectPrefix').value,
-            attachPdf: $('destAttachPdf').checked,
-            includeSummary: true,
-          }
-        : {
-            url: $('destWebhookUrl').value,
-            timeoutMs: $('destWebhookTimeout').value,
-            includeValues: $('destIncludeValues').checked,
-            includeDownloadUrl: $('destIncludeDownloadUrl').checked,
-          },
+    config,
+    credentials,
   });
 
   if (!check.ok) {
@@ -508,7 +642,12 @@ $('destinationForm').addEventListener('submit', async (e) => {
     const url = isEdit ? `/api/admin/delivery/destinations/${editingDestId}` : '/api/admin/delivery/destinations';
     const method = isEdit ? 'PATCH' : 'POST';
     const payload = isEdit
-      ? { name: check.value.name, events: check.value.events, config: check.value.config }
+      ? {
+          name: check.value.name,
+          events: check.value.events,
+          config: check.value.config,
+          ...(check.value.credentials ? { credentials: check.value.credentials } : {}),
+        }
       : check.value;
     const res = await authFetch(url, {
       method,

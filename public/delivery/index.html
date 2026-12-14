@@ -36,7 +36,7 @@
           </div>
         </div>
         <p class="hint">
-          Route signed forms and completed duty-assignment batches automatically to email recipients or HMAC-SHA256 signed webhooks. Failed deliveries retry with exponential backoff (30s → 2m → 10m → 30m → 2h) and can always be retried manually.
+          Route signed forms and completed duty-assignment batches automatically to email recipients, HMAC-SHA256 signed webhooks, S3-compatible buckets (AWS S3 / Cloudflare R2 / Backblaze B2 / MinIO), or Dropbox folders. Failed deliveries retry with exponential backoff (30s → 2m → 10m → 30m → 2h) and can always be retried manually.
         </p>
 
         <div class="table-wrap">
@@ -69,6 +69,8 @@
               <select id="destAdapter" disabled>
                 <option value="email">Email Recipients</option>
                 <option value="webhook">Signed Webhook</option>
+                <option value="s3">S3-Compatible Storage (S3 / R2 / B2 / MinIO)</option>
+                <option value="dropbox">Dropbox Folder</option>
               </select>
             </div>
             <div class="field">
@@ -141,6 +143,102 @@
             </div>
           </div>
 
+          <div id="s3ConfigFields" class="fields" style="margin-top: 12px" hidden>
+            <div class="field">
+              <label for="destS3Bucket">Bucket name <span class="req">*</span></label>
+              <input id="destS3Bucket" type="text" maxlength="63" placeholder="e.g. my-flight-records" disabled />
+            </div>
+            <div class="field">
+              <label for="destS3Region">Region</label>
+              <input id="destS3Region" type="text" maxlength="32" value="us-east-1" placeholder="us-east-1 or auto (R2)" disabled />
+            </div>
+            <div class="field" style="grid-column: 1 / -1">
+              <label for="destS3Endpoint">Custom Endpoint URL (optional — for Cloudflare R2, Backblaze B2, MinIO, Wasabi)</label>
+              <input id="destS3Endpoint" type="url" maxlength="2048" placeholder="https://&lt;account&gt;.r2.cloudflarestorage.com" disabled />
+            </div>
+            <div class="field" style="grid-column: 1 / -1">
+              <label for="destS3Prefix">Key prefix template (supports <code>{year}</code>, <code>{month}</code>, <code>{formId}</code>, <code>{tail}</code>, <code>{batchId}</code>)</label>
+              <input id="destS3Prefix" type="text" maxlength="240" value="ready-for-forms/{year}/{month}" disabled />
+            </div>
+            <div class="field">
+              <label for="destS3BatchMode">Batch filing mode</label>
+              <select id="destS3BatchMode" disabled>
+                <option value="individual">Individual signed PDFs + manifest.csv</option>
+                <option value="zip">Single ZIP + manifest.csv</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="check" for="destS3ForcePathStyle" style="margin-top: 24px">
+                <input id="destS3ForcePathStyle" type="checkbox" disabled />
+                <span>Force path-style URLs (recommended for R2/MinIO)</span>
+              </label>
+            </div>
+            <div class="field">
+              <label class="check" for="destS3IncludeJson" style="margin-top: 24px">
+                <input id="destS3IncludeJson" type="checkbox" checked disabled />
+                <span>Upload structured JSON metadata sidecar</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="destS3AccessKey">Access Key ID <span class="req">*</span></label>
+              <input id="destS3AccessKey" type="text" maxlength="128" autocomplete="off" placeholder="AKIA… (blank to keep on edit)" disabled />
+            </div>
+            <div class="field">
+              <label for="destS3SecretKey">Secret Access Key <span class="req">*</span></label>
+              <input id="destS3SecretKey" type="password" maxlength="256" autocomplete="new-password" placeholder="Encrypted at rest (blank to keep on edit)" disabled />
+            </div>
+          </div>
+
+          <div id="dropboxConfigFields" class="fields" style="margin-top: 12px" hidden>
+            <div class="field" style="grid-column: 1 / -1">
+              <label for="destDropboxFolder">Folder path template (supports <code>{year}</code>, <code>{month}</code>, <code>{formId}</code>, <code>{tail}</code>, <code>{batchId}</code>) <span class="req">*</span></label>
+              <input id="destDropboxFolder" type="text" maxlength="240" value="/Ready 4 Forms/{year}/{month}" disabled />
+            </div>
+            <div class="field">
+              <label for="destDropboxBatchMode">Batch filing mode</label>
+              <select id="destDropboxBatchMode" disabled>
+                <option value="individual">Individual signed PDFs + manifest.csv (monthly folder)</option>
+                <option value="zip">Single ZIP + manifest.csv</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="destDropboxMode">Existing filename behavior</label>
+              <select id="destDropboxMode" disabled>
+                <option value="overwrite">Overwrite (idempotent retries)</option>
+                <option value="add">Auto-rename on conflict</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="destDropboxAuthMode">Authentication method</label>
+              <select id="destDropboxAuthMode" disabled>
+                <option value="refresh_token">OAuth2 Refresh Token (recommended)</option>
+                <option value="access_token">Scoped Access Token</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="check" for="destDropboxIncludeJson" style="margin-top: 24px">
+                <input id="destDropboxIncludeJson" type="checkbox" disabled />
+                <span>Also upload JSON metadata sidecar</span>
+              </label>
+            </div>
+            <div class="field" id="dbxRefreshWrap" style="grid-column: 1 / -1">
+              <label for="destDropboxRefreshToken">OAuth2 Refresh Token <span class="req">*</span></label>
+              <input id="destDropboxRefreshToken" type="password" maxlength="512" autocomplete="new-password" placeholder="Encrypted at rest (blank to keep on edit)" disabled />
+            </div>
+            <div class="field" id="dbxAppKeyWrap">
+              <label for="destDropboxAppKey">Dropbox App Key <span class="req">*</span></label>
+              <input id="destDropboxAppKey" type="text" maxlength="128" autocomplete="off" placeholder="App key (blank to keep on edit)" disabled />
+            </div>
+            <div class="field" id="dbxAppSecretWrap">
+              <label for="destDropboxAppSecret">Dropbox App Secret <span class="req">*</span></label>
+              <input id="destDropboxAppSecret" type="password" maxlength="256" autocomplete="new-password" placeholder="App secret (blank to keep on edit)" disabled />
+            </div>
+            <div class="field" id="dbxAccessWrap" style="grid-column: 1 / -1" hidden>
+              <label for="destDropboxAccessToken">Dropbox Access Token <span class="req">*</span></label>
+              <input id="destDropboxAccessToken" type="password" maxlength="1024" autocomplete="new-password" placeholder="sl.… (blank to keep on edit)" disabled />
+            </div>
+          </div>
+
           <div class="actions" style="margin-top: 14px">
             <button type="submit" id="saveDestBtn" disabled>Save destination</button>
             <button type="button" class="secondary" id="resetDestBtn" hidden disabled>Cancel edit</button>
@@ -196,6 +294,8 @@
                 <option value="">All adapters</option>
                 <option value="email">email</option>
                 <option value="webhook">webhook</option>
+                <option value="s3">s3</option>
+                <option value="dropbox">dropbox</option>
               </select>
             </div>
             <div class="field">

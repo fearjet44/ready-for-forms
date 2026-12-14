@@ -14,6 +14,25 @@ export const BACKOFF_SECONDS = Object.freeze([30, 120, 600, 1800, 7200]);
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
+function normalizeSecretResult(rawResult) {
+  if (!rawResult) return null;
+  if (rawResult.secretObj) {
+    return {
+      secretObj: rawResult.secretObj,
+      hint: rawResult.hint ?? null,
+      signingSecret: rawResult.signingSecret ?? null,
+    };
+  }
+  if (rawResult.signingSecret) {
+    return {
+      secretObj: rawResult,
+      hint: formatSecretHint(rawResult.signingSecret),
+      signingSecret: rawResult.signingSecret,
+    };
+  }
+  return { secretObj: rawResult, hint: null, signingSecret: null };
+}
+
 function badRequest(message, code = 'invalid_delivery_destination') {
   return Object.assign(new Error(message), { status: 400, code, expose: true });
 }
@@ -155,6 +174,7 @@ export function createDeliveryService({
         payloadMeta: {
           ...(job.payloadMeta || {}),
           ...(artifacts.meta || {}),
+          ...(res.meta || {}),
           ...(res.dryRun ? { dryRun: true } : {}),
         },
       });
@@ -240,13 +260,14 @@ export function createDeliveryService({
     const cleanConfig = adapter.validateConfig(input?.config || {}, {
       allowPrivateUrls: deliveryCfg().allowPrivateUrls,
     });
-    const secretObj = adapter.validateSecret(input?.signingSecret, { isUpdate: false, hasExisting: false });
+    const rawSecretInput = input?.credentials !== undefined ? input.credentials : input?.signingSecret;
+    const secretRes = normalizeSecretResult(adapter.validateSecret(rawSecretInput, { isUpdate: false, hasExisting: false }));
 
     let secretEncrypted = null;
     let secretHint = null;
-    if (secretObj) {
-      secretEncrypted = encryptDeliverySecret(secretObj, config?.auth?.mfaKey);
-      secretHint = formatSecretHint(secretObj.signingSecret);
+    if (secretRes) {
+      secretEncrypted = encryptDeliverySecret(secretRes.secretObj, config?.auth?.mfaKey);
+      secretHint = secretRes.hint;
     }
 
     const destination = await repo.createDeliveryDestination({
@@ -263,7 +284,7 @@ export function createDeliveryService({
     });
     return {
       destination,
-      ...(secretObj?.signingSecret ? { signingSecret: secretObj.signingSecret } : {}),
+      ...(secretRes?.signingSecret ? { signingSecret: secretRes.signingSecret } : {}),
     };
   }
 
@@ -284,12 +305,15 @@ export function createDeliveryService({
     let secretEncrypted = undefined;
     let secretHint = undefined;
     let returnedSecret = null;
-    if (input?.signingSecret !== undefined && input.signingSecret !== null && input.signingSecret !== '') {
-      const secretObj = adapter.validateSecret(input.signingSecret, { isUpdate: true, hasExisting: Boolean(existing.secretEncrypted) });
-      if (secretObj) {
-        secretEncrypted = encryptDeliverySecret(secretObj, config?.auth?.mfaKey);
-        secretHint = formatSecretHint(secretObj.signingSecret);
-        returnedSecret = secretObj.signingSecret;
+    const rawUpdateSecret = input?.credentials !== undefined ? input.credentials : input?.signingSecret;
+    if (rawUpdateSecret !== undefined && rawUpdateSecret !== null && rawUpdateSecret !== '') {
+      const secretRes = normalizeSecretResult(
+        adapter.validateSecret(rawUpdateSecret, { isUpdate: true, hasExisting: Boolean(existing.secretEncrypted) }),
+      );
+      if (secretRes) {
+        secretEncrypted = encryptDeliverySecret(secretRes.secretObj, config?.auth?.mfaKey);
+        secretHint = secretRes.hint;
+        returnedSecret = secretRes.signingSecret;
       }
     }
 
