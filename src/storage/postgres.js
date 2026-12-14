@@ -2146,12 +2146,13 @@ export class PostgresRepository {
     maxAttempts = 5,
     payloadMeta = {},
     createdBy = null,
+    nextAttemptAt = null,
   }) {
     const cleanKey = String(idempotencyKey ?? '').trim();
     if (!cleanKey) throw new StorageError('idempotencyKey is required', { code: 'invalid_delivery_job', status: 400 });
     const { rows } = await this.run(
-      `INSERT INTO delivery_jobs (destination_id, destination_name, adapter, event_type, entity_type, entity_id, form_id, idempotency_key, max_attempts, payload_meta, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
+      `INSERT INTO delivery_jobs (destination_id, destination_name, adapter, event_type, entity_type, entity_id, form_id, idempotency_key, max_attempts, payload_meta, created_by, next_attempt_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, COALESCE($12::timestamptz, NOW()))
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING *`,
       [
@@ -2166,6 +2167,7 @@ export class PostgresRepository {
         Math.max(1, Number(maxAttempts) || 5),
         JSON.stringify(payloadMeta ?? {}),
         createdBy,
+        nextAttemptAt,
       ],
     );
     if (rows.length) return { job: mapDeliveryJob(rows[0]), created: true };

@@ -16,8 +16,49 @@ export const needsNextConfirm = ({ inked, submitted }) => Boolean(inked && !subm
 export const flightHasContent = (values) => FLIGHT_FIELDS.some((k) => String(values[k] || '').trim() !== '');
 // Submit button label from the server's runtime /api/config. Unknown/missing config => dry-run label (fail safe).
 export const SUBMIT_LABEL_LIVE = 'Create PDF & send';
+export const SUBMIT_LABEL_LIVE_LOCAL = 'Create PDF';
 export const SUBMIT_LABEL_DRY = 'Create PDF (dry run)';
-export const submitLabel = (config) => (config && config.dryRun === false ? SUBMIT_LABEL_LIVE : SUBMIT_LABEL_DRY);
+export const submitLabel = (config, { hasRecipients = true } = {}) => {
+  if (!config || config.dryRun !== false) return SUBMIT_LABEL_DRY;
+  return hasRecipients ? SUBMIT_LABEL_LIVE : SUBMIT_LABEL_LIVE_LOCAL;
+};
+
+const RECIPIENT_EMAIL_RE = /^[^\s@,;<>"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+
+/** Client-side check matching server `validateRecipients` (blank allowed; max 5 comma/space-separated addresses). */
+export function validateRecipientList(raw, { max = 5 } = {}) {
+  const list = String(raw ?? '')
+    .split(/[,;\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (list.length > max) {
+    return { ok: false, to: list, message: `Enter at most ${max} email addresses.` };
+  }
+  const invalid = list.filter((x) => !RECIPIENT_EMAIL_RE.test(x) || x.length > 254);
+  if (invalid.length) {
+    return {
+      ok: false,
+      to: list,
+      message: `Invalid email address: ${invalid[0]}. Use comma-separated addresses like name@example.com, or leave blank to only download.`,
+    };
+  }
+  return { ok: true, to: list, message: '' };
+}
+
+/** Neutral labels for /fill.html, honoring optional form-defined overrides. */
+export function fillPageLabels(def) {
+  const customKicker = typeof def?.kicker === 'string' && def.kicker.trim() ? def.kicker.trim() : '';
+  const category = typeof def?.category === 'string' && def.category.trim() ? def.category.trim() : '';
+  const serialized = Boolean(def?.serial && def.serial.mode !== 'none');
+  const kicker = customKicker || category || (serialized ? 'Serialized Form' : 'Form');
+
+  const customSendKicker = typeof def?.sendKicker === 'string' && def.sendKicker.trim() ? def.sendKicker.trim() : '';
+  const sendKicker = customSendKicker || (def?.signing ? 'Electronic Signature & Delivery' : 'Review & Submit');
+
+  const customSendHeading = typeof def?.sendHeading === 'string' && def.sendHeading.trim() ? def.sendHeading.trim() : '';
+  const sendHeading = customSendHeading || (def?.signing ? 'Sign & finish' : 'Finish & send');
+  return { kicker, sendKicker, sendHeading };
+}
 
 // Circled-option toggles (form.json widget "choice"). Single-select acts like a radio button that
 // can be cleared: tapping the selected option clears it, tapping another replaces it. Multi-select

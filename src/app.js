@@ -15,6 +15,7 @@ import { effectiveStageRoles, getOrgStageRoleOverrides } from './forms/org-setti
 import { orgSettingsRoutes } from './forms/org-settings-routes.js';
 import { builderRoutes } from './forms/builder-routes.js';
 import { resolveSerialOwner, resolveSerialScheme } from './forms/serial.js';
+import { resolveEffectiveSigning } from './forms/signing.js';
 import { serialRoutes } from './forms/serial-routes.js';
 import { hasStages } from './forms/stages.js';
 import { stageRoutes } from './forms/stage-routes.js';
@@ -26,7 +27,7 @@ import { createDeliveryService } from './delivery/service.js';
 import { guestRoutes } from './guest/routes.js';
 import { createGuestService } from './guest/service.js';
 import { json, pdf } from './http.js';
-import { appIconPng } from './icon.js';
+import { appFaviconIco, appIconPng } from './icon.js';
 import { mcpRoutes } from './mcp/routes.js';
 import { recordsRoutes } from './records/routes.js';
 import { renderForm, submitForm } from './submit.js';
@@ -225,8 +226,10 @@ export function createApp({
         const dbFormRow = repo ? await repo.getVaultForm(id) : null;
         const guestSigningEnabled =
           guestSigningSupported && (dbFormRow ? Boolean(dbFormRow.guestSigningEnabled) : registry.isGuestSigningEnabled(id));
+        const effectiveSigning = resolveEffectiveSigning(def);
         const out = {
           ...(stages !== def.stages ? { ...def, stages } : def),
+          ...(effectiveSigning && !def.signing ? { signing: effectiveSigning } : {}),
           templateSha256,
           linkedForms,
           active,
@@ -295,6 +298,7 @@ export function createApp({
       }),
     ],
     ['GET', /^\/apple-touch-icon\.png$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, body: appIconPng() })],
+    ['GET', /^\/favicon\.ico$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/x-icon', 'Cache-Control': 'public, max-age=86400' }, body: appFaviconIco() })],
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
     ...recordsRoutes({ repo, registry, requireAuth }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),

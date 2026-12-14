@@ -547,7 +547,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
 
   async function claimInitialAdmin({ email, displayName, password, pin, claimToken, userAgent = null, ipAddress = null } = {}) {
     if (isClaimTokenRequired() && !eq(String(claimToken ?? '').trim(), activeClaimToken)) {
-      throw httpError(403, 'Invalid or missing bootstrap claim token', 'invalid_claim_token');
+      throw httpError(403, 'Invalid or missing setup code', 'invalid_claim_token');
     }
     const cleanEmail = String(email ?? '').trim();
     if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
@@ -579,6 +579,39 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     });
     const updatedUser = await repo.updateUser(user.id, { lastLoginAt: now.toISOString() });
     return { token: rawToken, maxAge, session, user: updatedUser, mfaEnrollmentRequired: true };
+  }
+
+  async function getPendingMfaEnrollmentStatus(session) {
+    if (!session?.id) return { pending: false, expiresAt: null };
+    const pending = await repo.getSessionMfaPending(session.id);
+    if (!pending?.mfaPending || !pending.mfaPendingExpires || new Date(pending.mfaPendingExpires).getTime() <= clock().getTime()) {
+      return { pending: false, expiresAt: null };
+    }
+    return { pending: true, expiresAt: pending.mfaPendingExpires };
+  }
+
+  async function getPendingMfaEnrollment(session, userId) {
+    const key = requireMfaKey();
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (user.mfaEnabled) return { pending: false };
+    const pending = await repo.getSessionMfaPending(session.id);
+    if (!pending?.mfaPending || !pending.mfaPendingExpires || new Date(pending.mfaPendingExpires).getTime() <= clock().getTime()) {
+      return { pending: false };
+    }
+    const secret = decryptMfaSecret(pending.mfaPending, user.id, key);
+    const otpauthUri = buildOtpauthUri({
+      secret,
+      email: user.email,
+      issuer: config.auth?.mfaIssuer || 'Ready 4 Forms',
+    });
+    return {
+      pending: true,
+      secret,
+      otpauthUri,
+      qrDataUrl: qrToDataUrl(otpauthUri),
+      expiresAt: pending.mfaPendingExpires,
+    };
   }
 
   async function startMfaEnrollment(session, userId, { currentPassword } = {}) {
@@ -935,6 +968,8 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     unlockUserPin,
     resetUserPin,
     claimInitialAdmin,
+    getPendingMfaEnrollmentStatus,
+    getPendingMfaEnrollment,
     startMfaEnrollment,
     confirmMfaEnrollment,
     verifyMfaChallenge,

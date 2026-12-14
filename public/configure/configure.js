@@ -105,7 +105,7 @@ function renderVaultDirectory(vault) {
 
     tr.append(
       cell(f.title),
-      pillCell(f.active ? 'Active' : 'In Vault', f.active ? 'green' : ''),
+      pillCell(f.active ? 'Active' : 'Inactive', f.active ? 'green' : ''),
       cell(f.serialSummary || 'Unserialized'),
       actTd,
     );

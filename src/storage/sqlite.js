@@ -2395,13 +2395,14 @@ export class SqliteRepository {
     maxAttempts = 5,
     payloadMeta = {},
     createdBy = null,
+    nextAttemptAt = null,
   }) {
     const cleanKey = String(idempotencyKey ?? '').trim();
     if (!cleanKey) throw new StorageError('idempotencyKey is required', { code: 'invalid_delivery_job', status: 400 });
     return this.tx(() => {
       const inserted = this.get(
-        `INSERT INTO delivery_jobs (destination_id, destination_name, adapter, event_type, entity_type, entity_id, form_id, idempotency_key, max_attempts, payload_meta, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO delivery_jobs (destination_id, destination_name, adapter, event_type, entity_type, entity_id, form_id, idempotency_key, max_attempts, payload_meta, created_by, next_attempt_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING *`,
         destinationId,
@@ -2415,6 +2416,7 @@ export class SqliteRepository {
         Math.max(1, Number(maxAttempts) || 5),
         JSON.stringify(payloadMeta ?? {}),
         createdBy,
+        nextAttemptAt,
       );
       if (inserted) return { job: mapDeliveryJob(inserted), created: true };
       const existing = this.get('SELECT * FROM delivery_jobs WHERE idempotency_key = ?', cleanKey);

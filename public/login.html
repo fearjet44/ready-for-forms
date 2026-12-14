@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#0b111b" />
+    <link rel="icon" href="/apple-touch-icon.png" type="image/png" />
     <title>Sign in - Ready 4 Forms</title>
     <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
@@ -45,23 +46,23 @@
         <p class="hint">Create your Ready 4 Forms account to sign in right away.</p>
         <div class="fields single-col">
           <div class="field">
-            <label for="regEmail">Email</label>
+            <label for="regEmail">Email<span class="sr-only"> (create account)</span></label>
             <input id="regEmail" name="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required />
           </div>
           <div class="field">
-            <label for="regName">Display name</label>
+            <label for="regName">Display name<span class="sr-only"> (create account)</span></label>
             <input id="regName" name="displayName" type="text" autocomplete="name" maxlength="80" required />
           </div>
           <div class="field">
-            <label for="regPassword">Password (10+ characters)</label>
+            <label for="regPassword">Password (10+ characters)<span class="sr-only"> (create account)</span></label>
             <input id="regPassword" name="new-password" type="password" autocomplete="new-password" minlength="10" required />
           </div>
           <div class="field">
-            <label for="regPasswordConfirm">Confirm password</label>
+            <label for="regPasswordConfirm">Confirm password<span class="sr-only"> (create account)</span></label>
             <input id="regPasswordConfirm" name="confirm-password" type="password" autocomplete="new-password" minlength="10" required />
           </div>
           <div class="field" id="regPinField" hidden>
-            <label for="regPin">Signing PIN (4–8 digits, optional)</label>
+            <label for="regPin">Signing PIN (4–8 digits — can be set later, required before signing)</label>
             <input id="regPin" name="signing-pin" type="text" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" class="pin-masked" />
           </div>
         </div>
@@ -78,33 +79,33 @@
       <form class="card auth-card" id="claimForm" autocomplete="off" novalidate hidden>
         <div class="micro">First-Install Setup</div>
         <h1>Claim administrator seat</h1>
-        <p class="hint">No user accounts exist yet. Claim the initial administrator seat, then enroll two-factor authentication (TOTP) to unlock Administration.</p>
+        <p class="hint">No user accounts exist yet. Complete this form to set up your administrator account, then enroll an authenticator app (TOTP) on the next screen to unlock Administration.</p>
         <div id="claimMfaWarn" class="warn-banner" hidden>
           <code>MFA_KEY</code> is not configured on the server yet. You can claim the admin seat now, and <code>/admin</code> will unlock once <code>MFA_KEY</code> is configured and you enroll TOTP MFA.
         </div>
         <div class="fields single-col" style="margin-top: 14px">
           <div class="field" id="claimTokenField" hidden>
-            <label for="claimToken">Bootstrap claim token (from startup logs)</label>
-            <input id="claimToken" type="password" autocomplete="off" />
+            <label for="claimToken">Setup code (from your welcome email)</label>
+            <input id="claimToken" type="password" autocomplete="off" placeholder="One-time setup code (self-host: startup logs)" />
           </div>
           <div class="field">
             <label for="claimEmail">Administrator email</label>
             <input id="claimEmail" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" required />
           </div>
           <div class="field">
-            <label for="claimName">Display name</label>
+            <label for="claimName">Administrator display name</label>
             <input id="claimName" type="text" placeholder="Chief Pilot" required />
           </div>
           <div class="field">
-            <label for="claimPassword">Password (10+ characters)</label>
+            <label for="claimPassword">Administrator password (10+ characters)</label>
             <input id="claimPassword" type="password" autocomplete="new-password" required />
           </div>
           <div class="field">
-            <label for="claimPasswordConfirm">Confirm password</label>
+            <label for="claimPasswordConfirm">Confirm administrator password</label>
             <input id="claimPasswordConfirm" type="password" autocomplete="new-password" required />
           </div>
           <div class="field">
-            <label for="claimPin">Signing PIN (4–8 digits, optional)</label>
+            <label for="claimPin">Signing PIN (4–8 digits — can be set later, required before signing)</label>
             <input id="claimPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" />
           </div>
         </div>

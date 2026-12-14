@@ -3,6 +3,48 @@ import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } 
 const $ = (id) => document.getElementById(id);
 let authState = null;
 let latestRecoveryCodes = [];
+let hasPendingMfaSetup = false;
+let recoveryAcknowledged = true;
+
+function updateRecoveryAckControls() {
+  const ack = Boolean($('recoverySavedAck')?.checked);
+  recoveryAcknowledged = $('recoveryReveal').hidden || ack;
+  const contBtn = $('recoveryContinueBtn');
+  if (contBtn) contBtn.disabled = !ack;
+  const adminLink = $('adminUnlockLink');
+  if (adminLink) {
+    if (ack) adminLink.removeAttribute('aria-disabled');
+    else adminLink.setAttribute('aria-disabled', 'true');
+  }
+}
+
+function showPendingMfaSetup(data, { resumed = false } = {}) {
+  hasPendingMfaSetup = true;
+  $('mfaQrImg').src = data.qrDataUrl;
+  $('mfaSecretCode').textContent = data.secret;
+  if ($('mfaManualKeyDetails')) $('mfaManualKeyDetails').open = false;
+  if ($('mfaResumeNote')) $('mfaResumeNote').hidden = !resumed;
+  $('mfaSetupBox').hidden = false;
+  if ($('mfaPendingReplaceWarn')) $('mfaPendingReplaceWarn').hidden = false;
+  if ($('mfaReplaceConfirm')) $('mfaReplaceConfirm').checked = false;
+  $('mfaStartBtn').textContent = 'Generate new QR code';
+}
+
+function clearPendingMfaSetup() {
+  hasPendingMfaSetup = false;
+  $('mfaSetupBox').hidden = true;
+  if ($('mfaResumeNote')) $('mfaResumeNote').hidden = true;
+  if ($('mfaPendingReplaceWarn')) $('mfaPendingReplaceWarn').hidden = true;
+  if ($('mfaReplaceConfirm')) $('mfaReplaceConfirm').checked = false;
+  $('mfaStartBtn').textContent = 'Set up authenticator app';
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (!recoveryAcknowledged) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 
 function formatPinStatus(u) {
   if (u.pinLockedUntil && new Date(u.pinLockedUntil).getTime() > Date.now()) {
@@ -79,8 +121,10 @@ function showRecoveryCodes(codes, user) {
     box.textContent = code;
     grid.append(box);
   }
+  if ($('recoverySavedAck')) $('recoverySavedAck').checked = false;
   $('adminUnlockLink').hidden = user?.role !== 'admin';
   $('recoveryReveal').hidden = false;
+  updateRecoveryAckControls();
 }
 
 function renderAgentOnboardSection(state) {
@@ -95,22 +139,30 @@ function showMsg(el, kind, text) {
   el.textContent = text;
 }
 
-authState = await fetchAuthState();
-if (authState) {
-  if (!authState.authenticated && authState.mfaRequired) redirectToMfa();
-  else if (!authState.authenticated || !authState.user) redirectToLogin();
-  else {
-    renderNav(authState.user);
-    renderProfile(authState);
-    renderMfaSection(authState);
-    renderAgentOnboardSection(authState);
+$('recoverySavedAck')?.addEventListener('change', updateRecoveryAckControls);
+$('recoveryContinueBtn')?.addEventListener('click', () => {
+  if (!$('recoverySavedAck')?.checked) return;
+  $('recoveryReveal').hidden = true;
+  latestRecoveryCodes = [];
+  updateRecoveryAckControls();
+});
+$('adminUnlockLink')?.addEventListener('click', (e) => {
+  if (!$('recoverySavedAck')?.checked) {
+    e.preventDefault();
   }
-}
+});
 
 $('mfaStartForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   showMsg($('mfaStartMsg'), '', '');
   showMsg($('mfaConfirmMsg'), '', '');
+  if (hasPendingMfaSetup && !$('mfaReplaceConfirm')?.checked) {
+    return showMsg(
+      $('mfaStartMsg'),
+      'err',
+      'Check the confirmation box above to replace your pending QR code, or verify the current QR code below.',
+    );
+  }
   const currentPassword = $('mfaStartPassword').value;
   if (!currentPassword) return showMsg($('mfaStartMsg'), 'err', 'Enter your current password.');
 
@@ -124,10 +176,7 @@ $('mfaStartForm').addEventListener('submit', async (e) => {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return showMsg($('mfaStartMsg'), 'err', body.error || 'Could not start MFA enrollment');
     $('mfaStartPassword').value = '';
-    $('mfaQrImg').src = body.qrDataUrl;
-    $('mfaSecretCode').textContent = body.secret;
-    $('mfaUriCode').textContent = body.otpauthUri;
-    $('mfaSetupBox').hidden = false;
+    showPendingMfaSetup(body, { resumed: false });
     $('mfaConfirmCode').focus();
   } catch (err) {
     if (!err.authRequired) showMsg($('mfaStartMsg'), 'err', err.message);
@@ -156,7 +205,7 @@ $('mfaConfirmForm').addEventListener('submit', async (e) => {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return showMsg($('mfaConfirmMsg'), 'err', body.error || 'Could not verify code');
     $('mfaConfirmForm').reset();
-    $('mfaSetupBox').hidden = true;
+    clearPendingMfaSetup();
     authState = await fetchAuthState();
     if (authState?.user) {
       renderNav(authState.user);
@@ -341,3 +390,34 @@ $('acctQuickAgentBtn')?.addEventListener('click', async () => {
 $('acctCopyPromptBtn')?.addEventListener('click', () => {
   navigator.clipboard?.writeText($('acctInvitePromptText').value || '').catch(() => {});
 });
+
+async function init() {
+  authState = await fetchAuthState();
+  if (!authState) return;
+  if (!authState.authenticated && authState.mfaRequired) {
+    redirectToMfa();
+    return;
+  }
+  if (!authState.authenticated || !authState.user) {
+    redirectToLogin();
+    return;
+  }
+  renderNav(authState.user);
+  renderProfile(authState);
+  renderMfaSection(authState);
+  renderAgentOnboardSection(authState);
+
+  if (!authState.user.mfaEnabled && authState.mfaEnrollmentPending && authState.mfaConfigured) {
+    try {
+      const res = await authFetch('/api/auth/mfa/enroll/pending');
+      if (res.ok) {
+        const pending = await res.json();
+        if (pending?.pending && pending.qrDataUrl) {
+          showPendingMfaSetup(pending, { resumed: true });
+        }
+      }
+    } catch {}
+  }
+}
+
+void init();

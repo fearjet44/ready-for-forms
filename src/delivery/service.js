@@ -365,6 +365,7 @@ export function createDeliveryService({
         maxAttempts,
         payloadMeta: { ...meta, ...(baseUrl ? { baseUrl } : {}) },
         createdBy: actorUserId,
+        nextAttemptAt: clock().toISOString(),
       });
       if (created) {
         await repo.appendAudit({
@@ -457,6 +458,7 @@ export function createDeliveryService({
         maxAttempts: 1,
         payloadMeta: { test: true, ...(baseUrl ? { baseUrl } : {}) },
         createdBy: actorUserId,
+        nextAttemptAt: clock().toISOString(),
       });
       await repo.appendAudit({
         actorUserId,

@@ -375,6 +375,41 @@ export function duplicateFieldArray(
   return created;
 }
 
+export const DEFAULT_SIGNING_INTENT =
+  'I intend to execute this electronic signature and confirm the entered information is accurate.';
+
+/**
+ * Keep `def.signing` synchronized with signature fields in the Visual Builder.
+ * - When a signature field is added or converted to `signature`, automatically enable PIN-backed
+ *   signing unless the form uses `stages`, already has a valid signing field, or explicitly opted out (`signing === null`).
+ * - When a signature field is removed or changed away from `signature`, reassign `def.signing.field`
+ *   to another remaining signature field or remove `def.signing` if none remain.
+ */
+export function syncDefaultSigning(def) {
+  if (!def || typeof def !== 'object') return def;
+  if (Array.isArray(def.stages) && def.stages.length > 0) return def;
+  const sigFields = (def.fields || []).filter((f) => f && f.widget === 'signature' && f.type !== 'calculated');
+  if (!sigFields.length) {
+    if (def.signing !== undefined) delete def.signing;
+    return def;
+  }
+  if (def.signing === null || def.signing === false) {
+    return def;
+  }
+  if (def.signing && typeof def.signing === 'object') {
+    if (!sigFields.some((f) => f.name === def.signing.field)) {
+      def.signing = { ...def.signing, field: sigFields[0].name };
+    }
+    return def;
+  }
+  def.signing = {
+    field: sigFields[0].name,
+    requirePin: true,
+    intent: DEFAULT_SIGNING_INTENT,
+  };
+  return def;
+}
+
 export function formatFormJson(def) {
   const { fields = [], ...head } = def || {};
   const headJson = JSON.stringify(head, null, 2).replace(/\n}$/, '');
@@ -403,7 +438,7 @@ export function validateBuilderDraft(def) {
       errors.push(`${where}: ${f.widget} requires at least one option`);
     }
   }
-  if (def.signing !== undefined) {
+  if (def.signing !== undefined && def.signing !== null && def.signing !== false) {
     const sig = def.fields.find((f) => f.name === def.signing?.field);
     if (!sig || sig.widget !== 'signature') errors.push('signing.field must reference a signature field');
   }

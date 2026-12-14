@@ -576,6 +576,20 @@ for (const fieldId of [...CREATE_USER_FIELDS, 'modalPassword', 'modalPin']) {
   el.addEventListener('change', () => clearFieldInvalid(fieldId));
 }
 
+function syncAdminRoleConfirm() {
+  const isAdmin = $('uRole')?.value === 'admin';
+  const wrap = $('adminRoleConfirmWrap');
+  if (wrap) wrap.hidden = !isAdmin;
+  if (!isAdmin && $('uRoleAdminConfirm')) {
+    $('uRoleAdminConfirm').checked = false;
+    clearFieldInvalid('uRoleAdminConfirm');
+  }
+}
+
+$('uRole')?.addEventListener('change', syncAdminRoleConfirm);
+$('uRoleAdminConfirm')?.addEventListener('change', () => clearFieldInvalid('uRoleAdminConfirm'));
+syncAdminRoleConfirm();
+
 $('createUserForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   setMsg($('userMsg'), '', '');
@@ -599,6 +613,13 @@ $('createUserForm').addEventListener('submit', async (e) => {
     return;
   }
 
+  if (check.value.role === 'admin' && !$('uRoleAdminConfirm')?.checked) {
+    syncAdminRoleConfirm();
+    markFieldInvalid('uRoleAdminConfirm');
+    setMsg($('userMsg'), 'err', 'Confirm the Administrator role checkbox before creating an admin user.', { scroll: true });
+    return;
+  }
+
   $('createUserBtn').disabled = true;
   try {
     const res = await authFetch('/api/admin/users', {
@@ -612,6 +633,7 @@ $('createUserForm').addEventListener('submit', async (e) => {
       return;
     }
     $('createUserForm').reset();
+    syncAdminRoleConfirm();
     setMsg($('userMsg'), 'ok', `Created user ${parsed.data.user.email}.`, { scroll: true });
     await refreshAll();
   } catch (err) {

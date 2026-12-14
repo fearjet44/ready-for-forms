@@ -2,6 +2,7 @@ import { crc32, deflateSync } from 'node:zlib';
 
 const SIZE = 180;
 let cached = null;
+let cachedIco = null;
 
 function chunk(type, data) {
   const len = Buffer.alloc(4);
@@ -54,4 +55,27 @@ export function appIconPng() {
     chunk('IEND', Buffer.alloc(0)),
   ]);
   return cached;
+}
+
+/**
+ * Standard ICO wrapper embedding the generated PNG icon so browsers requesting
+ * `/favicon.ico` get a valid 200 image/x-icon response without committing binary assets.
+ */
+export function appFaviconIco() {
+  if (cachedIco) return cachedIco;
+  const png = appIconPng();
+  const header = Buffer.alloc(22);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type: 1 = icon
+  header.writeUInt16LE(1, 4); // count: 1 image
+  header[6] = SIZE < 256 ? SIZE : 0; // width
+  header[7] = SIZE < 256 ? SIZE : 0; // height
+  header[8] = 0; // color palette
+  header[9] = 0; // reserved
+  header.writeUInt16LE(1, 10); // color planes
+  header.writeUInt16LE(32, 12); // bits per pixel
+  header.writeUInt32LE(png.length, 14); // image bytes length
+  header.writeUInt32LE(22, 18); // offset of image data
+  cachedIco = Buffer.concat([header, png]);
+  return cachedIco;
 }

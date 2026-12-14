@@ -9,6 +9,7 @@ import { stampSerial } from '../pdf/stamp.js';
 import { evaluateFormFormulas } from './formulas.js';
 import { validateRegistryLinks } from './links.js';
 import { validateFormDefinition, verifyTemplate } from './registry.js';
+import { resolveEffectiveSigning } from './signing.js';
 import { formatFormJson } from './xlsx-import.js';
 
 export const MAX_TEMPLATE_BYTES = 15 * 1024 * 1024;
@@ -615,6 +616,10 @@ function validateAndPinCandidate({ id, candidate, templateInfo }) {
   cloned.id = id;
   cloned.template = safeTemplateFilename(cloned.template || 'template.pdf');
   cloned.templateSha256 = templateInfo.sha256;
+  if (cloned.signing === undefined) {
+    const inferredSigning = resolveEffectiveSigning(cloned);
+    if (inferredSigning) cloned.signing = inferredSigning;
+  }
 
   try {
     validateFormDefinition(cloned, { dirName: id });

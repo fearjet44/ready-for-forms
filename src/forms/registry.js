@@ -98,7 +98,7 @@ export function validateFormDefinition(def, { dirName } = {}) {
       }
     }
   }
-  if (def.signing !== undefined) {
+  if (def.signing !== undefined && def.signing !== null && def.signing !== false) {
     const sig = (def.fields || []).find((f) => f.name === def.signing?.field);
     if (!sig || sig.widget !== 'signature') errors.push(`signing.field must name a signature field`);
     if (def.signing?.intent !== undefined && (typeof def.signing.intent !== 'string' || !def.signing.intent.trim())) {

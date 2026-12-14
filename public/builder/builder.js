@@ -10,6 +10,7 @@ import {
   clampPdfRect,
   createChoiceWithEllipse,
   createOverlayField,
+  DEFAULT_SIGNING_INTENT,
   duplicateFieldArray,
   ensureSerialStamp,
   formatFormJson,
@@ -24,6 +25,7 @@ import {
   screenDragToPdfEllipse,
   screenDragToPdfRect,
   screenToPdfPoint,
+  syncDefaultSigning,
   validateBuilderDraft,
   validateFormIdInput,
 } from '/builder/builder-logic.js';
@@ -199,12 +201,18 @@ function switchTab(tab) {
 
 function openModal(modalId) {
   const m = $(modalId);
-  if (m) m.hidden = false;
+  if (m) {
+    m.hidden = false;
+    m.removeAttribute('aria-hidden');
+  }
 }
 
 function closeModal(modalId) {
   const m = $(modalId);
-  if (m) m.hidden = true;
+  if (m) {
+    m.hidden = true;
+    m.setAttribute('aria-hidden', 'true');
+  }
 }
 
 function showConfirmDialog({ title, desc, submitLabel = 'Confirm', onConfirm }) {
@@ -723,6 +731,7 @@ function handleSvgPointerUp(ev) {
       section,
     });
     state.def.fields.push(field);
+    syncDefaultSigning(state.def);
     state.selection = { kind: 'field', name: field.name };
     setTool('select');
     refreshAfterMutation();
@@ -840,6 +849,7 @@ function renderInspectorTab() {
           ? [{ value: 'OPT1', cx: roundPt(rect[0] + rect[2] / 2), cy: roundPt(rect[1] + rect[3] / 2), rx: 6.5, ry: 4.5 }]
           : [{ value: 'OPT1', label: 'Option 1' }];
     }
+    syncDefaultSigning(state.def);
   }));
 
   const sourceSel = el('select', {}, ['overlay', 'acroform', 'data'].map((s) => el('option', { value: s, textContent: s })));
@@ -1139,6 +1149,7 @@ function renderInspectorTab() {
       onConfirm: () => {
         commit(() => {
           state.def.fields = state.def.fields.filter((x) => x.name !== f.name);
+          syncDefaultSigning(state.def);
           state.selection = null;
         });
       },
@@ -1302,19 +1313,45 @@ function renderSettingsTab() {
   const sigSel = el(
     'select',
     {},
-    el('option', { value: '', textContent: '— None —' }),
+    el('option', { value: '', textContent: '— None (unsigned submission) —' }),
     ...sigFields.map((f) => el('option', { value: f.name, textContent: f.name })),
   );
   sigSel.value = d.signing?.field || '';
   sigSel.addEventListener('change', () => commit(() => {
     if (!sigSel.value) {
-      delete d.signing;
+      d.signing = sigFields.length ? null : undefined;
+      if (d.signing === undefined) delete d.signing;
     } else {
-      d.signing = { ...(d.signing || {}), field: sigSel.value, requirePin: d.signing?.requirePin !== false };
+      d.signing = {
+        ...(d.signing && typeof d.signing === 'object' ? d.signing : {}),
+        field: sigSel.value,
+        requirePin: d.signing?.requirePin !== false,
+        intent: d.signing?.intent || DEFAULT_SIGNING_INTENT,
+      };
     }
   }));
 
-  const intentIn = el('textarea', { rows: 2, value: d.signing?.intent || '' });
+  const requirePinChk = el('input', {
+    type: 'checkbox',
+    checked: Boolean(d.signing && d.signing.requirePin !== false),
+    disabled: !d.signing,
+  });
+  requirePinChk.addEventListener('change', () => commit(() => {
+    if (!d.signing) return;
+    d.signing.requirePin = requirePinChk.checked;
+  }));
+
+  const sigWarn =
+    sigFields.length > 0 && !d.signing && !(Array.isArray(d.stages) && d.stages.length > 0)
+      ? el('div', {
+          className: 'warn-banner',
+          style: 'grid-column: 1 / -1; margin-top: 4px',
+          textContent:
+            'Warning: This form has a signature field, but Signing is set to None. Submissions will skip the signing PIN and will not record signer identity or signature SHA-256 evidence.',
+        })
+      : null;
+
+  const intentIn = el('textarea', { rows: 2, value: d.signing?.intent || '', disabled: !d.signing });
   intentIn.addEventListener('change', () => commit(() => {
     if (!d.signing) return;
     if (intentIn.value.trim()) d.signing.intent = intentIn.value.trim();
@@ -1374,6 +1411,8 @@ function renderSettingsTab() {
       el('div', { className: 'micro', textContent: 'Signing & Delivery' }),
       el('div', { className: 'insp-grid', style: 'margin-top:8px' },
         makeInputField('Signature Field', sigSel, { full: true }),
+        sigWarn,
+        el('label', { className: 'check', style: 'grid-column: 1 / -1' }, requirePinChk, el('span', { textContent: 'Require signing PIN' })),
         makeInputField('Signing Intent', intentIn, { full: true }),
         makeInputField('Email Subject', subjIn, { full: true }),
         makeInputField('PDF Filename', fnIn, { full: true }),
@@ -1776,6 +1815,7 @@ document.addEventListener('keydown', (ev) => {
             onConfirm: () => {
               pushUndoSnapshot();
               state.def.fields = state.def.fields.filter((x) => x.name !== f.name);
+              syncDefaultSigning(state.def);
               state.selection = null;
               refreshAfterMutation();
             },

@@ -3,6 +3,8 @@ import { evaluateFormFormulas } from '/formulas.js';
 import { SIGNATURE_IMAGE_ACCEPT, drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
   submitLabel,
+  fillPageLabels,
+  validateRecipientList,
   toggleChoice,
   choiceSelected,
   wholeNumberOk,
@@ -50,8 +52,15 @@ function appendAll(node, ...children) {
 
 const signaturePads = new Map();
 
+function updateSubmitLabel(config = cfg) {
+  if (!isDraftableForm(formDef)) {
+    const hasRecipients = Boolean(($('to')?.value || '').trim());
+    $('send').textContent = submitLabel(config, { hasRecipients });
+  }
+}
+
 function applyConfig(config) {
-  if (!isDraftableForm(formDef)) $('send').textContent = submitLabel(config);
+  updateSubmitLabel(config);
   $('mode').hidden = !(config && config.dryRun !== false);
 }
 
@@ -69,6 +78,16 @@ $('preview').addEventListener('click', () => { if (formDef) void run('render'); 
 $('send').addEventListener('click', () => { if (formDef) void run('submit'); });
 $('saveDraft').addEventListener('click', () => { if (formDef) void saveDraft(); });
 $('discardDraft').addEventListener('click', () => { if (formDef) void discardDraft(); });
+$('to').addEventListener('input', () => {
+  $('to').classList.remove('invalid');
+  $('to').removeAttribute('aria-invalid');
+  updateSubmitLabel(cfg);
+});
+$('to').addEventListener('change', () => {
+  $('to').classList.remove('invalid');
+  $('to').removeAttribute('aria-invalid');
+  updateSubmitLabel(cfg);
+});
 $('form').addEventListener('change', (e) => {
   e.target?.classList?.remove('invalid');
   e.target?.removeAttribute?.('aria-invalid');
@@ -96,11 +115,11 @@ async function init() {
   } catch {
     return showStatus('err', 'Cannot reach the server – check the connection and try again.');
   }
-  applyConfig(config);
   if (config) {
     cfg = config;
     $('to').value = config.defaultTo || '';
   }
+  applyConfig(config);
 
   if (!formId) return showStatus('err', 'No form selected.');
   const def = await authFetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
@@ -119,6 +138,11 @@ async function init() {
 
   document.title = `${def.title} - Ready 4 Forms`;
   $('title').textContent = def.title;
+  const pageLabels = fillPageLabels(def);
+  if ($('formKicker')) $('formKicker').textContent = pageLabels.kicker;
+  if ($('sendKicker')) $('sendKicker').textContent = pageLabels.sendKicker;
+  if ($('sendHeading')) $('sendHeading').textContent = pageLabels.sendHeading;
+  updateSubmitLabel(cfg);
   if (def.grid) $('main').classList.add('wide');
   if (def.serial && def.serial.mode !== 'none') {
     $('serialStamp').hidden = false;
@@ -166,7 +190,10 @@ async function init() {
 
   if (def.signing) {
     $('signHint').hidden = false;
-    $('signHint').textContent = 'Creating the PDF signs this page with the Returning signature and issues its serial number. Preview PDF stays a DRAFT.';
+    const isSerialized = Boolean(def.serial && def.serial.mode !== 'none');
+    $('signHint').textContent = isSerialized
+      ? 'Submitting signs this form and issues its serial number. Preview PDF stays a DRAFT.'
+      : 'Submitting executes your electronic signature and saves a verified signed record. Preview PDF does not sign or save a record.';
     $('signBlock').hidden = false;
     $('intentText').textContent = def.signing.intent || 'I intend to execute this electronic signature.';
     $('pinMissingHint').hidden = Boolean(user.hasPin);
@@ -1166,6 +1193,13 @@ async function run(action) {
           throw new Error(`Check: ${techCheck.errors.join(', ')}`);
         }
       }
+      const toCheck = validateRecipientList($('to').value);
+      if (!toCheck.ok) {
+        $('to').classList.add('invalid');
+        $('to').setAttribute('aria-invalid', 'true');
+        $('to').focus?.();
+        throw new Error(toCheck.message);
+      }
       body.to = $('to').value;
       if (formDef?.signing) {
         if (formDef.signing.intent && !$('intentConfirm').checked) {
@@ -1282,7 +1316,16 @@ async function runStaged(action) {
     const body = skipping ? { values } : { values, intentConfirmed: Boolean($('intentConfirm').checked) };
     if (serialLine && !skipping) body.serialLine = serialLine;
     if (pin) body.pin = pin;
-    if (!skipping && (active.deliver || active.index === instanceState.stages.length - 1)) body.to = $('to').value;
+    if (!skipping && (active.deliver || active.index === instanceState.stages.length - 1)) {
+      const toCheck = validateRecipientList($('to').value);
+      if (!toCheck.ok) {
+        $('to').classList.add('invalid');
+        $('to').setAttribute('aria-invalid', 'true');
+        $('to').focus?.();
+        throw new Error(toCheck.message);
+      }
+      body.to = $('to').value;
+    }
     if (!instanceId && !skipping) {
       body.sign = true;
       if (selectedParentId) body.parentSubmissionId = selectedParentId;

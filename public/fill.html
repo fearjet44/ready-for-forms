@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#0b111b" />
+    <link rel="icon" href="/apple-touch-icon.png" type="image/png" />
     <title>Fill form - Ready 4 Forms</title>
     <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
@@ -18,7 +19,7 @@
     <main id="main">
       <div class="title-row">
         <div>
-          <div class="micro">Serialized Operational Form</div>
+          <div class="micro" id="formKicker">Form</div>
           <h1 id="title">Loading...</h1>
         </div>
         <div class="actions" style="align-items: center">
@@ -44,12 +45,12 @@
       <div id="carryForwardBanner" class="carry-banner" role="status" aria-live="polite" hidden></div>
       <form id="form" novalidate></form>
       <section class="card">
-        <div class="micro">Dispatch &amp; Return to Service Sign-Off</div>
-        <h2 id="sendHeading">Send</h2>
+        <div class="micro" id="sendKicker">Review &amp; Submit</div>
+        <h2 id="sendHeading">Finish &amp; send</h2>
         <div id="toRow" class="fields">
           <div class="field full">
-            <label for="to">Email to (one or more addresses, comma-separated; leave blank to only download)</label>
-            <input id="to" type="text" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com" />
+            <label for="to">Email copy to (optional — comma-separated addresses; leave blank to only download)</label>
+            <input id="to" type="email" multiple inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="ops@example.com" />
           </div>
         </div>
         <p id="signHint" class="hint" hidden></p>

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#0b111b" />
+    <link rel="icon" href="/apple-touch-icon.png" type="image/png" />
     <title>Account - Ready 4 Forms</title>
     <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
@@ -42,9 +43,16 @@
           </div>
           <p class="hint" style="margin-top: 12px">Confirm your current password to generate a new 160-bit authenticator secret and QR code.</p>
           <form id="mfaStartForm" autocomplete="off" novalidate>
+            <div id="mfaPendingReplaceWarn" class="warn-banner" style="margin-bottom: 12px" hidden>
+              <div>An authenticator setup is already in progress. Generating a new QR code will invalidate any QR code you already scanned.</div>
+              <label class="check" style="margin-top: 8px">
+                <input id="mfaReplaceConfirm" type="checkbox" />
+                <span>Replace my pending authenticator setup with a new QR code</span>
+              </label>
+            </div>
             <div class="fields">
               <div class="field">
-                <label for="mfaStartPassword">Current password</label>
+                <label for="mfaStartPassword">Current password<span class="sr-only"> (for authenticator setup)</span></label>
                 <input id="mfaStartPassword" type="password" autocomplete="current-password" required />
               </div>
             </div>
@@ -55,21 +63,26 @@
           </form>
 
           <div id="mfaSetupBox" class="sign-block" hidden>
+            <div id="mfaResumeNote" class="hint" style="margin-top: 0; margin-bottom: 10px" hidden>
+              Resumed your pending authenticator setup. Enter the 6-digit code from your app to finish enabling MFA.
+            </div>
             <div class="mfa-setup-grid">
               <div class="qr-frame">
                 <img id="mfaQrImg" alt="Authenticator QR code" />
               </div>
               <div>
-                <p class="hint" style="margin-top: 0">Scan this QR code with your authenticator app, or enter the manual setup key below:</p>
-                <div class="token-row">
-                  <code id="mfaSecretCode"></code>
-                  <button type="button" class="secondary small" id="mfaCopySecretBtn">Copy key</button>
-                </div>
-                <p class="hint" style="margin-top: 10px">URI: <code id="mfaUriCode"></code></p>
+                <p class="hint" style="margin-top: 0">Scan this QR code with your authenticator app, then enter the 6-digit verification code below.</p>
+                <details id="mfaManualKeyDetails" style="margin-top: 8px">
+                  <summary class="hint" style="cursor: pointer">Can't scan? Show setup key</summary>
+                  <div class="token-row" style="margin-top: 8px">
+                    <code id="mfaSecretCode"></code>
+                    <button type="button" class="secondary small" id="mfaCopySecretBtn">Copy key</button>
+                  </div>
+                </details>
                 <form id="mfaConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
                   <div class="fields">
                     <div class="field">
-                      <label for="mfaConfirmCode">6-digit verification code</label>
+                      <label for="mfaConfirmCode">6-digit verification code<span class="sr-only"> (to verify authenticator setup)</span></label>
                       <input id="mfaConfirmCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
                     </div>
                   </div>
@@ -86,10 +99,15 @@
         <div id="recoveryReveal" class="token-reveal" style="margin-top: 14px" hidden>
           <strong>Save these 8 single-use recovery codes now — they will not be shown again:</strong>
           <div id="recoveryCodesGrid" class="recovery-grid"></div>
+          <label class="check" style="margin-top: 12px">
+            <input type="checkbox" id="recoverySavedAck" />
+            <span>I have saved these 8 recovery codes in a safe place</span>
+          </label>
           <div class="actions" style="margin-top: 10px">
             <button type="button" class="secondary small" id="copyRecoveryBtn">Copy all</button>
             <button type="button" class="secondary small" id="dlRecoveryBtn">Download .txt</button>
-            <a id="adminUnlockLink" class="button-link" href="/admin/" hidden>Open Administration →</a>
+            <button type="button" class="small" id="recoveryContinueBtn" disabled>Done saving codes</button>
+            <a id="adminUnlockLink" class="button-link" href="/admin/" aria-disabled="true" hidden>Open Administration →</a>
           </div>
         </div>
 
@@ -100,11 +118,11 @@
           <form id="mfaRegenForm" autocomplete="off" novalidate>
             <div class="fields">
               <div class="field">
-                <label for="regenPassword">Current password</label>
+                <label for="regenPassword">Current password<span class="sr-only"> (to regenerate recovery codes)</span></label>
                 <input id="regenPassword" type="password" autocomplete="current-password" required />
               </div>
               <div class="field">
-                <label for="regenCode">6-digit authenticator code</label>
+                <label for="regenCode">6-digit authenticator code<span class="sr-only"> (to regenerate recovery codes)</span></label>
                 <input id="regenCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
               </div>
             </div>
@@ -124,11 +142,11 @@
             <form id="mfaDisableForm" autocomplete="off" novalidate>
               <div class="fields">
                 <div class="field">
-                  <label for="disablePassword">Current password</label>
+                  <label for="disablePassword">Current password<span class="sr-only"> (to disable MFA)</span></label>
                   <input id="disablePassword" type="password" autocomplete="current-password" required />
                 </div>
                 <div class="field">
-                  <label for="disableCode">6-digit authenticator code</label>
+                  <label for="disableCode">6-digit authenticator code<span class="sr-only"> (to disable MFA)</span></label>
                   <input id="disableCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
                 </div>
               </div>
@@ -165,7 +183,7 @@
         <form id="pwForm" autocomplete="off" novalidate>
           <div class="fields">
             <div class="field">
-              <label for="currentPassword">Current password</label>
+              <label for="currentPassword">Current password<span class="sr-only"> (to change password)</span></label>
               <input id="currentPassword" type="password" autocomplete="current-password" required />
             </div>
             <div class="field">
@@ -184,13 +202,13 @@
         </form>
       </section>
       <section class="card">
-        <div class="micro">AC 120-78A Signature Control</div>
+        <div class="micro">Electronic Signature Control</div>
         <h2>Signing PIN</h2>
-        <p class="hint">4–8 numeric digits required whenever you sign Tech Log Form 1 or unlock a Batch Signing sitting.</p>
+        <p class="hint">4–8 numeric digits required whenever you sign a PIN-protected form or unlock a Batch Signing sitting.</p>
         <form id="pinForm" autocomplete="off" novalidate>
           <div class="fields">
             <div class="field">
-              <label for="pinCurrentPassword">Current password</label>
+              <label for="pinCurrentPassword">Current password<span class="sr-only"> (to save signing PIN)</span></label>
               <input id="pinCurrentPassword" type="password" autocomplete="current-password" required />
             </div>
             <div class="field">

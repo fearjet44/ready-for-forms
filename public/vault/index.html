@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#0b111b" />
+    <link rel="icon" href="/apple-touch-icon.png" type="image/png" />
     <title>Forms Vault - Ready 4 Forms</title>
     <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/app.css" />
@@ -43,12 +44,12 @@
               <input id="vaultQuery" type="search" placeholder="Search title, ID, or category…" disabled />
             </div>
             <div class="field">
-              <label for="vaultStatusFilter">Vault status</label>
+              <label for="vaultStatusFilter">Status</label>
               <select id="vaultStatusFilter" disabled>
                 <option value="all">All forms</option>
-                <option value="active">Active (distributed)</option>
-                <option value="inactive">In Vault (inactive)</option>
-                <option value="staged">Staged PDFs (unconfigured)</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+                <option value="staged">Staged PDFs</option>
               </select>
             </div>
             <div class="field">
@@ -63,10 +64,10 @@
         </form>
       </section>
 
-      <section class="card">
+      <section class="card" id="activeFormsSection">
         <div class="card-head-row">
           <div>
-            <div class="micro">Distributed to Crews &amp; Staff</div>
+            <div class="micro">Distributed to Users</div>
             <h2>Active Forms</h2>
           </div>
           <span id="activeCountBadge" class="pill green">0 active</span>
@@ -77,22 +78,22 @@
         <div id="activeFormsList" class="form-list"></div>
       </section>
 
-      <section class="card">
+      <section class="card" id="vaultCatalogSection">
         <div class="card-head-row">
           <div>
-            <div class="micro">Forms Store</div>
-            <h2>Available in Vault</h2>
+            <div class="micro">Stored in Vault</div>
+            <h2>Inactive &amp; Staged Forms</h2>
           </div>
           <span id="catalogCountBadge" class="pill">0 forms</span>
         </div>
         <p class="hint">
-          Activate shipped or custom forms for your organization, or open any form's control view to configure its serial numbering policy, lines, and ledger.
+          Inactive and staged forms are stored in the Vault and hidden from new submissions. Activate any configured form to publish it, or open its control view to manage serial numbering and guest links.
         </p>
         <div id="vaultCatalogList" class="form-list"></div>
       </section>
     </main>
 
-    <div class="gate" id="vaultConfirmModal" role="dialog" aria-modal="true" aria-labelledby="vaultModalTitle" hidden>
+    <div class="gate" id="vaultConfirmModal" role="dialog" aria-modal="true" aria-labelledby="vaultModalTitle" aria-hidden="true" hidden>
       <div class="card">
         <div class="micro">Linked Form Dependency</div>
         <h2 id="vaultModalTitle">Confirm Form Action</h2>

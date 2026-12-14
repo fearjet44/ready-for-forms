@@ -38,6 +38,7 @@ function openConfirmModal({ title, desc, submitLabel, submitClass = '', action, 
   $('vaultModalCancelBtn').disabled = false;
   setMsg($('vaultModalMsg'), '', '');
   $('vaultConfirmModal').hidden = false;
+  $('vaultConfirmModal').removeAttribute('aria-hidden');
   submitBtn.focus?.();
 }
 
@@ -45,6 +46,7 @@ function closeConfirmModal({ restoreFocus = true } = {}) {
   const prev = confirmModalState?.triggerEl;
   confirmModalState = null;
   $('vaultConfirmModal').hidden = true;
+  $('vaultConfirmModal').setAttribute('aria-hidden', 'true');
   setMsg($('vaultModalMsg'), '', '');
   if (restoreFocus) prev?.focus?.();
 }
@@ -86,7 +88,7 @@ function buildFormCard(item, { mode }) {
       ? makeBadge('Staged PDF', 'amber')
       : item.active
         ? makeBadge('Active', 'green')
-        : makeBadge('In Vault');
+        : makeBadge('Inactive');
   const badges = document.createElement('div');
   badges.style.display = 'flex';
   badges.style.gap = '6px';
@@ -147,8 +149,16 @@ function renderVault() {
   const origin = $('vaultOriginFilter').value;
 
   const counts = currentVault.counts || {};
-  $('vaultSummaryBadge').textContent = `${counts.active || 0} active · ${counts.total || 0} total`;
+  const summaryParts = [`${counts.active || 0} active`, `${counts.inactive || 0} inactive`];
+  if (counts.staged) summaryParts.push(`${counts.staged} staged`);
+  summaryParts.push(`${counts.total || 0} total`);
+  $('vaultSummaryBadge').textContent = summaryParts.join(' · ');
   $('activeCountBadge').textContent = `${currentVault.activeForms?.length || 0} active`;
+
+  const showActiveSection = status === 'all' || status === 'active';
+  const showInactiveSection = status !== 'active';
+  if ($('activeFormsSection')) $('activeFormsSection').hidden = !showActiveSection;
+  if ($('vaultCatalogSection')) $('vaultCatalogSection').hidden = !showInactiveSection;
 
   const activeWrap = $('activeFormsList');
   activeWrap.replaceChildren();
@@ -158,7 +168,7 @@ function renderVault() {
     empty.className = 'hint';
     empty.textContent = (currentVault.activeForms || []).length
       ? 'No active forms match the current search filter.'
-      : 'No forms are active yet. Activate a form from the Vault below to distribute it to employees.';
+      : 'No forms are active yet. Activate a form below to publish it.';
     activeWrap.append(empty);
   } else {
     for (const item of activeFiltered) {
@@ -168,12 +178,15 @@ function renderVault() {
 
   const catalogWrap = $('vaultCatalogList');
   catalogWrap.replaceChildren();
-  const filteredCatalog = filterVaultCatalog(currentVault.catalog || [], { query, status, origin });
+  const nonActiveCatalog = (currentVault.catalog || []).filter((item) => !item.active);
+  const filteredCatalog = filterVaultCatalog(nonActiveCatalog, { query, status, origin });
   $('catalogCountBadge').textContent = `${filteredCatalog.length} shown`;
   if (!filteredCatalog.length) {
     const empty = document.createElement('p');
     empty.className = 'hint';
-    empty.textContent = 'No forms in the Vault match those filters.';
+    empty.textContent = nonActiveCatalog.length
+      ? 'No inactive or staged forms match those filters.'
+      : 'All forms in the Vault are currently active.';
     catalogWrap.append(empty);
   } else {
     for (const item of filteredCatalog) {

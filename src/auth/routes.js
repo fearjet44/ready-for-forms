@@ -60,6 +60,13 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
         const remainingRecoveryCodes =
           auth.type === 'session' && auth.user.mfaEnabled ? await repo.countRemainingRecoveryCodes(auth.user.id) : 0;
         const mfaVerified = auth.type === 'session' ? auth.session.mfaVerified : false;
+        let mfaEnrollmentPending = false;
+        let mfaEnrollmentPendingExpiresAt = null;
+        if (auth.type === 'session' && !auth.user.mfaEnabled && mfaConfigured) {
+          const pendingStatus = await authService.getPendingMfaEnrollmentStatus(auth.session);
+          mfaEnrollmentPending = pendingStatus.pending;
+          mfaEnrollmentPendingExpiresAt = pendingStatus.expiresAt;
+        }
         return json(200, {
           authenticated: true,
           user: auth.user,
@@ -67,6 +74,8 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
           mfaConfigured,
           mfaVerified,
           mfaEnrollmentRequired: auth.type === 'session' && auth.user.role === 'admin' && !(auth.user.mfaEnabled && mfaVerified),
+          mfaEnrollmentPending,
+          mfaEnrollmentPendingExpiresAt,
           remainingRecoveryCodes,
           batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
           batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
@@ -202,6 +211,14 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
           throw err;
         }
       },
+    ],
+    [
+      'GET',
+      /^\/api\/auth\/mfa\/enroll\/pending$/,
+      authedHuman(async ({ auth }) => {
+        const out = await authService.getPendingMfaEnrollment(auth.session, auth.user.id);
+        return json(200, out);
+      }),
     ],
     [
       'POST',

@@ -65,6 +65,7 @@ function openVoidModal(record, triggerEl = null) {
   $('voidModalSubmitBtn').disabled = false;
   $('voidModalCancelBtn').disabled = false;
   $('voidSerialModal').hidden = false;
+  $('voidSerialModal').removeAttribute('aria-hidden');
   $('voidReason').focus?.();
 }
 
@@ -72,6 +73,7 @@ function closeVoidModal({ restoreFocus = true } = {}) {
   const prev = voidModalState?.triggerEl;
   voidModalState = null;
   $('voidSerialModal').hidden = true;
+  $('voidSerialModal').setAttribute('aria-hidden', 'true');
   $('voidModalForm').reset();
   clearFieldInvalid('voidReason');
   setMsg($('voidModalMsg'), '', '');
@@ -87,7 +89,7 @@ async function loadFormsFilter() {
     for (const f of forms || []) {
       const opt = document.createElement('option');
       opt.value = f.id;
-      opt.textContent = f.active === false ? `${f.title} (inactive)` : f.title;
+      opt.textContent = f.active === false ? `${f.title} (Inactive)` : f.title;
       sel.append(opt);
     }
   } catch (err) {

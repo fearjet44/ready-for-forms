@@ -16,6 +16,7 @@ import { runValidateStage } from './forms/hooks/index.js';
 import { getHookSettings } from './forms/org-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { stampSerial } from './pdf/stamp.js';
+import { resolveEffectiveSigning } from './forms/signing.js';
 import { hasStages, resolveInstanceStages } from './forms/stages.js';
 
 function rejectStaged(form) {
@@ -56,8 +57,9 @@ async function signErrors(form, data, body, { repo = null, serialScheme = null, 
   const errors = [];
   errors.push(...evaluateRules(def, data));
   errors.push(...runValidateStage({ form, stage: resolveInstanceStages(def).stages[0], values: data, locked: {}, now: submittedAt, settings: hookSettings }));
-  if (def.signing && !data[def.signing.field]) errors.push(`${def.signing.field} is required to sign`);
-  if (def.signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
+  const signing = resolveEffectiveSigning(def);
+  if (signing && !data[signing.field]) errors.push(`${signing.field} is required to sign`);
+  if (signing?.intent && body?.intentConfirmed !== true) errors.push('signature intent must be confirmed to sign');
   const ownerDef = serialOwnerDef || def;
   if (!ownerDef?.serial) return { errors, serialTarget: null };
   const serialTarget = await resolveSerialTarget({
@@ -150,7 +152,7 @@ export async function submitForm({
     submittedAt,
   });
   const willIssueSerial = Boolean(serialDef && serialTarget?.enabled);
-  const signing = form.def.signing || null;
+  const signing = resolveEffectiveSigning(form.def);
   if (signing?.requirePin && authService) {
     await authService.verifyUserPin(actorUserId, body.pin, {
       context: 'form.submit',

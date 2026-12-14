@@ -270,7 +270,7 @@ function renderState(state, { resetLine = false } = {}) {
   $('formOverviewTech').textContent = `ID: ${f.id} · Version ${f.version} · Template SHA-256: ${String(f.templateSha256 || '').slice(0, 16)}…`;
 
   const badge = $('formActiveBadge');
-  badge.textContent = f.active ? 'Active' : 'In Vault (Inactive)';
+  badge.textContent = f.active ? 'Active' : 'Inactive';
   badge.className = f.active ? 'pill green' : 'pill';
   $('toggleFormActiveBtn').textContent = f.active ? 'Deactivate Form' : 'Activate Form';
   $('toggleFormActiveBtn').className = f.active ? 'secondary' : '';

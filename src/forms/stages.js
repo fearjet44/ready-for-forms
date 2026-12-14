@@ -11,6 +11,8 @@
  * either named in `fields` or through a `sections` shorthand (field.section matches).
  */
 
+import { resolveEffectiveSigning } from './signing.js';
+
 export const STAGE_ROLES = Object.freeze(['admin', 'pilot', 'mechanic']);
 const STAGE_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 
@@ -92,7 +94,7 @@ export function resolveStages(def) {
 export function stageConfigErrors(def) {
   if (def.stages === undefined) return [];
   const errors = [];
-  if (def.signing !== undefined) errors.push('stages and signing are mutually exclusive');
+  if (def.signing !== undefined && def.signing !== null && def.signing !== false) errors.push('stages and signing are mutually exclusive');
   if (!Array.isArray(def.stages) || !def.stages.length) return [...errors, 'stages must be a non-empty array'];
   const fields = def.fields || [];
   const byName = new Map(fields.map((f) => [f.name, f]));
@@ -189,17 +191,18 @@ export function stageConfigErrors(def) {
  */
 export function resolveInstanceStages(def) {
   if (hasStages(def)) return resolveStages(def);
+  const signing = resolveEffectiveSigning(def);
   const fieldNames = (def?.fields || []).map((f) => f.name);
   const fieldToStage = new Map(fieldNames.map((n) => [n, 0]));
   const stages = [
     {
       index: 0,
-      id: def?.signing?.stageId || 'sign',
-      title: def?.signing?.title || 'Sign-off',
-      signature: def?.signing?.field || null,
-      intent: def?.signing?.intent || null,
-      requirePin: def?.signing?.requirePin === true,
-      roles: Array.isArray(def?.signing?.roles) ? def.signing.roles : [...STAGE_ROLES],
+      id: signing?.stageId || 'sign',
+      title: signing?.title || 'Sign-off',
+      signature: signing?.field || null,
+      intent: signing?.intent || null,
+      requirePin: signing?.requirePin === true,
+      roles: Array.isArray(signing?.roles) ? signing.roles : [...STAGE_ROLES],
       rolesConfigurable: false,
       allowSameSigner: true,
       deliver: true,
