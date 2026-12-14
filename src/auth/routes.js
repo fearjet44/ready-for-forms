@@ -401,11 +401,32 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
     [
       'GET',
       /^\/api\/audit\/verify$/,
-      adminHuman(async () => {
+      async ({ req, setActorUserId }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        const auth = await authService.authenticateRequest(req);
+        if (!auth) return json(401, { error: 'Sign in required', locked: true });
+        setActorUserId?.(auth.user.id);
+        if (auth.type === 'token') {
+          if (!auth.scopes.includes('records:read')) {
+            return json(403, { error: 'Insufficient token scope' });
+          }
+        } else {
+          if (auth.user.role !== 'admin') return json(403, { error: 'Forbidden' });
+          if (!authService.isMfaConfigured()) {
+            return json(503, { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' });
+          }
+          if (!(auth.user.mfaEnabled && auth.session?.mfaVerified)) {
+            return json(403, {
+              error: 'Administrator accounts must enroll and verify TOTP MFA before accessing admin controls',
+              code: 'mfa_enrollment_required',
+              mfaEnrollmentRequired: true,
+            });
+          }
+        }
         const auditReport = await repo.verifyAuditChain();
         const stageChains = await repo.verifyStageChains();
         return json(200, { ...auditReport, ok: auditReport.ok && stageChains.ok, stageChains });
-      }),
+      },
     ],
   ];
 }

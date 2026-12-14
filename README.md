@@ -8,7 +8,7 @@ renders the official PDF and emails it (via Postmark) to the right people. Forms
 by files, records go to Postgres, and serial numbers are allocated transactionally so a
 number is never issued twice.
 
-**Status: M0, Form 1 test-drive fixes, Batch Signing, M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention), M2 (Org Configure & UI void flow), M3 (formula engine, Excel import & visual field builder), M4 (full Tech Log workflow & CSV exports), and Forms Vault & generalized per-form serial controls (#38) are complete.**
+**Status: M0, Form 1 test-drive fixes, Batch Signing, M1 (AC 120-78A logins, signing PINs, hash-chained audit log, and immutable PDF retention), M2 (Org Configure & UI void flow), M3 (formula engine, Excel import & visual field builder), M4 (full Tech Log workflow & CSV exports), Forms Vault & per-form serial controls (#38), Delivery Destinations (#35 Phase 1: durable outbox, email & signed webhooks), Read-only MCP server & one-click agent onboarding (#36 / #39), and the thin deterministic `r4f` CLI (#40) are complete.**
 M0 provides the multi-form registry, PDF fill, mail (`postmark` / `smtp`), storage layer (`Postgres` + `SQLite`), and Render Blueprint. Form 1 includes single-select circled options, pax/cargo, the Returning signature, and serial numbers issued at signing. Batch signing (`/batch/`) lets authorized signers sign duty-assignment PDFs on an iPad (with anchor/AcroForm placement detection and clear-space serial stamping) and download the signed set as one ZIP. M1 adds admin-managed user accounts, per-user signing PINs with lockout, explicit signature intent, hardened PDF flattening, a canonical SHA-256 hash-chained audit log (`/api/audit/verify`, `npm run verify-audit`), and immutable retained PDFs searchable in `/records/`. M2 + #38 provide the **Forms Vault (`/vault/`)** (decoupling shipped/DB-persisted custom forms from active org distribution), **per-form serial controls (`/vault/form.html`)** (single sequential counter vs. multiple domain-agnostic serial lines via field or explicit picker, independent per-form counters, archiving, and per-form ledger/voiding), and **Org Configure (`/configure/`)** for MEL calendar basis, configurable stage signers, crew roster, and cross-org / Batch `DA` serial ledger voiding. See [docs/BATCH-SIGNING.md](docs/BATCH-SIGNING.md) and [GitHub Milestones](https://github.com/fearjet44/ready-for-forms/milestones).
 
 ## Quick start
@@ -34,6 +34,7 @@ Other scripts:
 | `npm run create-admin` | Create an initial user/admin via CLI without starting the web server (`--email`, `--password`, `--name`, `--pin`, `--role`). |
 | `npm run operator` | Audited emergency operator recovery CLI (`reset-mfa`, `demote`, `promote` with documented reason `>= 10` chars). |
 | `npm run verify-audit` | Read-only verification of the SHA-256 hash chain across all `audit_log` entries (exits `0` if valid, `1` on tamper/gap). |
+| `npm run r4f -- <args>` / `r4f <args>` | Thin deterministic CLI (`bin/r4f.mjs`) over the HTTP JSON API (`health`, `forms`, `records`, `batch`, `audit verify`, `agent-prompt`, `auth`). |
 | `npm run extract-fields -- <pdf>` | List a PDF's AcroForm field names, types and rects. |
 | `npm run import-formulas -- <workbook.xlsx> [options]` | Inspect an Excel workbook or import its cell formulas into a `form.json` (`--form`, `--map`, `--auto`, `--write`, `--record-cells`). |
 | `npm run build:form1-fields` | Regenerate `forms/tech-log-form1/form.json` from the measured grid. |
@@ -412,6 +413,33 @@ const expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${rawBod
 const valid = crypto.timingSafeEqual(Buffer.from(parts.v1, 'hex'), Buffer.from(expected, 'hex'));
 ```
 
+## Deterministic CLI (`r4f`)
+
+`bin/r4f.mjs` (exposed as `r4f` via `package.json` `"bin"`, or `npm run r4f -- ...`) is a thin, non-interactive CLI over the shared Ready 4 Forms HTTP JSON API. All validation, scoped `r4f_...` Bearer auth, and audit logging remain on the server; the CLI never bypasses PIN-gated human signing.
+
+- **Auth & secret hygiene:** Reads `R4F_URL` (optional `R4F_BOT_URL` for bot-port `batch download`) and `R4F_TOKEN` from environment variables, OS keyring (`secret-tool` on Linux / `security` on macOS when saved with `--keyring` or `R4F_USE_KEYRING=1`), or a `0600` config file (`~/.config/r4f/config.json`, overridable via `R4F_CONFIG` / `--config`). Rejects `--token` / `-t` CLI flags and insecure (`> 0600`) config files, and redacts raw tokens from error output.
+- **Deterministic exit codes:** `0` success (and verification `ok: true`), `1` runtime/network/404/409/429/5xx or verification `ok: false`, `2` CLI usage, validation, config-permission, or `401`/`403` auth/scope error.
+
+```bash
+# Configure or redeem a one-time #39 agent invite (saves to 0600 config or --keyring; never prints raw token)
+r4f auth register --url https://forms.example.com --code r4fi_... --agent-name "Terminal Agent"
+r4f auth status
+
+# Core verbs (structured JSON stdout)
+r4f health
+r4f forms list [--include-inactive]
+r4f forms get tech-log-form1
+r4f records list --form tech-log-form1 --tail N123AB --include-data --limit 20
+r4f records get 42
+r4f records pdf 42 --out ./signed-record-42.pdf [--stage 0]
+r4f records verify 42
+r4f batch status [batchId] [--open] [--queue] [--via main|bot]
+r4f batch prepare ./Letter-1.pdf ./Letter-2.pdf [--batch <id>] [--timezone UTC]
+r4f batch download 17 --out ./signed-letter-17.pdf      # targets R4F_BOT_URL / --bot-url (batch:download)
+r4f audit verify                                        # requires records:read scope; exits 1 if tampered
+r4f agent-prompt [--url https://forms.example.com] [--raw]
+```
+
 ## Deploying on Render
 
 `render.yaml` is a Blueprint for one free web service. Deploys are manual:
@@ -466,8 +494,8 @@ Planned work is tracked in [GitHub Milestones](https://github.com/fearjet44/read
   first-signature lockstep serial allocation, `autoCreateParent`, `copyFromParent`, and unified
   cascading voiding); and M3 calculated fields (`public/formulas.js` / `src/forms/formulas.js`
   supporting `hh:mm`, `decimal`, Form 1 `TENTHS`, `TIME_DIFF`, and `SUM` across legs)
-  plus Excel workbook formula import (`npm run import-formulas`), the M3 visual drag-to-place PDF field builder (`/builder/`), M4 full Tech Log Form 1 workflow (per-tail `To Date` carry-forward, shared cross-field validation, crew & tail pick lists, `/logbook/` per-tail logbook history, and filterable CSV exports of Tech Log pages & legs via `/api/tech-log/export/{pages,legs}.csv`), and **Forms Vault & generalized per-form serial controls** ([#38](https://github.com/fearjet44/ready-for-forms/issues/38): DB-persisted catalog + active distribution at `/vault/` and domain-agnostic per-form single/multi-line serial controls at `/vault/form.html`).
-- **Next:** Pluggable delivery destinations ([#35](https://github.com/fearjet44/ready-for-forms/issues/35): email, webhooks, cloud storage) and a read-only MCP/API ([#36](https://github.com/fearjet44/ready-for-forms/issues/36)) tracked under the Later milestone.
+  plus Excel workbook formula import (`npm run import-formulas`), the M3 visual drag-to-place PDF field builder (`/builder/`), M4 full Tech Log Form 1 workflow (per-tail `To Date` carry-forward, shared cross-field validation, crew & tail pick lists, `/logbook/` per-tail logbook history, and filterable CSV exports of Tech Log pages & legs via `/api/tech-log/export/{pages,legs}.csv`), **Forms Vault & generalized per-form serial controls** ([#38](https://github.com/fearjet44/ready-for-forms/issues/38)), **Delivery Destinations Phase 1** ([#35](https://github.com/fearjet44/ready-for-forms/issues/35): durable outbox, email, and signed webhooks), **Read-only Streamable HTTP MCP server & one-click agent onboarding** ([#36](https://github.com/fearjet44/ready-for-forms/issues/36), [#39](https://github.com/fearjet44/ready-for-forms/issues/39)), and the **thin deterministic `r4f` CLI** ([#40](https://github.com/fearjet44/ready-for-forms/issues/40)).
+- **Next:** One-time guest / external signer form links ([#41](https://github.com/fearjet44/ready-for-forms/issues/41)) and customer-driven cloud storage delivery adapters ([#35](https://github.com/fearjet44/ready-for-forms/issues/35)) tracked under the Later milestone.
 
 ## Data rules
 

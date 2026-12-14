@@ -6,12 +6,16 @@
   "description": "Ready 4 Forms: iPad form filling, e-signature, serialized PDFs for small flight departments",
   "type": "module",
   "main": "src/server.js",
+  "bin": {
+    "r4f": "./bin/r4f.mjs"
+  },
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
     "start": "node src/server.js",
     "dev": "DRY_RUN=1 node --disable-warning=ExperimentalWarning --watch src/server.js",
+    "r4f": "node bin/r4f.mjs",
     "migrate": "node scripts/migrate.mjs",
     "create-admin": "node --disable-warning=ExperimentalWarning scripts/create-admin.mjs",
     "operator": "node --disable-warning=ExperimentalWarning scripts/operator.mjs",

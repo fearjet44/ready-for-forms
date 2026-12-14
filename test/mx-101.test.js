@@ -128,6 +128,19 @@ for (const backend of batchBackends()) {
     });
 
     const MX = '/api/forms/mx-discrepancy-mel';
+    const utcNow = new Date();
+    const utcYmd = (offsetDays = 0) => {
+      const dt = new Date(Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), utcNow.getUTCDate() + offsetDays));
+      const pad2 = (n) => String(n).padStart(2, '0');
+      return {
+        iso: `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`,
+        mdy: `${pad2(dt.getUTCMonth() + 1)}/${pad2(dt.getUTCDate())}/${dt.getUTCFullYear()}`,
+      };
+    };
+    const todayDate = utcYmd(0);
+    const day1Date = utcYmd(1);
+    const day10Date = utcYmd(10);
+
     const reportValues = () => ({
       operatorName: 'Testflight Aviation LLC',
       operatorCertificate: 'OpSpec D095 / 135-TEST-01',
@@ -135,7 +148,7 @@ for (const backend of batchBackends()) {
       makeModel: 'CL-600-2B16 (604)',
       aircraftSerial: '5501',
       station: 'KAPA',
-      discoveredDate: '2026-12-03',
+      discoveredDate: todayDate.iso,
       discoveredTime: '07:40',
       phasePreflight: true,
       ataChapter: '34-41',
@@ -173,12 +186,12 @@ for (const backend of batchBackends()) {
         melItem: '34-41-01',
         melTitle: 'Weather Radar System',
         melInstalledRequired: '1 / 0',
-        deferralDate: '2026-12-03',
+        deferralDate: todayDate.iso,
         placardInstalled: true,
         dilEntered: true,
         deferralMxName: 'R. Wrench',
         deferralMxCertificate: 'A&P 3888002',
-        deferralMxDateTime: '2026-12-03 15:25Z',
+        deferralMxDateTime: `${todayDate.iso} 15:25Z`,
         deferralMxSignature: SIG,
       };
       const badRie = await mechC.post(
@@ -196,8 +209,8 @@ for (const backend of batchBackends()) {
       );
       assert.equal(s2.status, 200);
       const b2 = await s2.json();
-      assert.equal(b2.instance.data.calendarDay1, '12/04/2026');
-      assert.equal(b2.instance.data.deferralExpires, '12/13/2026 2359Z');
+      assert.equal(b2.instance.data.calendarDay1, day1Date.mdy);
+      assert.equal(b2.instance.data.deferralExpires, `${day10Date.mdy} 2359Z`);
 
       // Stage 3: PIC Acceptance (mechanic cannot sign pic-accept; pilot signs)
       assert.equal(
@@ -220,7 +233,7 @@ for (const backend of batchBackends()) {
           values: {
             picAckName: 'A. Testpilot',
             picAckCertificate: 'ATP 3999001',
-            picAckDateTime: '2026-12-03 15:40Z',
+            picAckDateTime: `${todayDate.iso} 15:40Z`,
             picAckSignature: SIG,
           },
           intentConfirmed: true,
@@ -237,10 +250,10 @@ for (const backend of batchBackends()) {
         partOffSn: 'RT-18442',
         partOnPn: '622-5132-101',
         partOnSnRelease: 'RT-20915 / 8130-3 #88412',
-        correctedDate: '2026-12-08',
+        correctedDate: todayDate.iso,
         rtsName: 'R. Wrench',
         rtsCertificate: 'A&P 3888002',
-        rtsDate: '2026-12-08',
+        rtsDate: todayDate.iso,
         rtsSignature: SIG,
       };
       const missingClear = await mechC.post(
@@ -269,7 +282,7 @@ for (const backend of batchBackends()) {
           await mechC.post(
             `${MX}/instances/${id}/stages/review/sign`,
             {
-              values: { reviewName: 'R. Wrench', reviewCertificate: 'A&P 3888002', reviewDate: '2026-12-08', reviewSignature: SIG },
+              values: { reviewName: 'R. Wrench', reviewCertificate: 'A&P 3888002', reviewDate: todayDate.iso, reviewSignature: SIG },
               intentConfirmed: true,
               pin: '2468',
             },
@@ -292,7 +305,7 @@ for (const backend of batchBackends()) {
           values: {
             reviewName: 'C. Logbook',
             reviewCertificate: 'A&P / IA 3777003',
-            reviewDate: '2026-12-08',
+            reviewDate: todayDate.iso,
             reviewSignature: SIG,
           },
           intentConfirmed: true,

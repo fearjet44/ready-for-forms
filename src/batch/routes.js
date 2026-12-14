@@ -17,7 +17,7 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
 
   const humanRead = (fn) => requireAuth({ allowToken: false })(fn);
   const humanEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false, allowLegacyBatch: true })(fn);
-  const batchRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:read'] })(fn);
+  const batchRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:read', 'bot:read'] })(fn);
   const batchPrepare = (fn) =>
     requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: true, tokenScopes: ['batch:prepare'], allowLegacyBatch: true })(fn);
 
