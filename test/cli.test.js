@@ -71,8 +71,7 @@ async function dropOrDisableAuditTriggers(repo) {
     await repo._raw('DROP TRIGGER IF EXISTS audit_log_no_update');
     await repo._raw('DROP TRIGGER IF EXISTS audit_log_no_delete');
   } else {
-    await repo._raw('ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_update');
-    await repo._raw('ALTER TABLE audit_log DISABLE TRIGGER audit_log_no_delete');
+    await repo._raw('ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only');
   }
 }
 
