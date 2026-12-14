@@ -1,4 +1,5 @@
 import { DEFAULT_LINE_KEY, formatSerial, GLOBAL_SCOPE, makeFormScopeKey, StorageError } from '../storage/serials.js';
+import { hasStages } from './stages.js';
 import {
   DEFAULT_SERIAL_SCHEME,
   resolveFormSerialConfig,
@@ -164,6 +165,10 @@ export async function getFormSerialControlState({ repo = null, registry, formId 
       origin: formRecord?.origin || meta.origin || (registry.isBundled?.(def.id) ? 'bundled' : 'custom'),
       category: formRecord?.category || meta.category || def.category || '',
       active: formRecord ? formRecord.active : registry.isActive ? registry.isActive(def.id) : true,
+      guestSigningSupported: !hasStages(def),
+      guestSigningEnabled:
+        !hasStages(def) &&
+        (formRecord ? Boolean(formRecord.guestSigningEnabled) : registry.isGuestSigningEnabled ? registry.isGuestSigningEnabled(def.id) : Boolean(def.guestSigning)),
       status: formRecord?.status || 'configured',
       templateSha256,
       hasStamp: Boolean(def.serial?.stamp?.rect),

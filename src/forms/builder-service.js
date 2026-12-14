@@ -680,6 +680,7 @@ export async function saveBuilderForm({ formsDir, registry = null, id, def, acti
       status: 'configured',
       active: isBundled,
       setActive: typeof activate === 'boolean' ? activate : null,
+      guestSigningEnabled: Boolean(candidate.guestSigning),
       definition: candidate,
       templatePdf: bundle?.templatePdf ? null : templateBytes,
     });

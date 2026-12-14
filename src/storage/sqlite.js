@@ -14,6 +14,8 @@ import {
   FORM_METADATA_SELECT,
   FORM_ORIGINS,
   FORM_STATUSES,
+  GUEST_INVITE_AUTH_SELECT,
+  GUEST_INVITE_SELECT,
   loadMigrations,
   mapAgentInvite,
   mapAppSetting,
@@ -26,6 +28,8 @@ import {
   mapDeliveryDownloadToken,
   mapDeliveryJob,
   mapForm,
+  mapGuestInvite,
+  mapGuestInviteAuth,
   mapJoinedUser,
   mapScope,
   mapScopeSummary,
@@ -675,15 +679,25 @@ export class SqliteRepository {
 
   // Forms and submissions
 
-  async upsertForm({ id, title, version, templateSha256, origin = 'bundled', category = '', active = true, status = 'configured' }) {
+  async upsertForm({
+    id,
+    title,
+    version,
+    templateSha256,
+    origin = 'bundled',
+    category = '',
+    active = true,
+    status = 'configured',
+    guestSigningEnabled = false,
+  }) {
     if (!FORM_ORIGINS.includes(origin)) throw new StorageError(`Invalid form origin "${origin}"`, { code: 'invalid_origin' });
     if (!FORM_STATUSES.includes(status)) throw new StorageError(`Invalid form status "${status}"`, { code: 'invalid_status' });
     const cleanCat = String(category ?? '').trim().slice(0, 40);
     return this.wrap(() =>
       mapForm(
         this.get(
-          `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+          `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, guest_signing_enabled)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
            ON CONFLICT (id) DO UPDATE SET
              title = excluded.title,
              version = excluded.version,
@@ -699,6 +713,7 @@ export class SqliteRepository {
           cleanCat,
           active ? 1 : 0,
           status,
+          guestSigningEnabled ? 1 : 0,
         ),
       ),
     );
@@ -736,6 +751,7 @@ export class SqliteRepository {
     status = 'configured',
     active = false,
     setActive = null,
+    guestSigningEnabled = false,
     definition = null,
     templatePdf = null,
   }) {
@@ -746,10 +762,11 @@ export class SqliteRepository {
     const pdfBytes = templatePdf != null ? Buffer.from(templatePdf) : null;
     const activeInt = active ? 1 : 0;
     const setActiveInt = setActive === null || setActive === undefined ? null : setActive ? 1 : 0;
+    const guestInt = guestSigningEnabled ? 1 : 0;
     return this.wrap(() => {
       const row = this.get(
-        `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, activated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?7 = 1 THEN ${NOW} ELSE NULL END)
+        `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, guest_signing_enabled, activated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?12, CASE WHEN ?7 = 1 THEN ${NOW} ELSE NULL END)
          ON CONFLICT (id) DO UPDATE SET
            title = excluded.title,
            version = excluded.version,
@@ -773,6 +790,7 @@ export class SqliteRepository {
         defJson,
         pdfBytes,
         setActiveInt,
+        guestInt,
       );
       return this.getVaultForm(row.id);
     });
@@ -824,6 +842,30 @@ export class SqliteRepository {
         entityType: 'form',
         entityId: cleanId,
         details: { serialConfig: serialConfig ?? null },
+      });
+      return this.getVaultForm(cleanId);
+    });
+  }
+
+  async setFormGuestSigning({ id, enabled, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const isEnabled = Boolean(enabled);
+    return this.tx(() => {
+      const existing = this.get('SELECT id, title, guest_signing_enabled FROM forms WHERE id = ?', cleanId);
+      if (!existing) throw notFound('Form', cleanId);
+      this.db
+        .prepare(`UPDATE forms SET guest_signing_enabled = ?1, updated_at = ${NOW} WHERE id = ?2`)
+        .run(isEnabled ? 1 : 0, cleanId);
+      this.insertAudit({
+        actorUserId,
+        action: isEnabled ? 'form.guest_signing_enabled' : 'form.guest_signing_disabled',
+        entityType: 'form',
+        entityId: cleanId,
+        details: {
+          title: existing.title,
+          guestSigningEnabled: isEnabled,
+          previousGuestSigningEnabled: Boolean(existing.guest_signing_enabled),
+        },
       });
       return this.getVaultForm(cleanId);
     });
@@ -2722,6 +2764,187 @@ export class SqliteRepository {
         tokenRecord: mapApiToken({ ...tokenRow, user_email: targetUser.email, user_display_name: targetUser.displayName }),
         user: targetUser,
       };
+    });
+  }
+
+  // Guest / external signer invites (single-use)
+
+  async createGuestInvite({
+    tokenSha256,
+    tokenPrefix,
+    formId,
+    prefill = {},
+    lockedFields = [],
+    serialLine = null,
+    recipientName = null,
+    recipientEmail = null,
+    requireEmailCode = false,
+    expiresAt,
+    createdByUserId = null,
+  }) {
+    return this.wrap(() => {
+      const inserted = this.get(
+        `INSERT INTO guest_invites
+           (token_sha256, token_prefix, form_id, prefill_json, locked_fields_json, serial_line,
+            recipient_name, recipient_email, require_email_code, expires_at, created_by_user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
+        tokenSha256,
+        tokenPrefix,
+        String(formId).trim(),
+        JSON.stringify(prefill || {}),
+        JSON.stringify(Array.isArray(lockedFields) ? lockedFields : []),
+        serialLine || null,
+        recipientName || null,
+        recipientEmail || null,
+        requireEmailCode ? 1 : 0,
+        String(expiresAt),
+        createdByUserId != null ? Number(createdByUserId) : null,
+      );
+      return mapGuestInvite(this.get(`${GUEST_INVITE_SELECT} WHERE g.id = ?`, inserted.id));
+    });
+  }
+
+  async getGuestInvite(id) {
+    return mapGuestInvite(this.get(`${GUEST_INVITE_SELECT} WHERE g.id = ?`, Number(id))) || null;
+  }
+
+  async getGuestInviteByTokenHash(tokenSha256) {
+    return mapGuestInviteAuth(this.get(`${GUEST_INVITE_AUTH_SELECT} WHERE g.token_sha256 = ?`, String(tokenSha256))) || null;
+  }
+
+  async listGuestInvites({ formId = null, createdByUserId = null, limit = 100 } = {}) {
+    const cleanFormId = formId != null && String(formId).trim() !== '' ? String(formId).trim().toLowerCase() : null;
+    const cleanCreator = createdByUserId != null ? Number(createdByUserId) : null;
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 200);
+    return this.all(
+      `${GUEST_INVITE_SELECT}
+       WHERE (?1 IS NULL OR g.form_id = ?1)
+         AND (?2 IS NULL OR g.created_by_user_id = ?2)
+       ORDER BY g.created_at DESC, g.id DESC LIMIT ?3`,
+      cleanFormId,
+      cleanCreator,
+      safeLimit,
+    ).map(mapGuestInvite);
+  }
+
+  async revokeGuestInvite(id, revokedAt = new Date().toISOString()) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const existing = this.get('SELECT id, consumed_at, revoked_at FROM guest_invites WHERE id = ?', numId);
+      if (!existing) throw notFound('Guest invite', numId);
+      if (existing.consumed_at != null) {
+        throw new StorageError('This guest signing link has already been completed', {
+          code: 'already_consumed',
+          status: 409,
+        });
+      }
+      if (existing.revoked_at != null) {
+        throw new StorageError('This guest signing link has already been revoked', {
+          code: 'already_revoked',
+          status: 409,
+        });
+      }
+      this.get(
+        'UPDATE guest_invites SET revoked_at = ? WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL RETURNING id',
+        String(revokedAt),
+        numId,
+      );
+      return mapGuestInvite(this.get(`${GUEST_INVITE_SELECT} WHERE g.id = ?`, numId));
+    });
+  }
+
+  async setGuestInviteEmailCode({ id, emailCodeSha256, emailCodeExpiresAt }) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const updated = this.get(
+        `UPDATE guest_invites
+         SET email_code_sha256 = ?2, email_code_expires_at = ?3, email_code_attempts = 0
+         WHERE id = ?1 AND consumed_at IS NULL AND revoked_at IS NULL
+         RETURNING id`,
+        numId,
+        String(emailCodeSha256),
+        String(emailCodeExpiresAt),
+      );
+      if (!updated) throw notFound('Guest invite', numId);
+      return mapGuestInvite(this.get(`${GUEST_INVITE_SELECT} WHERE g.id = ?`, numId));
+    });
+  }
+
+  async recordGuestInviteEmailCodeFailure(id) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const row = this.get(
+        `UPDATE guest_invites
+         SET email_code_attempts = email_code_attempts + 1
+         WHERE id = ?1 AND consumed_at IS NULL AND revoked_at IS NULL
+         RETURNING email_code_attempts`,
+        numId,
+      );
+      return row ? Number(row.email_code_attempts) : null;
+    });
+  }
+
+  async claimGuestInvite({ tokenSha256, now = new Date().toISOString(), signerName, emailVerifiedAt = null }) {
+    const nowIso = String(now);
+    const cleanSigner = String(signerName || '').trim().slice(0, 120);
+    return this.tx(() => {
+      const claimed = this.get(
+        `UPDATE guest_invites
+         SET consumed_at = ?2,
+             signer_name = ?3,
+             email_verified_at = COALESCE(email_verified_at, ?4)
+         WHERE token_sha256 = ?1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?2
+         RETURNING id`,
+        String(tokenSha256),
+        nowIso,
+        cleanSigner,
+        emailVerifiedAt ? String(emailVerifiedAt) : null,
+      );
+      if (!claimed) {
+        const existing = this.get(
+          'SELECT id, consumed_at, revoked_at, expires_at FROM guest_invites WHERE token_sha256 = ?',
+          String(tokenSha256),
+        );
+        if (!existing) throw new StorageError('Invalid guest signing link', { code: 'invalid_invite', status: 404 });
+        if (existing.revoked_at != null) {
+          throw new StorageError('This guest signing link has been revoked', { code: 'invite_revoked', status: 410 });
+        }
+        if (existing.consumed_at != null) {
+          throw new StorageError('This form has already been completed and signed', {
+            code: 'invite_consumed',
+            status: 409,
+          });
+        }
+        throw new StorageError('This guest signing link has expired', { code: 'invite_expired', status: 410 });
+      }
+      return mapGuestInvite(this.get(`${GUEST_INVITE_SELECT} WHERE g.id = ?`, claimed.id));
+    });
+  }
+
+  async linkGuestInviteSubmission({ id, submissionId }) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const updated = this.get(
+        'UPDATE guest_invites SET submission_id = ?2 WHERE id = ?1 RETURNING id',
+        numId,
+        Number(submissionId),
+      );
+      if (!updated) throw notFound('Guest invite', numId);
+      return mapGuestInvite(this.get(`${GUEST_INVITE_SELECT} WHERE g.id = ?`, numId));
+    });
+  }
+
+  async releaseGuestInviteClaim({ id, consumedAt }) {
+    const numId = Number(id);
+    return this.tx(() => {
+      this.db
+        .prepare(
+          `UPDATE guest_invites
+           SET consumed_at = NULL, signer_name = NULL
+           WHERE id = ?1 AND consumed_at = ?2 AND submission_id IS NULL`,
+        )
+        .run(numId, String(consumedAt));
     });
   }
 }

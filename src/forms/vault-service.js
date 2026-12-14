@@ -49,6 +49,7 @@ export async function syncBundledFormsToRepo({ registry, repo }) {
       category: form.def.category || DEFAULT_FORM_CATEGORIES[id] || '',
       active: true,
       status: 'configured',
+      guestSigningEnabled: Boolean(form.def.guestSigning),
     });
   }
   return registry.hydrateFromRepo(repo);
@@ -102,6 +103,8 @@ async function listDiskStagedForms(formsDir, knownIds) {
         stageCount: 1,
         drafts: false,
         active: false,
+        guestSigningEnabled: false,
+        guestSigningSupported: false,
         origin: 'custom',
         category: 'Custom',
         status: 'staged',
@@ -158,10 +161,13 @@ export async function listVaultCatalog({ registry, repo = null, formsDir = null 
     const origin = dbRow?.origin || entry.origin || (registry.isBundled?.(entry.id) ? 'bundled' : 'custom');
     const category = dbRow?.category || entry.category || DEFAULT_FORM_CATEGORIES[entry.id] || (origin === 'custom' ? 'Custom' : '');
     const active = dbRow ? dbRow.active : entry.active;
+    const guestSigningEnabled =
+      entry.guestSigningSupported !== false && (dbRow ? Boolean(dbRow.guestSigningEnabled) : Boolean(entry.guestSigningEnabled));
 
     catalog.push({
       ...entry,
       active,
+      guestSigningEnabled,
       origin,
       category,
       status: 'configured',
@@ -189,6 +195,8 @@ export async function listVaultCatalog({ registry, repo = null, formsDir = null 
         stageCount: 1,
         drafts: false,
         active: false,
+        guestSigningEnabled: false,
+        guestSigningSupported: false,
         origin: row.origin || 'custom',
         category: row.category || 'Custom',
         status: 'staged',
@@ -248,6 +256,7 @@ async function ensureDbRowForRegistryForm(registry, repo, formId) {
     category: form.def.category || DEFAULT_FORM_CATEGORIES[formId] || '',
     active: registry.isActive(formId),
     status: 'configured',
+    guestSigningEnabled: Boolean(form.def.guestSigning),
   });
   return repo.getVaultForm(formId);
 }

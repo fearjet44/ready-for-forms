@@ -64,6 +64,9 @@ export const generateApiToken = () => `r4f_${crypto.randomBytes(32).toString('ba
 export const apiTokenPrefix = (token) => String(token || '').slice(0, 12);
 export const generateAgentInviteCode = () => `r4fi_${crypto.randomBytes(24).toString('base64url')}`;
 export const agentInvitePrefix = (code) => String(code || '').slice(0, 12);
+export const generateGuestInviteToken = () => `r4fg_${crypto.randomBytes(32).toString('base64url')}`;
+export const guestInvitePrefix = (token) => String(token || '').slice(0, 12);
+export const generateEmailVerificationCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
 export const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 
 export { eq };

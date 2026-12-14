@@ -14,6 +14,8 @@ import {
   FORM_METADATA_SELECT,
   FORM_ORIGINS,
   FORM_STATUSES,
+  GUEST_INVITE_AUTH_SELECT,
+  GUEST_INVITE_SELECT,
   loadMigrations,
   mapAgentInvite,
   mapAppSetting,
@@ -26,6 +28,8 @@ import {
   mapDeliveryDownloadToken,
   mapDeliveryJob,
   mapForm,
+  mapGuestInvite,
+  mapGuestInviteAuth,
   mapJoinedUser,
   mapScope,
   mapScopeSummary,
@@ -636,13 +640,23 @@ export class PostgresRepository {
 
   // Forms and submissions
 
-  async upsertForm({ id, title, version, templateSha256, origin = 'bundled', category = '', active = true, status = 'configured' }) {
+  async upsertForm({
+    id,
+    title,
+    version,
+    templateSha256,
+    origin = 'bundled',
+    category = '',
+    active = true,
+    status = 'configured',
+    guestSigningEnabled = false,
+  }) {
     if (!FORM_ORIGINS.includes(origin)) throw new StorageError(`Invalid form origin "${origin}"`, { code: 'invalid_origin' });
     if (!FORM_STATUSES.includes(status)) throw new StorageError(`Invalid form status "${status}"`, { code: 'invalid_status' });
     const cleanCat = String(category ?? '').trim().slice(0, 40);
     const { rows } = await this.run(
-      `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, guest_signing_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (id) DO UPDATE SET
          title = EXCLUDED.title,
          version = EXCLUDED.version,
@@ -650,7 +664,7 @@ export class PostgresRepository {
          category = CASE WHEN forms.category = '' THEN EXCLUDED.category ELSE forms.category END,
          updated_at = now()
        RETURNING *`,
-      [id, title, version, templateSha256, origin, cleanCat, Boolean(active), status],
+      [id, title, version, templateSha256, origin, cleanCat, Boolean(active), status, Boolean(guestSigningEnabled)],
     );
     return mapForm(rows[0]);
   }
@@ -691,6 +705,7 @@ export class PostgresRepository {
     status = 'configured',
     active = false,
     setActive = null,
+    guestSigningEnabled = false,
     definition = null,
     templatePdf = null,
   }) {
@@ -701,9 +716,10 @@ export class PostgresRepository {
     const pdfBytes = templatePdf != null ? Buffer.from(templatePdf) : null;
     const isActive = Boolean(active);
     const setActiveBool = setActive === null || setActive === undefined ? null : Boolean(setActive);
+    const isGuestEnabled = Boolean(guestSigningEnabled);
     const { rows } = await this.run(
-      `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, activated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, CASE WHEN $7 THEN now() ELSE NULL END)
+      `INSERT INTO forms (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, guest_signing_enabled, activated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $12::boolean, CASE WHEN $7 THEN now() ELSE NULL END)
        ON CONFLICT (id) DO UPDATE SET
          title = EXCLUDED.title,
          version = EXCLUDED.version,
@@ -716,7 +732,7 @@ export class PostgresRepository {
          activated_at = CASE WHEN $11::boolean IS TRUE AND forms.active = FALSE THEN now() ELSE forms.activated_at END,
          updated_at = now()
        RETURNING id`,
-      [id, title, Number(version) || 1, templateSha256, origin, cleanCat, isActive, status, defJson, pdfBytes, setActiveBool],
+      [id, title, Number(version) || 1, templateSha256, origin, cleanCat, isActive, status, defJson, pdfBytes, setActiveBool, isGuestEnabled],
     );
     return this.getVaultForm(rows[0].id);
   }
@@ -753,6 +769,30 @@ export class PostgresRepository {
     });
   }
 
+  async setFormGuestSigning({ id, enabled, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const isEnabled = Boolean(enabled);
+    return this.tx(async (c) => {
+      const existingRes = await c.query('SELECT id, title, guest_signing_enabled FROM forms WHERE id = $1 FOR UPDATE', [cleanId]);
+      if (!existingRes.rows.length) throw notFound('Form', cleanId);
+      const existing = existingRes.rows[0];
+      await c.query('UPDATE forms SET guest_signing_enabled = $1::boolean, updated_at = now() WHERE id = $2', [isEnabled, cleanId]);
+      await insertAudit(c, {
+        actorUserId,
+        action: isEnabled ? 'form.guest_signing_enabled' : 'form.guest_signing_disabled',
+        entityType: 'form',
+        entityId: cleanId,
+        details: {
+          title: existing.title,
+          guestSigningEnabled: isEnabled,
+          previousGuestSigningEnabled: Boolean(existing.guest_signing_enabled),
+        },
+      });
+      const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
+      return mapVaultForm(rows[0]);
+    });
+  }
+
   async setFormSerialConfig({ id, serialConfig, actorUserId = null }) {
     const cleanId = String(id ?? '').trim();
     const jsonVal = serialConfig == null ? null : JSON.stringify(serialConfig);
@@ -766,6 +806,30 @@ export class PostgresRepository {
         entityType: 'form',
         entityId: cleanId,
         details: { serialConfig: serialConfig ?? null },
+      });
+      const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
+      return mapVaultForm(rows[0]);
+    });
+  }
+
+  async setFormGuestSigning({ id, enabled, actorUserId = null }) {
+    const cleanId = String(id ?? '').trim();
+    const isEnabled = Boolean(enabled);
+    return this.tx(async (c) => {
+      const existingRes = await c.query('SELECT id, title, guest_signing_enabled FROM forms WHERE id = $1 FOR UPDATE', [cleanId]);
+      if (!existingRes.rows.length) throw notFound('Form', cleanId);
+      const existing = existingRes.rows[0];
+      await c.query('UPDATE forms SET guest_signing_enabled = $1::boolean, updated_at = now() WHERE id = $2', [isEnabled, cleanId]);
+      await insertAudit(c, {
+        actorUserId,
+        action: isEnabled ? 'form.guest_signing_enabled' : 'form.guest_signing_disabled',
+        entityType: 'form',
+        entityId: cleanId,
+        details: {
+          title: existing.title,
+          guestSigningEnabled: isEnabled,
+          previousGuestSigningEnabled: Boolean(existing.guest_signing_enabled),
+        },
       });
       const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
       return mapVaultForm(rows[0]);
@@ -2429,6 +2493,191 @@ export class PostgresRepository {
         tokenRecord: mapApiToken({ ...tokenRow, user_email: targetUser.email, user_display_name: targetUser.displayName }),
         user: targetUser,
       };
+    });
+  }
+
+  // Guest / external signer invites (single-use)
+
+  async createGuestInvite({
+    tokenSha256,
+    tokenPrefix,
+    formId,
+    prefill = {},
+    lockedFields = [],
+    serialLine = null,
+    recipientName = null,
+    recipientEmail = null,
+    requireEmailCode = false,
+    expiresAt,
+    createdByUserId = null,
+  }) {
+    const { rows } = await this.run(
+      `INSERT INTO guest_invites
+         (token_sha256, token_prefix, form_id, prefill_json, locked_fields_json, serial_line,
+          recipient_name, recipient_email, require_email_code, expires_at, created_by_user_id)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8, $9::boolean, $10::timestamptz, $11)
+       RETURNING id`,
+      [
+        tokenSha256,
+        tokenPrefix,
+        String(formId).trim(),
+        JSON.stringify(prefill || {}),
+        JSON.stringify(Array.isArray(lockedFields) ? lockedFields : []),
+        serialLine || null,
+        recipientName || null,
+        recipientEmail || null,
+        Boolean(requireEmailCode),
+        String(expiresAt),
+        createdByUserId != null ? Number(createdByUserId) : null,
+      ],
+    );
+    const { rows: full } = await this.run(`${GUEST_INVITE_SELECT} WHERE g.id = $1`, [rows[0].id]);
+    return mapGuestInvite(full[0]);
+  }
+
+  async getGuestInvite(id) {
+    const { rows } = await this.run(`${GUEST_INVITE_SELECT} WHERE g.id = $1`, [Number(id)]);
+    return mapGuestInvite(rows[0]) || null;
+  }
+
+  async getGuestInviteByTokenHash(tokenSha256) {
+    const { rows } = await this.run(`${GUEST_INVITE_AUTH_SELECT} WHERE g.token_sha256 = $1`, [String(tokenSha256)]);
+    return mapGuestInviteAuth(rows[0]) || null;
+  }
+
+  async listGuestInvites({ formId = null, createdByUserId = null, limit = 100 } = {}) {
+    const cleanFormId = formId != null && String(formId).trim() !== '' ? String(formId).trim().toLowerCase() : null;
+    const cleanCreator = createdByUserId != null ? Number(createdByUserId) : null;
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 200);
+    const { rows } = await this.run(
+      `${GUEST_INVITE_SELECT}
+       WHERE ($1::text IS NULL OR g.form_id = $1)
+         AND ($2::bigint IS NULL OR g.created_by_user_id = $2)
+       ORDER BY g.created_at DESC, g.id DESC LIMIT $3`,
+      [cleanFormId, cleanCreator, safeLimit],
+    );
+    return rows.map(mapGuestInvite);
+  }
+
+  async revokeGuestInvite(id, revokedAt = new Date().toISOString()) {
+    const numId = Number(id);
+    return this.tx(async (c) => {
+      const existingRes = await c.query(
+        'SELECT id, consumed_at, revoked_at FROM guest_invites WHERE id = $1 FOR UPDATE',
+        [numId],
+      );
+      if (!existingRes.rows.length) throw notFound('Guest invite', numId);
+      const existing = existingRes.rows[0];
+      if (existing.consumed_at != null) {
+        throw new StorageError('This guest signing link has already been completed', {
+          code: 'already_consumed',
+          status: 409,
+        });
+      }
+      if (existing.revoked_at != null) {
+        throw new StorageError('This guest signing link has already been revoked', {
+          code: 'already_revoked',
+          status: 409,
+        });
+      }
+      await c.query(
+        'UPDATE guest_invites SET revoked_at = $2::timestamptz WHERE id = $1 AND consumed_at IS NULL AND revoked_at IS NULL',
+        [numId, String(revokedAt)],
+      );
+      const { rows } = await c.query(`${GUEST_INVITE_SELECT} WHERE g.id = $1`, [numId]);
+      return mapGuestInvite(rows[0]);
+    });
+  }
+
+  async setGuestInviteEmailCode({ id, emailCodeSha256, emailCodeExpiresAt }) {
+    const numId = Number(id);
+    return this.tx(async (c) => {
+      const { rows: updated } = await c.query(
+        `UPDATE guest_invites
+         SET email_code_sha256 = $2, email_code_expires_at = $3::timestamptz, email_code_attempts = 0
+         WHERE id = $1 AND consumed_at IS NULL AND revoked_at IS NULL
+         RETURNING id`,
+        [numId, String(emailCodeSha256), String(emailCodeExpiresAt)],
+      );
+      if (!updated.length) throw notFound('Guest invite', numId);
+      const { rows } = await c.query(`${GUEST_INVITE_SELECT} WHERE g.id = $1`, [numId]);
+      return mapGuestInvite(rows[0]);
+    });
+  }
+
+  async recordGuestInviteEmailCodeFailure(id) {
+    const numId = Number(id);
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        `UPDATE guest_invites
+         SET email_code_attempts = email_code_attempts + 1
+         WHERE id = $1 AND consumed_at IS NULL AND revoked_at IS NULL
+         RETURNING email_code_attempts`,
+        [numId],
+      );
+      return rows.length ? Number(rows[0].email_code_attempts) : null;
+    });
+  }
+
+  async claimGuestInvite({ tokenSha256, now = new Date().toISOString(), signerName, emailVerifiedAt = null }) {
+    const nowIso = String(now);
+    const cleanSigner = String(signerName || '').trim().slice(0, 120);
+    return this.tx(async (c) => {
+      const claimRes = await c.query(
+        `UPDATE guest_invites
+         SET consumed_at = $2::timestamptz,
+             signer_name = $3,
+             email_verified_at = COALESCE(email_verified_at, $4::timestamptz)
+         WHERE token_sha256 = $1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > $2::timestamptz
+         RETURNING id`,
+        [String(tokenSha256), nowIso, cleanSigner, emailVerifiedAt ? String(emailVerifiedAt) : null],
+      );
+      const claimed = claimRes.rows[0];
+      if (!claimed) {
+        const { rows: existingRows } = await c.query(
+          'SELECT id, consumed_at, revoked_at, expires_at FROM guest_invites WHERE token_sha256 = $1',
+          [String(tokenSha256)],
+        );
+        if (!existingRows.length) throw new StorageError('Invalid guest signing link', { code: 'invalid_invite', status: 404 });
+        const existing = existingRows[0];
+        if (existing.revoked_at != null) {
+          throw new StorageError('This guest signing link has been revoked', { code: 'invite_revoked', status: 410 });
+        }
+        if (existing.consumed_at != null) {
+          throw new StorageError('This form has already been completed and signed', {
+            code: 'invite_consumed',
+            status: 409,
+          });
+        }
+        throw new StorageError('This guest signing link has expired', { code: 'invite_expired', status: 410 });
+      }
+      const { rows } = await c.query(`${GUEST_INVITE_SELECT} WHERE g.id = $1`, [claimed.id]);
+      return mapGuestInvite(rows[0]);
+    });
+  }
+
+  async linkGuestInviteSubmission({ id, submissionId }) {
+    const numId = Number(id);
+    return this.tx(async (c) => {
+      const { rows: updated } = await c.query(
+        'UPDATE guest_invites SET submission_id = $2 WHERE id = $1 RETURNING id',
+        [numId, Number(submissionId)],
+      );
+      if (!updated.length) throw notFound('Guest invite', numId);
+      const { rows } = await c.query(`${GUEST_INVITE_SELECT} WHERE g.id = $1`, [numId]);
+      return mapGuestInvite(rows[0]);
+    });
+  }
+
+  async releaseGuestInviteClaim({ id, consumedAt }) {
+    const numId = Number(id);
+    return this.tx(async (c) => {
+      await c.query(
+        `UPDATE guest_invites
+         SET consumed_at = NULL, signer_name = NULL
+         WHERE id = $1 AND consumed_at = $2::timestamptz AND submission_id IS NULL`,
+        [numId, String(consumedAt)],
+      );
     });
   }
 

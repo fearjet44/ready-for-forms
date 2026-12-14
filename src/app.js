@@ -23,6 +23,8 @@ import { techLogRoutes } from './forms/tech-log-routes.js';
 import { vaultRoutes } from './forms/vault-routes.js';
 import { deliveryRoutes, resolveRequestBaseUrl } from './delivery/routes.js';
 import { createDeliveryService } from './delivery/service.js';
+import { guestRoutes } from './guest/routes.js';
+import { createGuestService } from './guest/service.js';
 import { json, pdf } from './http.js';
 import { appIconPng } from './icon.js';
 import { mcpRoutes } from './mcp/routes.js';
@@ -67,6 +69,7 @@ export function createApp({
   authService,
   deliveryService,
   agentService,
+  guestService,
   version = APP_VERSION,
   fetchImpl,
   dnsLookup,
@@ -83,6 +86,7 @@ export function createApp({
   const auth = authService || (repo ? createAuthService({ repo, config }) : null);
   const agent = agentService || (repo ? createAgentService({ repo }) : null);
   const delivery = deliveryService || (repo ? createDeliveryService({ repo, registry, config, send, fetchImpl, dnsLookup, logger }) : null);
+  const guest = guestService || (repo ? createGuestService({ repo, registry, config, send, logger }) : null);
   const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger }) : null);
 
   const recordAdminCreateRejection = async ({ req, url, status, code, actorUserId = null, writeAudit = false }) => {
@@ -217,7 +221,18 @@ export function createApp({
         }
         const linkedForms = registry.linkedChildren(id);
         const active = registry.isActive(id);
-        const out = { ...(stages !== def.stages ? { ...def, stages } : def), templateSha256, linkedForms, active };
+        const guestSigningSupported = !hasStages(def);
+        const dbFormRow = repo ? await repo.getVaultForm(id) : null;
+        const guestSigningEnabled =
+          guestSigningSupported && (dbFormRow ? Boolean(dbFormRow.guestSigningEnabled) : registry.isGuestSigningEnabled(id));
+        const out = {
+          ...(stages !== def.stages ? { ...def, stages } : def),
+          templateSha256,
+          linkedForms,
+          active,
+          guestSigningSupported,
+          guestSigningEnabled,
+        };
         if (def.serial) {
           const owner = resolveSerialOwner(form, registry);
           const [ownerState, orgSettings] = await Promise.all([
@@ -290,6 +305,7 @@ export function createApp({
     ...techLogRoutes({ repo, registry, requireAuth }),
     ...(repo ? deliveryRoutes({ config, repo, registry, deliveryService: delivery, requireAuth }) : []),
     ...agentRoutes({ config, repo, agentService: agent, requireAuth, limited, recentCount }),
+    ...guestRoutes({ config, repo, guestService: guest, deliveryService: delivery, requireAuth, limited, recentCount, send }),
     ...mcpRoutes({ repo, registry, authService: auth, config, version, limited, recentCount }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
   ];
@@ -334,6 +350,7 @@ export function createApp({
         voidedSerial: err.voidedSerial,
         ...(err.lockedUntil !== undefined ? { lockedUntil: err.lockedUntil } : {}),
         ...(err.attemptsRemaining !== undefined ? { attemptsRemaining: err.attemptsRemaining } : {}),
+        ...(err.completedAt !== undefined ? { completedAt: err.completedAt } : {}),
       });
       // The unread remainder of an oversize body would poison a kept-alive connection.
       if (status === 413) out.headers.Connection = 'close';
@@ -353,12 +370,13 @@ export function createServer({
   authService,
   deliveryService,
   agentService,
+  guestService,
   version,
   fetchImpl,
   dnsLookup,
 } = {}) {
   return http.createServer(
-    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, agentService, version, fetchImpl, dnsLookup }),
+    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, agentService, guestService, version, fetchImpl, dnsLookup }),
   );
 }
 

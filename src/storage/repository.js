@@ -99,6 +99,7 @@ export const REPOSITORY_METHODS = [
   'saveVaultForm',
   'setFormActive',
   'setFormSerialConfig',
+  'setFormGuestSigning',
   'getFormSubmissionCounts',
   'createSubmission',
   'getSubmission',
@@ -206,6 +207,16 @@ export const REPOSITORY_METHODS = [
   'listAgentInvites',
   'revokeAgentInvite',
   'redeemAgentInvite',
+  'createGuestInvite',
+  'getGuestInvite',
+  'getGuestInviteByTokenHash',
+  'listGuestInvites',
+  'revokeGuestInvite',
+  'setGuestInviteEmailCode',
+  'recordGuestInviteEmailCodeFailure',
+  'claimGuestInvite',
+  'linkGuestInviteSubmission',
+  'releaseGuestInviteClaim',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
@@ -482,12 +493,78 @@ export const mapJoinedUser = (r) => ({
   updated_at: r.u_updated_at,
 });
 
+export const GUEST_INVITE_SELECT = `SELECT g.id, g.token_prefix, g.form_id, g.prefill_json, g.locked_fields_json, g.serial_line,
+    g.recipient_name, g.recipient_email, g.require_email_code, g.email_code_expires_at, g.email_code_attempts,
+    g.email_verified_at, g.signer_name, g.expires_at, g.consumed_at, g.revoked_at, g.created_by_user_id,
+    g.submission_id, g.created_at,
+    (g.email_code_sha256 IS NOT NULL) AS has_email_code,
+    f.title AS form_title,
+    cu.display_name AS created_by_display_name,
+    sub.status AS submission_status,
+    sub.signer_name AS submission_signer_name,
+    (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = COALESCE(sub.parent_submission_id, sub.id) AND ser.status = 'issued' LIMIT 1) AS submission_serial
+  FROM guest_invites g
+  LEFT JOIN forms f ON f.id = g.form_id
+  LEFT JOIN users cu ON cu.id = g.created_by_user_id
+  LEFT JOIN submissions sub ON sub.id = g.submission_id`;
+
+export const GUEST_INVITE_AUTH_SELECT = `SELECT g.id, g.token_sha256, g.token_prefix, g.form_id, g.prefill_json, g.locked_fields_json, g.serial_line,
+    g.recipient_name, g.recipient_email, g.require_email_code, g.email_code_sha256, g.email_code_expires_at, g.email_code_attempts,
+    g.email_verified_at, g.signer_name, g.expires_at, g.consumed_at, g.revoked_at, g.created_by_user_id,
+    g.submission_id, g.created_at,
+    (g.email_code_sha256 IS NOT NULL) AS has_email_code,
+    f.title AS form_title,
+    cu.display_name AS created_by_display_name,
+    sub.status AS submission_status,
+    sub.signer_name AS submission_signer_name,
+    (SELECT ser.formatted FROM serials ser WHERE ser.submission_id = COALESCE(sub.parent_submission_id, sub.id) AND ser.status = 'issued' LIMIT 1) AS submission_serial
+  FROM guest_invites g
+  LEFT JOIN forms f ON f.id = g.form_id
+  LEFT JOIN users cu ON cu.id = g.created_by_user_id
+  LEFT JOIN submissions sub ON sub.id = g.submission_id`;
+
+export const mapGuestInvite = (r) =>
+  r && {
+    id: Number(r.id),
+    tokenPrefix: r.token_prefix,
+    formId: r.form_id,
+    formTitle: r.form_title ?? null,
+    prefill: toJson(r.prefill_json),
+    lockedFields: Array.isArray(toJson(r.locked_fields_json)) ? toJson(r.locked_fields_json) : [],
+    serialLine: r.serial_line ?? null,
+    recipientName: r.recipient_name ?? null,
+    recipientEmail: r.recipient_email ?? null,
+    requireEmailCode: Boolean(r.require_email_code),
+    hasEmailCode: Boolean(r.has_email_code ?? r.email_code_sha256 != null),
+    emailCodeExpiresAt: toIso(r.email_code_expires_at),
+    emailCodeAttempts: Number(r.email_code_attempts ?? 0),
+    emailVerifiedAt: toIso(r.email_verified_at),
+    signerName: r.signer_name ?? null,
+    expiresAt: toIso(r.expires_at),
+    consumedAt: toIso(r.consumed_at),
+    revokedAt: toIso(r.revoked_at),
+    createdByUserId: toNum(r.created_by_user_id),
+    createdByDisplayName: r.created_by_display_name ?? null,
+    submissionId: toNum(r.submission_id),
+    submissionStatus: r.submission_status ?? null,
+    submissionSerial: r.submission_serial ?? null,
+    submissionSignerName: r.submission_signer_name ?? null,
+    createdAt: toIso(r.created_at),
+  };
+
+export const mapGuestInviteAuth = (r) =>
+  r && {
+    ...mapGuestInvite(r),
+    tokenSha256: r.token_sha256,
+    emailCodeSha256: r.email_code_sha256 ?? null,
+  };
+
 export const FORM_ORIGINS = ['bundled', 'custom'];
 export const FORM_STATUSES = ['staged', 'configured'];
 
 export const FORM_METADATA_SELECT = `SELECT id, title, version, template_sha256, origin, category, active, status,
     (definition IS NOT NULL) AS has_definition, (template_pdf IS NOT NULL) AS has_template_pdf,
-    serial_config, activated_at, activated_by, created_at, updated_at
+    serial_config, guest_signing_enabled, activated_at, activated_by, created_at, updated_at
   FROM forms`;
 
 export const mapForm = (r) =>
@@ -506,6 +583,7 @@ export const mapVaultForm = (r) =>
     hasDefinition: Boolean(r.has_definition ?? r.definition != null),
     hasTemplatePdf: Boolean(r.has_template_pdf ?? r.template_pdf != null),
     serialConfig: toJsonOrNull(r.serial_config),
+    guestSigningEnabled: Boolean(r.guest_signing_enabled),
     activatedAt: toIso(r.activated_at),
     activatedBy: toNum(r.activated_by),
     createdAt: toIso(r.created_at),

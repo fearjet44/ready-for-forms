@@ -124,6 +124,11 @@ async function init() {
     $('serialStamp').hidden = false;
     showSerial(null);
   }
+  const guestBtn = $('sendGuestLinkBtn');
+  if (guestBtn && def.guestSigningEnabled && def.active !== false && user.role !== 'viewer') {
+    guestBtn.href = `/guest-links/?form=${encodeURIComponent(formId)}`;
+    guestBtn.hidden = false;
+  }
   renderSerialLineSelector(def);
   renderSerialLineDatalist(def);
 

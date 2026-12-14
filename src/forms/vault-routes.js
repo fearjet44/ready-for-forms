@@ -2,6 +2,7 @@ import { json } from '../http.js';
 import { DEFAULT_LINE_KEY, GLOBAL_SCOPE, isDocumentScope, normalizeLineKey, StorageError } from '../storage/serials.js';
 import { resolveFormSerialConfig, validateFormSerialConfig } from './serial.js';
 import { getFormSerialControlState } from './serial-settings.js';
+import { hasStages } from './stages.js';
 import { DEFAULT_FORM_CATEGORIES, listVaultCatalog, setVaultFormActive } from './vault-service.js';
 
 function clampInt(raw, fallback, min, max) {
@@ -39,6 +40,7 @@ async function ensureFormRow(repo, registry, formId) {
     category: form.def.category || DEFAULT_FORM_CATEGORIES[formId] || '',
     active: registry.isActive(formId),
     status: 'configured',
+    guestSigningEnabled: Boolean(form.def.guestSigning),
   });
   return repo.getVaultForm(formId);
 }
@@ -90,6 +92,30 @@ export function vaultRoutes({ config, repo, registry, requireAuth }) {
           }),
         ),
       ),
+    ],
+    [
+      'PUT',
+      /^\/api\/admin\/forms\/([a-z0-9-]+)\/guest-signing$/,
+      adminHuman(async ({ auth, body }, [id]) => {
+        const form = registry.get(id);
+        if (typeof body?.enabled !== 'boolean') {
+          throw new StorageError('enabled must be a boolean', { code: 'invalid_guest_signing', status: 400 });
+        }
+        if (body.enabled && hasStages(form.def)) {
+          throw new StorageError('Guest signing links are only supported on single-stage forms', {
+            code: 'staged_form_unsupported',
+            status: 400,
+          });
+        }
+        await ensureFormRow(repo, registry, id);
+        const updated = await repo.setFormGuestSigning({ id, enabled: body.enabled, actorUserId: auth.user.id });
+        registry.setGuestSigningState?.(id, updated.guestSigningEnabled);
+        const control = await getFormSerialControlState({ repo, registry, formId: id });
+        return json(200, {
+          ...control,
+          guestSigningEnabled: updated.guestSigningEnabled,
+        });
+      }),
     ],
     [
       'GET',

@@ -1754,5 +1754,123 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal((await repo.verifyAuditChain()).ok, true);
       });
     });
+
+    describe('guest invites & per-form opt-in', () => {
+      it('persists guest_signing_enabled opt-in and enforces atomic single-use guest invite consumption', async () => {
+        const admin = await repo.createUser({ email: 'guest-admin@example.com', displayName: 'Guest Admin', role: 'admin' });
+        await repo.upsertForm({
+          id: 'guest-contract-form',
+          title: 'Guest Contract Form',
+          version: 1,
+          templateSha256: 'a'.repeat(64),
+        });
+        const initialForm = await repo.getVaultForm('guest-contract-form');
+        assert.equal(initialForm.guestSigningEnabled, false);
+
+        // Toggle opt-in on and verify upsertForm does not overwrite it
+        const enabledForm = await repo.setFormGuestSigning({ id: 'guest-contract-form', enabled: true, actorUserId: admin.id });
+        assert.equal(enabledForm.guestSigningEnabled, true);
+        await repo.upsertForm({
+          id: 'guest-contract-form',
+          title: 'Guest Contract Form',
+          version: 2,
+          templateSha256: 'b'.repeat(64),
+          guestSigningEnabled: false,
+        });
+        assert.equal((await repo.getVaultForm('guest-contract-form')).guestSigningEnabled, true);
+
+        const now = '2026-12-14T12:00:00.000Z';
+        const future = '2026-12-15T12:00:00.000Z';
+        const past = '2026-12-14T11:00:00.000Z';
+
+        const inv = await repo.createGuestInvite({
+          tokenSha256: '1'.repeat(64),
+          tokenPrefix: 'r4fg_test001',
+          formId: 'guest-contract-form',
+          prefill: { customer: 'Acme LLC' },
+          lockedFields: ['customer'],
+          recipientName: 'Jordan',
+          recipientEmail: 'jordan@example.com',
+          requireEmailCode: true,
+          expiresAt: future,
+          createdByUserId: admin.id,
+        });
+        assert.equal(inv.formId, 'guest-contract-form');
+        assert.deepEqual(inv.prefill, { customer: 'Acme LLC' });
+        assert.deepEqual(inv.lockedFields, ['customer']);
+        assert.equal(inv.requireEmailCode, true);
+
+        // Email verification code + failed attempts counter
+        await repo.setGuestInviteEmailCode({
+          id: inv.id,
+          emailCodeSha256: 'e'.repeat(64),
+          emailCodeExpiresAt: future,
+        });
+        assert.equal(await repo.recordGuestInviteEmailCodeFailure(inv.id), 1);
+        const byHash = await repo.getGuestInviteByTokenHash('1'.repeat(64));
+        assert.equal(byHash.emailCodeSha256, 'e'.repeat(64));
+        assert.equal(byHash.emailCodeAttempts, 1);
+
+        // Atomic single-use claim + link submission
+        const claimed = await repo.claimGuestInvite({
+          tokenSha256: '1'.repeat(64),
+          now,
+          signerName: 'Jordan External',
+          emailVerifiedAt: now,
+        });
+        assert.equal(claimed.signerName, 'Jordan External');
+        assert.ok(claimed.consumedAt);
+        assert.ok(claimed.emailVerifiedAt);
+
+        const sub = await repo.createSubmission({
+          formId: 'guest-contract-form',
+          formVersion: 2,
+          templateSha256: 'b'.repeat(64),
+          userId: null,
+          data: { customer: 'Acme LLC' },
+          signerName: 'Jordan External',
+          signedAt: now,
+        });
+        const linked = await repo.linkGuestInviteSubmission({ id: inv.id, submissionId: sub.id });
+        assert.equal(linked.submissionId, sub.id);
+
+        // Second claim fails with 409 invite_consumed
+        await assert.rejects(
+          repo.claimGuestInvite({ tokenSha256: '1'.repeat(64), now, signerName: 'Replay' }),
+          (e) => e.code === 'invite_consumed' && e.status === 409,
+        );
+
+        // Expired & revoked invites reject with 410
+        await repo.createGuestInvite({
+          tokenSha256: '2'.repeat(64),
+          tokenPrefix: 'r4fg_exp0001',
+          formId: 'guest-contract-form',
+          expiresAt: past,
+          createdByUserId: admin.id,
+        });
+        await assert.rejects(
+          repo.claimGuestInvite({ tokenSha256: '2'.repeat(64), now, signerName: 'Late' }),
+          (e) => e.code === 'invite_expired' && e.status === 410,
+        );
+
+        const invRev = await repo.createGuestInvite({
+          tokenSha256: '3'.repeat(64),
+          tokenPrefix: 'r4fg_rev0001',
+          formId: 'guest-contract-form',
+          expiresAt: future,
+          createdByUserId: admin.id,
+        });
+        const revoked = await repo.revokeGuestInvite(invRev.id, now);
+        assert.ok(revoked.revokedAt);
+        await assert.rejects(
+          repo.claimGuestInvite({ tokenSha256: '3'.repeat(64), now, signerName: 'Revoked' }),
+          (e) => e.code === 'invite_revoked' && e.status === 410,
+        );
+
+        const listed = await repo.listGuestInvites({ formId: 'guest-contract-form' });
+        assert.equal(listed.length, 3);
+        assert.equal((await repo.verifyAuditChain()).ok, true);
+      });
+    });
   });
 }

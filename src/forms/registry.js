@@ -111,6 +111,10 @@ export function validateFormDefinition(def, { dirName } = {}) {
   if (def.retainPdf !== undefined && typeof def.retainPdf !== 'boolean') {
     errors.push('retainPdf must be a boolean');
   }
+  if (def.guestSigning !== undefined) {
+    if (typeof def.guestSigning !== 'boolean') errors.push('guestSigning must be a boolean');
+    else if (def.guestSigning && hasStages(def)) errors.push('guestSigning is only supported on single-stage forms');
+  }
   if (def.drafts !== undefined) {
     if (typeof def.drafts !== 'boolean') errors.push('drafts must be a boolean');
     else if (def.drafts && hasStages(def)) errors.push('drafts is only for single-stage forms (multi-stage forms always support drafts)');
@@ -256,6 +260,7 @@ export function loadRegistry(formsDir) {
       active: activeForms.has(id) ? activeForms.get(id) : true,
       hasDbOverride: false,
       serialConfig: null,
+      guestSigningEnabled: Boolean(form?.def?.guestSigning),
     };
   };
 
@@ -279,6 +284,7 @@ export function loadRegistry(formsDir) {
         active: true,
         hasDbOverride: false,
         serialConfig: null,
+        guestSigningEnabled: Boolean(form.def.guestSigning),
       });
     }
 
@@ -313,6 +319,7 @@ export function loadRegistry(formsDir) {
         active: Boolean(row.active),
         hasDbOverride: Boolean(row.hasDefinition || row.hasTemplatePdf),
         serialConfig: row.serialConfig ?? null,
+        guestSigningEnabled: Boolean(row.guestSigningEnabled) && !hasStages(loadedDef || {}),
       });
     }
 
@@ -346,6 +353,12 @@ export function loadRegistry(formsDir) {
     },
     ids: () => [...forms.keys()],
     isActive: (id) => (activeForms.has(id) ? activeForms.get(id) : true),
+    isGuestSigningEnabled(id) {
+      const form = forms.get(id);
+      if (!form || hasStages(form.def)) return false;
+      const meta = metaFor(id);
+      return Boolean(meta.guestSigningEnabled);
+    },
     isBundled: (id) => bundledIds.has(id),
     getMeta: metaFor,
     setActiveState(id, active) {
@@ -353,6 +366,12 @@ export function loadRegistry(formsDir) {
       activeForms.set(id, flag);
       const prev = formMeta.get(id);
       if (prev) formMeta.set(id, { ...prev, active: flag });
+    },
+    setGuestSigningState(id, enabled) {
+      const form = forms.get(id);
+      const flag = Boolean(enabled) && Boolean(form && !hasStages(form.def));
+      const prev = metaFor(id);
+      formMeta.set(id, { ...prev, guestSigningEnabled: flag });
     },
     setMetaSerialConfig(id, serialConfig) {
       const prev = formMeta.get(id);
@@ -376,6 +395,8 @@ export function loadRegistry(formsDir) {
             stageCount: hasStages(def) ? def.stages.length : 1,
             drafts: supportsInstances(def),
             active: meta.active,
+            guestSigningEnabled: Boolean(meta.guestSigningEnabled) && !hasStages(def),
+            guestSigningSupported: !hasStages(def),
             origin: meta.origin,
             category: meta.category,
             link: def.link

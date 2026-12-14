@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b111b" />
+    <title>Guest Signing - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <span class="brand">Ready 4 Forms</span>
+      <span class="pill" style="margin-left: 8px">One-Time Guest Link</span>
+      <span class="spacer"></span>
+    </header>
+    <main id="guestMain">
+      <section id="guestLoadingCard" class="card">
+        <div class="micro">Verifying One-Time Link</div>
+        <h2>Loading form…</h2>
+        <p class="hint">Checking your signing link. Please wait a moment.</p>
+      </section>
+
+      <section id="guestTerminalCard" class="card" hidden>
+        <div class="card-head-row">
+          <div>
+            <div class="micro">One-Time Guest Link</div>
+            <h1 id="guestTerminalTitle" style="margin-top: 4px">Link unavailable</h1>
+          </div>
+          <span id="guestTerminalBadge" class="pill">Unavailable</span>
+        </div>
+        <p id="guestTerminalMessage" class="hint" style="margin-top: 10px"></p>
+      </section>
+
+      <section id="guestCompleteCard" class="card" hidden>
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Signature Recorded</div>
+            <h1 id="guestCompleteTitle" style="margin-top: 4px">Form Signed &amp; Submitted</h1>
+          </div>
+          <span class="pill green">Completed</span>
+        </div>
+        <p class="hint" style="margin-top: 8px">
+          Your signature and completed form have been recorded. This one-time link is now closed and cannot be reused.
+        </p>
+        <div id="guestReceiptDetails" class="hint mono" style="margin: 14px 0; white-space: pre-line"></div>
+        <div class="actions">
+          <a id="guestDownloadPdfLink" hidden><button type="button">Download Signed PDF</button></a>
+        </div>
+      </section>
+
+      <div id="guestActiveWrap" hidden>
+        <div class="title-row">
+          <div>
+            <div class="micro">External Guest Signing · Single Use</div>
+            <h1 id="guestFormTitle">Form</h1>
+            <p id="guestFormDesc" class="hint" style="margin-top: 4px"></p>
+          </div>
+          <div id="guestExpiryMeta" class="pill amber"></div>
+        </div>
+
+        <div id="guestGreetingBanner" class="carry-banner" hidden style="margin-bottom: 16px"></div>
+
+        <div id="guestSerialLineCard" class="card" hidden style="margin-bottom: 16px">
+          <div class="fields">
+            <div class="field full">
+              <label id="guestSerialLineLabel" for="guestSerialLineSelect">Serial Line</label>
+              <select id="guestSerialLineSelect"></select>
+            </div>
+          </div>
+        </div>
+
+        <form id="guestFieldsForm" novalidate></form>
+
+        <section class="card" id="guestSignCard">
+          <div class="micro">Electronic Signature &amp; Final Submission</div>
+          <h2>Review &amp; Sign</h2>
+          <p class="hint">
+            Submitting this form permanently records your signature and closes this one-time link.
+          </p>
+
+          <div class="fields" style="margin-top: 12px">
+            <div class="field full">
+              <label for="guestSignerName">Your full legal name <span class="req">*</span></label>
+              <input id="guestSignerName" type="text" maxlength="120" autocomplete="name" placeholder="Enter your full name" required />
+            </div>
+          </div>
+
+          <div id="guestEmailCodeBlock" class="sign-block" hidden style="margin-top: 12px">
+            <div class="micro">Email Verification Required</div>
+            <p id="guestEmailCodeHint" class="hint" style="margin: 6px 0 10px"></p>
+            <div class="fields">
+              <div class="field">
+                <label for="guestEmailCode">6-digit verification code <span class="req">*</span></label>
+                <input
+                  id="guestEmailCode"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  maxlength="6"
+                  autocomplete="one-time-code"
+                  placeholder="000000"
+                />
+              </div>
+              <div class="field" style="display: flex; align-items: flex-end">
+                <button type="button" class="secondary" id="sendEmailCodeBtn">Send verification code</button>
+              </div>
+            </div>
+            <div id="guestEmailCodeStatus" class="status" role="status" aria-live="polite"></div>
+          </div>
+
+          <div class="sign-block" style="margin-top: 12px">
+            <label class="check" for="guestIntentConfirm">
+              <input id="guestIntentConfirm" type="checkbox" />
+              <span id="guestIntentText"></span>
+            </label>
+          </div>
+
+          <div class="actions" style="margin-top: 16px">
+            <button type="button" class="secondary" id="guestPreviewBtn">Preview PDF (Draft)</button>
+            <button type="button" id="guestSubmitBtn">Sign &amp; Submit Form</button>
+          </div>
+          <div id="guestSubmitStatus" class="status" role="status" aria-live="assertive"></div>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/guest.js"></script>
+  </body>
+</html>

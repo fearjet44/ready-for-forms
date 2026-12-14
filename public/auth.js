@@ -70,6 +70,7 @@ export function renderNav(user, headerEl = document.querySelector('header.top'))
     ['Batch', '/batch/'],
     ['Records', '/records/'],
     ['Logbook', '/logbook/'],
+    ...(user.role !== 'viewer' ? [['Guest Links', '/guest-links/']] : []),
     ['Account', '/account.html'],
   ];
   if (user.role === 'admin') {

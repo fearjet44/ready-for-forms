@@ -41,9 +41,38 @@
         <div class="actions">
           <button type="button" id="toggleFormActiveBtn" disabled>Toggle Active</button>
           <a id="openFormLink" href="/"><button type="button" class="secondary">Open Form</button></a>
+          <a id="openGuestLinksBtn" href="/guest-links/" hidden><button type="button" class="secondary">Send Guest Link</button></a>
           <a id="openBuilderLink" href="/builder/"><button type="button" class="secondary">Edit in Builder</button></a>
           <a id="openRecordsLink" href="/records/"><button type="button" class="secondary">View Records</button></a>
         </div>
+      </section>
+
+      <section class="card" id="guestSigningCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">External Signers · Opt-In Control</div>
+            <h2>One-Time Guest Signing Links</h2>
+          </div>
+          <span id="guestSigningBadge" class="pill">Disabled</span>
+        </div>
+        <p class="hint">
+          Off by default so regulated FAA Part 135 / OpSpec A025 workflows require named accounts and signing PINs.
+          Enable per form only for external sign-offs (e.g. patient intake, field service sign-offs, contracts, or one-off Part 91 trips).
+        </p>
+        <div id="guestSigningUnsupportedNotice" class="hint" hidden>
+          Guest signing links are only available for single-stage forms. Multi-stage forms require authenticated role handoffs.
+        </div>
+        <form id="guestSigningForm" autocomplete="off" novalidate style="margin-top: 12px">
+          <label class="check" for="guestSigningToggle">
+            <input id="guestSigningToggle" type="checkbox" disabled />
+            <span>Allow authenticated operators to generate single-use guest signing links for this form</span>
+          </label>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="saveGuestSigningBtn" disabled>Save guest signing setting</button>
+            <a id="manageGuestLinksLink" href="/guest-links/" hidden><button type="button" class="secondary">Manage Guest Links →</button></a>
+          </div>
+          <div id="guestSigningMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
       </section>
 
       <section class="card" id="serialPolicyCard">

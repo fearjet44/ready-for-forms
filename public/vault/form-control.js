@@ -20,6 +20,8 @@ const $ = (id) => document.getElementById(id);
 
 const CONTROLS = [
   'toggleFormActiveBtn',
+  'guestSigningToggle',
+  'saveGuestSigningBtn',
   'modeSingle',
   'modeLines',
   'modeNone',
@@ -275,8 +277,21 @@ function renderState(state, { resetLine = false } = {}) {
 
   $('openFormLink').hidden = !f.active;
   $('openFormLink').href = f.id === 'cdc-attachment-a' ? '/forms/cdc-attachment-a/' : `/fill.html?form=${encodeURIComponent(f.id)}`;
+  $('openGuestLinksBtn').hidden = !(f.active && f.guestSigningEnabled);
+  $('openGuestLinksBtn').href = `/guest-links/?form=${encodeURIComponent(f.id)}`;
   $('openBuilderLink').href = `/builder/?form=${encodeURIComponent(f.id)}`;
   $('openRecordsLink').href = `/records/?formId=${encodeURIComponent(f.id)}`;
+
+  const guestSupported = f.guestSigningSupported !== false;
+  const guestEnabled = Boolean(guestSupported && f.guestSigningEnabled);
+  const guestBadge = $('guestSigningBadge');
+  guestBadge.textContent = !guestSupported ? 'Multi-Stage Only' : guestEnabled ? 'Enabled' : 'Disabled';
+  guestBadge.className = guestEnabled ? 'pill green' : 'pill';
+  $('guestSigningUnsupportedNotice').hidden = guestSupported;
+  $('guestSigningForm').hidden = !guestSupported;
+  $('guestSigningToggle').checked = guestEnabled;
+  $('manageGuestLinksLink').hidden = !guestEnabled;
+  $('manageGuestLinksLink').href = `/guest-links/?form=${encodeURIComponent(f.id)}`;
 
   const modeBadge = $('serialModeBadge');
   if (cfg.mode === 'inherit') {
@@ -588,6 +603,39 @@ function closeVoidModal({ restoreFocus = true } = {}) {
 $('toggleFormActiveBtn').addEventListener('click', () => {
   if (!ctrlReady || !currentState) return;
   void performToggleFormActive(!currentState.form.active);
+});
+
+$('guestSigningForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('guestSigningMsg'), '', '');
+  if (!ctrlReady || !currentState) return;
+  const enabled = Boolean($('guestSigningToggle').checked);
+  $('saveGuestSigningBtn').disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/forms/${encodeURIComponent(currentFormId)}/guest-signing`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.form) {
+      setMsg($('guestSigningMsg'), 'err', formatAdminApiError(parsed, 'Could not save guest signing setting'), { scroll: true });
+      return;
+    }
+    renderState(parsed.data);
+    setMsg(
+      $('guestSigningMsg'),
+      'ok',
+      enabled
+        ? 'Guest signing links enabled for this form. Operators can now send single-use links.'
+        : 'Guest signing links disabled for this form. Existing unused guest links are blocked.',
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('guestSigningMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (ctrlReady) $('saveGuestSigningBtn').disabled = false;
+  }
 });
 
 for (const id of ['modeSingle', 'modeLines', 'modeNone', 'lineSourceField', 'lineSourcePicker']) {

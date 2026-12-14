@@ -87,7 +87,16 @@ function buildFormCard(item, { mode }) {
       : item.active
         ? makeBadge('Active', 'green')
         : makeBadge('In Vault');
-  head.append(titleWrap, badge);
+  const badges = document.createElement('div');
+  badges.style.display = 'flex';
+  badges.style.gap = '6px';
+  badges.style.flexWrap = 'wrap';
+  badges.style.alignItems = 'center';
+  badges.append(badge);
+  if (item.guestSigningEnabled) {
+    badges.append(makeBadge('Guest Links', 'amber'));
+  }
+  head.append(titleWrap, badges);
 
   const desc = document.createElement('div');
   desc.className = 'card-desc';
