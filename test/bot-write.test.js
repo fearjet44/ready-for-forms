@@ -2,8 +2,6 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import net from 'node:net';
-import { once } from 'node:events';
 import { createServer } from '../src/app.js';
 import { API_TOKEN_SCOPES, BOT_LISTENER_SCOPES } from '../src/auth/crypto.js';
 import { totpAt } from '../src/auth/mfa.js';
@@ -16,7 +14,7 @@ import { loadRegistry } from '../src/forms/registry.js';
 import { fakeSignaturePng } from './fixtures/values.js';
 import { batchBackends } from './batch/backends.js';
 import { FAKE_PILOTS, fakeDocx, fakeLetterPdf } from './batch/fixtures.js';
-import { createAuthClient, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
+import { createAuthClient, freePorts, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
 
 const LEGACY = 'unit-test-legacy-static-token-not-a-real-secret';
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
@@ -25,14 +23,6 @@ const registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
 
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 const close = (server) => new Promise((r) => server.close(r));
-const freePort = async () => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1');
-  await once(s, 'listening');
-  const { port } = s.address();
-  await new Promise((r) => s.close(r));
-  return port;
-};
 
 async function allAudit(repo, batchId) {
   const out = [];
@@ -445,7 +435,7 @@ describe('bot upload/download wiring', () => {
     };
 
     it('end to end: an admin issues scoped tokens on the main port, the bot uses them on the bot port, nothing signs', async () => {
-      const [port, botPort] = [await freePort(), await freePort()];
+      const [port, botPort] = await freePorts(2);
       const adminPassword = 'bootstrap-long-passphrase-not-real';
       const srv = await run({
         PORT: String(port),

@@ -2,8 +2,6 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import net from 'node:net';
-import { once } from 'node:events';
 import { createBatchService } from '../src/batch/service.js';
 import { createBotApp, tokenSha256 } from '../src/bot/routes.js';
 import { BOT_REPO_METHODS, readOnlyRepo } from '../src/bot/readonly-repo.js';
@@ -11,7 +9,7 @@ import { loadBotConfig, loadConfig } from '../src/config.js';
 import { fakeSignaturePng } from './fixtures/values.js';
 import { batchBackends } from './batch/backends.js';
 import { FAKE_PILOTS, fakeLetterPdf } from './batch/fixtures.js';
-import { silentLogger } from './helpers.js';
+import { freePorts, silentLogger } from './helpers.js';
 
 const TOKEN = 'unit-test-token-not-a-real-secret';
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
@@ -26,15 +24,6 @@ const allKeys = (v) => (Array.isArray(v) ? v.flatMap(allKeys) : v && typeof v ==
 function listen(server) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)));
 }
-
-const freePort = async () => {
-  const s = net.createServer();
-  s.listen(0, '127.0.0.1');
-  await once(s, 'listening');
-  const { port } = s.address();
-  await new Promise((r) => s.close(r));
-  return port;
-};
 
 for (const backend of batchBackends()) {
   describe(`bot read API (${backend.name})`, () => {
@@ -257,7 +246,7 @@ describe('bot read API wiring', () => {
   });
 
   describe('server.js', () => {
-    const run = async (env) => {
+    const run = async (env, { expectBot = false } = {}) => {
       const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/server.js'], {
         cwd: new URL('..', import.meta.url).pathname,
         env: { PATH: process.env.PATH, HOST: '127.0.0.1', DRY_RUN: '1', DB_PATH: ':memory:', ...env },
@@ -267,16 +256,20 @@ describe('bot read API wiring', () => {
       child.stdout.on('data', (d) => (out += d));
       child.stderr.on('data', (d) => (out += d));
       const deadline = Date.now() + 15_000;
-      while (!/listening on/.test(out) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      const ready = () => /listening on/.test(out) && (!expectBot || /bot API on/.test(out));
+      while (!ready() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
       assert.match(out, /listening on/);
+      if (expectBot) assert.match(out, /bot API on/);
       return { child, out: () => out, stop: () => new Promise((r) => (child.once('exit', r), child.kill('SIGTERM'))) };
     };
 
     it('starts the bot listener only when BOT_READ_TOKEN_SHA256 is set, and keeps it separate from the main app', async () => {
-      const [port, botPort] = [await freePort(), await freePort()];
-      const srv = await run({ PORT: String(port), BOT_PORT: String(botPort), BOT_READ_TOKEN_SHA256: tokenSha256(TOKEN) });
+      const [port, botPort] = await freePorts(2);
+      const srv = await run(
+        { PORT: String(port), BOT_PORT: String(botPort), BOT_READ_TOKEN_SHA256: tokenSha256(TOKEN) },
+        { expectBot: true },
+      );
       try {
-        await new Promise((r) => setTimeout(r, 200));
         const bot = (p, token = TOKEN) => fetch(`http://127.0.0.1:${botPort}${p}`, { headers: { Authorization: `Bearer ${token}` } });
         assert.equal((await bot('/api/bot/status')).status, 200);
         assert.equal((await bot('/healthz')).status, 404);
@@ -292,7 +285,7 @@ describe('bot read API wiring', () => {
 
     it('does not listen on the bot port without a token digest, or with an invalid one', async () => {
       for (const extra of [{}, { BOT_READ_TOKEN_SHA256: 'not-a-digest' }]) {
-        const [port, botPort] = [await freePort(), await freePort()];
+        const [port, botPort] = await freePorts(2);
         const srv = await run({ PORT: String(port), BOT_PORT: String(botPort), ...extra });
         try {
           await new Promise((r) => setTimeout(r, 200));

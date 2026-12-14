@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import net from 'node:net';
 import { inflateSync } from 'node:zlib';
 import { PDFDocument, PDFName, PDFRawStream, PDFArray, PDFDict } from 'pdf-lib';
 import { encryptMfaSecret, generateTotpSecret, totpAt } from '../src/auth/mfa.js';
@@ -48,6 +50,26 @@ export function ellipseCenters(content) {
 }
 
 export const silentLogger = { info() {}, warn() {}, error() {}, log() {} };
+
+/**
+ * Allocate `count` distinct ephemeral localhost ports by holding all listeners open
+ * simultaneously before closing them, preventing consecutive freePort() calls from
+ * receiving the same port number.
+ */
+export async function freePorts(count = 2) {
+  const servers = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      const s = net.createServer();
+      s.listen(0, '127.0.0.1');
+      await once(s, 'listening');
+      servers.push(s);
+    }
+    return servers.map((s) => s.address().port);
+  } finally {
+    await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
+  }
+}
 
 export async function seedUser(repo, { email = 'pilot@example.com', displayName = 'Test Pilot', role = 'pilot', password = 'long-test-passphrase', pin } = {}) {
   const authService = createAuthService({ repo, config: loadConfig({}) });
