@@ -14,6 +14,7 @@ import {
   duplicateFieldArray,
   ensureSerialStamp,
   formatFormJson,
+  isGenericFieldName,
   movePdfEllipse,
   movePdfRect,
   nextUniqueFieldName,
@@ -25,6 +26,7 @@ import {
   screenDragToPdfEllipse,
   screenDragToPdfRect,
   screenToPdfPoint,
+  slugifyFormIdFromTitle,
   syncDefaultSigning,
   validateBuilderDraft,
   validateFormIdInput,
@@ -46,6 +48,7 @@ const svgEl = (tag, attrs = {}) => {
 
 const ENABLED_CONTROLS = [
   'formSelect',
+  'newBlankFormBtn',
   'newFormBtn',
   'replacePdfBtn',
   'prevPageBtn',
@@ -58,6 +61,7 @@ const ENABLED_CONTROLS = [
   'previewPdfBtn',
   'downloadJsonBtn',
   'saveFormBtn',
+  'savePublishFormBtn',
   'toolSelectBtn',
   'toolRectBtn',
   'toolEllipseBtn',
@@ -734,13 +738,16 @@ function handleSvgPointerUp(ev) {
     syncDefaultSigning(state.def);
     state.selection = { kind: 'field', name: field.name };
     setTool('select');
+    switchTab('inspector');
     refreshAfterMutation();
+    focusInspectorLabel();
     return;
   }
 
   if (d.mode === 'draw-ellipse') {
     const circle = screenDragToPdfEllipse(d.x0, d.y0, d.x1, d.y1, dims.width, dims.height, scale);
     const current = selectedField();
+    let createdNew = false;
     pushUndoSnapshot();
     if (current?.widget === 'choice' && current.source === 'overlay') {
       addChoiceOptionEllipse(current, circle);
@@ -758,8 +765,11 @@ function handleSvgPointerUp(ev) {
       });
       state.def.fields.push(created);
       state.selection = { kind: 'field', name: created.name, optionIndex: 0 };
+      createdNew = true;
     }
+    if (createdNew) switchTab('inspector');
     refreshAfterMutation();
+    if (createdNew) focusInspectorLabel();
     return;
   }
 
@@ -778,6 +788,13 @@ function handleSvgPointerUp(ev) {
   }
 
   refreshAfterMutation();
+}
+
+function focusInspectorLabel() {
+  const inp = $('inspFieldLabel');
+  if (!inp) return;
+  inp.focus();
+  inp.select?.();
 }
 
 function makeInputField(labelText, inputEl, { full = false } = {}) {
@@ -828,8 +845,26 @@ function renderInspectorTab() {
     });
   });
 
-  const labelIn = el('input', { type: 'text', value: f.label || '' });
-  labelIn.addEventListener('change', () => commit(() => { f.label = labelIn.value; }));
+  const labelIn = el('input', {
+    id: 'inspFieldLabel',
+    type: 'text',
+    value: f.label || '',
+    placeholder: 'e.g. Full Name, Effective Date, Signature',
+  });
+  labelIn.addEventListener('change', () => commit(() => {
+    const cleanLabel = labelIn.value.trim();
+    f.label = labelIn.value;
+    if (cleanLabel && isGenericFieldName(f.name)) {
+      const next = nextUniqueFieldName(cleanLabel, state.def.fields.filter((x) => x !== f));
+      if (next !== f.name) {
+        const old = f.name;
+        f.name = next;
+        if (state.def.signing?.field === old) state.def.signing.field = next;
+        if (state.def.serial?.scopeField === old) state.def.serial.scopeField = next;
+        if (state.selection?.kind === 'field' && state.selection.name === old) state.selection.name = next;
+      }
+    }
+  }));
 
   const typeSel = el('select', {}, el('option', { value: 'input', textContent: 'input' }), el('option', { value: 'calculated', textContent: 'calculated' }));
   typeSel.value = f.type || 'input';
@@ -1450,7 +1485,7 @@ function openArrayDialogForField(f) {
   openModal('arrayModal');
 }
 
-async function saveCurrentForm() {
+async function saveCurrentForm({ activate = null } = {}) {
   if (!state.def || !state.formId) return;
   const check = validateBuilderDraft(state.def);
   if (!check.ok) {
@@ -1460,11 +1495,13 @@ async function saveCurrentForm() {
   setStatus('builderErr', '', '');
   setStatus('builderMsg', '', '');
   $('saveFormBtn').disabled = true;
+  if ($('savePublishFormBtn')) $('savePublishFormBtn').disabled = true;
   try {
+    const payload = { def: state.def, ...(typeof activate === 'boolean' ? { activate } : {}) };
     const res = await authFetch(`/api/admin/forms/${encodeURIComponent(state.formId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ def: state.def }),
+      body: JSON.stringify(payload),
     });
     const parsed = await parseApiResponse(res);
     if (!parsed.ok) {
@@ -1477,15 +1514,18 @@ async function saveCurrentForm() {
     await fetchFormList({ selectId: state.formId });
     refreshAfterMutation();
     const activeNote = parsed.data.active
-      ? 'Active in Forms Vault.'
-      : 'Saved in Forms Vault (inactive until activated).';
+      ? activate === true
+        ? `Published — now live at /fill.html?form=${encodeURIComponent(state.formId)}.`
+        : 'Active in Forms Vault.'
+      : 'Saved in Forms Vault (inactive until published).';
     setStatus(
       'builderMsg',
       'ok',
-      `Saved ${parsed.data.path} (${state.def.fields.length} fields). ${activeNote} Manage activation & serials at /vault/form.html?form=${encodeURIComponent(state.formId)}.`,
+      `${activate === true ? 'Saved & published' : 'Saved'} ${parsed.data.path} (${state.def.fields.length} fields). ${activeNote} Manage controls at /vault/form.html?form=${encodeURIComponent(state.formId)}.`,
     );
   } finally {
     $('saveFormBtn').disabled = false;
+    if ($('savePublishFormBtn')) $('savePublishFormBtn').disabled = false;
   }
 }
 
@@ -1574,6 +1614,65 @@ $('formSelect').addEventListener('change', () => {
     return;
   }
   void loadFormIntoBuilder(nextId);
+});
+
+let blankIdTouched = false;
+
+$('newBlankFormBtn').addEventListener('click', () => {
+  $('blankFormForm').reset();
+  blankIdTouched = false;
+  setStatus('blankModalMsg', '', '');
+  openModal('blankFormModal');
+  $('blankFormTitle').focus();
+});
+
+$('blankModalCancelBtn').addEventListener('click', () => closeModal('blankFormModal'));
+
+$('blankFormId').addEventListener('input', () => {
+  blankIdTouched = Boolean($('blankFormId').value.trim());
+});
+
+$('blankFormTitle').addEventListener('input', () => {
+  if (!blankIdTouched) {
+    $('blankFormId').value = slugifyFormIdFromTitle($('blankFormTitle').value);
+  }
+});
+
+$('blankFormForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const title = $('blankFormTitle').value.trim();
+  if (!title) return setStatus('blankModalMsg', 'err', 'Enter a form title.');
+  const rawId = $('blankFormId').value.trim() || slugifyFormIdFromTitle(title);
+  const v = validateFormIdInput(rawId);
+  if (!v.ok) return setStatus('blankModalMsg', 'err', v.message);
+  const pages = Number($('blankPageCount').value || 1);
+  if (!Number.isInteger(pages) || pages < 1 || pages > 10) {
+    return setStatus('blankModalMsg', 'err', 'Pages must be a whole number from 1 to 10.');
+  }
+
+  $('blankModalSubmitBtn').disabled = true;
+  setStatus('blankModalMsg', '', '');
+  try {
+    const res = await authFetch('/api/admin/forms/blank', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: v.value,
+        title,
+        pageSize: $('blankPageSize').value,
+        orientation: $('blankOrientation').value,
+        pages,
+        includeHeader: $('blankIncludeHeader').checked,
+      }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok) return setStatus('blankModalMsg', 'err', formatAdminApiError(parsed, 'Could not create blank form'));
+    closeModal('blankFormModal');
+    await fetchFormList({ selectId: v.value });
+    await loadFormIntoBuilder(v.value);
+  } finally {
+    $('blankModalSubmitBtn').disabled = false;
+  }
 });
 
 $('newFormBtn').addEventListener('click', () => {
@@ -1735,6 +1834,7 @@ $('redoBtn').addEventListener('click', applyRedo);
 $('previewPdfBtn').addEventListener('click', () => { void previewCurrentForm(); });
 $('downloadJsonBtn').addEventListener('click', downloadFormJson);
 $('saveFormBtn').addEventListener('click', () => { void saveCurrentForm(); });
+$('savePublishFormBtn').addEventListener('click', () => { void saveCurrentForm({ activate: true }); });
 $('fieldSearch').addEventListener('input', renderFieldsTab);
 
 $('addDataFieldBtn').addEventListener('click', () => {
@@ -1743,8 +1843,9 @@ $('addDataFieldBtn').addEventListener('click', () => {
   const name = nextUniqueFieldName('data_field', state.def.fields);
   state.def.fields.push({ name, label: name, type: 'input', widget: 'text', source: 'data', section: state.def.sections?.[0]?.id || 'general' });
   state.selection = { kind: 'field', name };
-  refreshAfterMutation();
   switchTab('inspector');
+  refreshAfterMutation();
+  focusInspectorLabel();
 });
 
 $('copyJsonBtn').addEventListener('click', async () => {

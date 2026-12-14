@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { fillPdf } from '../pdf/fill.js';
 import { extractAcroFields } from '../pdf/inspect.js';
 import { stampSerial } from '../pdf/stamp.js';
@@ -474,6 +474,98 @@ export async function getBuilderTemplatePdf({ formsDir, id, repo = null }) {
   return { bytes: resolved.templateBytes, filename: `${resolved.id}-blank.pdf` };
 }
 
+export const BLANK_PAGE_SIZES = Object.freeze({
+  letter: Object.freeze([612, 792]),
+  legal: Object.freeze([612, 1008]),
+  a4: Object.freeze([595.28, 841.89]),
+});
+
+/** Generate a clean blank PDF template (Letter, Legal, or A4; portrait or landscape; 1–10 pages). */
+export async function generateBlankTemplatePdf({
+  pageSize = 'letter',
+  orientation = 'portrait',
+  pages = 1,
+  title = '',
+  includeHeader = true,
+} = {}) {
+  const sizeKey = String(pageSize || 'letter').trim().toLowerCase();
+  const baseDims = BLANK_PAGE_SIZES[sizeKey];
+  if (!baseDims) {
+    throw badRequest(`Page size must be one of: ${Object.keys(BLANK_PAGE_SIZES).join(', ')}`, {
+      code: 'invalid_page_size',
+    });
+  }
+  const orient = String(orientation || 'portrait').trim().toLowerCase();
+  if (orient !== 'portrait' && orient !== 'landscape') {
+    throw badRequest('Orientation must be portrait or landscape', { code: 'invalid_orientation' });
+  }
+  const pageCount = Number(pages ?? 1);
+  if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 10) {
+    throw badRequest('Page count must be a whole number from 1 to 10', { code: 'invalid_page_count' });
+  }
+
+  const [w, h] = orient === 'landscape' ? [baseDims[1], baseDims[0]] : baseDims;
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const font = includeHeader && String(title || '').trim() ? await doc.embedFont(StandardFonts.HelveticaBold) : null;
+  const cleanTitle = String(title || '').trim().slice(0, 120);
+
+  for (let i = 0; i < pageCount; i++) {
+    const page = doc.addPage([w, h]);
+    if (i === 0 && font && cleanTitle) {
+      const margin = 48;
+      const fontSize = 16;
+      const y = h - 56;
+      page.drawText(cleanTitle, {
+        x: margin,
+        y,
+        size: fontSize,
+        font,
+        color: rgb(0.08, 0.13, 0.2),
+      });
+      page.drawLine({
+        start: { x: margin, y: y - 10 },
+        end: { x: w - margin, y: y - 10 },
+        thickness: 0.75,
+        color: rgb(0.75, 0.8, 0.87),
+      });
+    }
+  }
+  return Buffer.from(await doc.save());
+}
+
+/** Create a new staged form directly from a generated blank PDF page (no upload required). */
+export async function createBlankStagedForm({
+  formsDir,
+  id,
+  title = '',
+  category = 'Custom',
+  pageSize = 'letter',
+  orientation = 'portrait',
+  pages = 1,
+  includeHeader = true,
+  repo = null,
+  actorUserId = null,
+}) {
+  const cleanId = validateFormId(id);
+  const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : titleizeFormId(cleanId);
+  const bytes = await generateBlankTemplatePdf({
+    pageSize,
+    orientation,
+    pages,
+    title: cleanTitle,
+    includeHeader: includeHeader !== false,
+  });
+  return createStagedForm({
+    formsDir,
+    id: cleanId,
+    bytes,
+    title: cleanTitle,
+    category,
+    repo,
+    actorUserId,
+  });
+}
+
 /** Upload a new blank template PDF into the Forms Vault (and mirror to disk when writable) as a staged form. */
 export async function createStagedForm({ formsDir, id, bytes, title = '', category = 'Custom', repo = null, actorUserId = null }) {
   const { id: cleanId, dir } = safeFormDir(formsDir, id);
@@ -683,7 +775,7 @@ export async function saveBuilderForm({ formsDir, registry = null, id, def, acti
       origin: bundle?.origin || (isBundled ? 'bundled' : 'custom'),
       category: candidate.category || bundle?.category || (isBundled ? '' : 'Custom'),
       status: 'configured',
-      active: isBundled,
+      active: typeof activate === 'boolean' ? activate : isBundled,
       setActive: typeof activate === 'boolean' ? activate : null,
       guestSigningEnabled: Boolean(candidate.guestSigning),
       definition: candidate,
@@ -723,6 +815,108 @@ export async function saveBuilderForm({ formsDir, registry = null, id, def, acti
     def: candidate,
     jsonText,
     templateSha256: candidate.templateSha256,
+  };
+}
+
+/**
+ * Audited out-of-band operator form import (used by `scripts/operator.mjs import-form`).
+ * Stages a validated `form.json` + `template.pdf` directly in the DB (even before any user
+ * claims the initial admin seat) as an inactive draft by default (or active with `activate: true`).
+ */
+export async function importOperatorForm({
+  repo,
+  formsDir = null,
+  def,
+  templateBytes,
+  id = null,
+  category = null,
+  replace = false,
+  activate = false,
+  reason = '',
+}) {
+  if (!repo) throw badRequest('A database repository is required to import a form', { code: 'db_required' });
+  if (!def || typeof def !== 'object' || Array.isArray(def)) {
+    throw badRequest('Form definition must be a JSON object', { code: 'invalid_form_definition' });
+  }
+  const cleanId = validateFormId(id || def.id);
+  const existing = await repo.getVaultForm(cleanId);
+  if (existing && !replace) {
+    throw conflict(`Form "${cleanId}" already exists in the Forms Vault (pass --replace to overwrite)`, 'form_exists');
+  }
+
+  const buf = Buffer.isBuffer(templateBytes) ? templateBytes : Buffer.from(templateBytes || '');
+  const templateInfo = await inspectTemplatePdf(buf);
+  const candidate = validateAndPinCandidate({ id: cleanId, candidate: def, templateInfo });
+
+  try {
+    await verifyTemplate({ def: candidate, templateBytes: buf });
+  } catch (err) {
+    throw badRequest(err.message, { code: 'template_mismatch', errors: [err.message] });
+  }
+
+  const cleanCategory =
+    typeof category === 'string' && category.trim()
+      ? category.trim().slice(0, 40)
+      : candidate.category || existing?.category || 'Custom';
+  if (cleanCategory) candidate.category = cleanCategory;
+
+  const isActive = Boolean(activate);
+  const savedRow = await repo.saveVaultForm({
+    id: cleanId,
+    title: candidate.title,
+    version: candidate.version || 1,
+    templateSha256: candidate.templateSha256,
+    origin: existing?.origin || 'custom',
+    category: cleanCategory,
+    status: 'configured',
+    active: isActive,
+    setActive: isActive ? true : existing ? false : null,
+    guestSigningEnabled: Boolean(candidate.guestSigning),
+    definition: candidate,
+    templatePdf: buf,
+  });
+
+  if (formsDir) {
+    const { dir } = safeFormDir(formsDir, cleanId);
+    const jsonText = formatFormJson(candidate);
+    await mirrorDirAndWrite(
+      dir,
+      [
+        [candidate.template || 'template.pdf', buf],
+        ['form.json', jsonText],
+      ],
+      { ignoreReadOnly: true },
+    );
+  }
+
+  if (repo.appendAudit) {
+    await repo.appendAudit({
+      actorUserId: null,
+      action: 'form.imported',
+      entityType: 'form',
+      entityId: cleanId,
+      details: {
+        by: 'operator',
+        templateSha256: candidate.templateSha256,
+        fieldCount: candidate.fields.length,
+        active: Boolean(savedRow?.active),
+        replaced: Boolean(existing),
+        category: cleanCategory,
+        ...(String(reason || '').trim() ? { reason: String(reason).trim() } : {}),
+      },
+    });
+  }
+
+  return {
+    id: cleanId,
+    title: candidate.title,
+    version: candidate.version || 1,
+    templateSha256: candidate.templateSha256,
+    fieldCount: candidate.fields.length,
+    active: Boolean(savedRow?.active),
+    replaced: Boolean(existing),
+    category: cleanCategory,
+    signing: candidate.signing ?? null,
   };
 }
 

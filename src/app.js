@@ -202,6 +202,7 @@ export function createApp({
       'GET',
       /^\/api\/forms$/,
       formRead(async ({ url }) => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
         const inc = (url.searchParams.get('includeInactive') || '').trim().toLowerCase();
         const includeInactive = inc === '1' || inc === 'true';
         return json(200, { forms: registry.list({ includeInactive }) });
@@ -211,6 +212,7 @@ export function createApp({
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)$/,
       formRead(async (_ctx, [id]) => {
+        if (repo && registry?.syncFromRepo && !registry.has(id)) await registry.syncFromRepo(repo);
         const form = registry.get(id);
         const { def, templateSha256 } = form;
         let stages = def.stages;

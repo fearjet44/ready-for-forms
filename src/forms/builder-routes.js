@@ -1,6 +1,7 @@
 import { json, pdf, readRaw } from '../http.js';
 import { megabytes } from '../storage/repository.js';
 import {
+  createBlankStagedForm,
   createStagedForm,
   getBuilderForm,
   getBuilderTemplatePdf,
@@ -41,7 +42,33 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
   }
 
   return [
-    ['GET', /^\/api\/admin\/forms$/, adminHuman(async () => json(200, { forms: await listBuilderForms({ formsDir: formsDir(), repo }) }))],
+    [
+      'GET',
+      /^\/api\/admin\/forms$/,
+      adminHuman(async () => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
+        return json(200, { forms: await listBuilderForms({ formsDir: formsDir(), repo }) });
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/admin\/forms\/blank$/,
+      adminHuman(async ({ body, auth }) => {
+        const created = await createBlankStagedForm({
+          formsDir: formsDir(),
+          id: body?.id || '',
+          title: body?.title || '',
+          category: body?.category || 'Custom',
+          pageSize: body?.pageSize || 'letter',
+          orientation: body?.orientation || 'portrait',
+          pages: body?.pages ?? 1,
+          includeHeader: body?.includeHeader !== false,
+          repo,
+          actorUserId: auth.user.id,
+        });
+        return json(201, created);
+      }),
+    ],
     [
       'POST',
       /^\/api\/admin\/forms$/,

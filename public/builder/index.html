@@ -35,6 +35,7 @@
           <select id="formSelect" disabled>
             <option value="">Loading forms…</option>
           </select>
+          <button type="button" class="secondary" id="newBlankFormBtn" disabled>New Blank Form</button>
           <button type="button" class="secondary" id="newFormBtn" disabled>Upload New PDF</button>
           <button type="button" class="secondary" id="replacePdfBtn" disabled>Replace PDF</button>
         </div>
@@ -58,7 +59,8 @@
           <button type="button" class="secondary" id="redoBtn" disabled>Redo</button>
           <button type="button" class="secondary" id="previewPdfBtn" disabled>Preview PDF</button>
           <button type="button" class="secondary" id="downloadJsonBtn" disabled>Download JSON</button>
-          <button type="button" id="saveFormBtn" disabled>Save form.json</button>
+          <button type="button" class="secondary" id="saveFormBtn" disabled>Save form.json</button>
+          <button type="button" id="savePublishFormBtn" disabled>Save &amp; Publish</button>
         </div>
       </section>
 
@@ -87,7 +89,7 @@
 
       <div class="workspace">
         <section id="stage" class="builder-stage" aria-label="PDF placement canvas">
-          <p id="stageMsg" class="stage-msg">Select or upload a PDF template to begin.</p>
+          <p id="stageMsg" class="stage-msg">Select a form, start from a blank page, or upload a PDF template to begin.</p>
           <div id="sheet" class="sheet" hidden>
             <canvas id="pdfCanvas"></canvas>
             <svg id="overlaySvg" class="overlay-svg" aria-label="Interactive field overlay"></svg>
@@ -131,6 +133,56 @@
         </aside>
       </div>
     </main>
+
+    <div class="gate" id="blankFormModal" role="dialog" aria-modal="true" aria-labelledby="blankModalTitle" aria-hidden="true" hidden>
+      <div class="card">
+        <div class="micro">Start From Scratch</div>
+        <h2 id="blankModalTitle">New Blank Form</h2>
+        <p class="hint">Generates a clean blank PDF page in the Forms Vault so you can place fields and publish without uploading an existing PDF.</p>
+        <form id="blankFormForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field full">
+              <label for="blankFormTitle">Form Title <span class="req">*</span></label>
+              <input id="blankFormTitle" type="text" maxlength="120" placeholder="e.g. Equipment Sign-Off" required />
+            </div>
+            <div class="field full">
+              <label for="blankFormId">Form ID slug <span class="req">*</span></label>
+              <input id="blankFormId" type="text" maxlength="64" placeholder="e.g. equipment-sign-off" autocapitalize="off" spellcheck="false" required />
+            </div>
+            <div class="field">
+              <label for="blankPageSize">Page Size</label>
+              <select id="blankPageSize">
+                <option value="letter">Letter (8.5 × 11 in)</option>
+                <option value="legal">Legal (8.5 × 14 in)</option>
+                <option value="a4">A4 (210 × 297 mm)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="blankOrientation">Orientation</label>
+              <select id="blankOrientation">
+                <option value="portrait">Portrait</option>
+                <option value="landscape">Landscape</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="blankPageCount">Pages (1–10)</label>
+              <input id="blankPageCount" type="number" min="1" max="10" step="1" value="1" required />
+            </div>
+            <div class="field" style="justify-content: flex-end">
+              <label class="check" style="margin-top: 18px">
+                <input id="blankIncludeHeader" type="checkbox" checked />
+                <span>Print title header on page 1</span>
+              </label>
+            </div>
+          </div>
+          <div id="blankModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="blankModalSubmitBtn">Create &amp; open in builder</button>
+            <button type="button" class="secondary" id="blankModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <div class="gate" id="uploadFormModal" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle" aria-hidden="true" hidden>
       <div class="card">

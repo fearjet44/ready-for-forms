@@ -57,13 +57,17 @@ export function vaultRoutes({ config, repo, registry, requireAuth }) {
     [
       'GET',
       /^\/api\/admin\/vault$/,
-      adminHuman(async () => json(200, await listVaultCatalog({ registry, repo, formsDir: formsDir() }))),
+      adminHuman(async () => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
+        return json(200, await listVaultCatalog({ registry, repo, formsDir: formsDir() }));
+      }),
     ],
     [
       'POST',
       /^\/api\/admin\/vault\/forms\/([a-z0-9-]+)\/activate$/,
-      adminHuman(async ({ auth, body }, [id]) =>
-        json(
+      adminHuman(async ({ auth, body }, [id]) => {
+        if (repo && registry?.syncFromRepo && !registry.has(id)) await registry.syncFromRepo(repo);
+        return json(
           200,
           await setVaultFormActive({
             registry,
@@ -73,14 +77,15 @@ export function vaultRoutes({ config, repo, registry, requireAuth }) {
             includeParent: body?.includeParent === true,
             actorUserId: auth.user.id,
           }),
-        ),
-      ),
+        );
+      }),
     ],
     [
       'POST',
       /^\/api\/admin\/vault\/forms\/([a-z0-9-]+)\/deactivate$/,
-      adminHuman(async ({ auth, body }, [id]) =>
-        json(
+      adminHuman(async ({ auth, body }, [id]) => {
+        if (repo && registry?.syncFromRepo && !registry.has(id)) await registry.syncFromRepo(repo);
+        return json(
           200,
           await setVaultFormActive({
             registry,
@@ -90,8 +95,8 @@ export function vaultRoutes({ config, repo, registry, requireAuth }) {
             cascade: body?.cascade === true,
             actorUserId: auth.user.id,
           }),
-        ),
-      ),
+        );
+      }),
     ],
     [
       'PUT',

@@ -264,71 +264,121 @@ export function loadRegistry(formsDir) {
     };
   };
 
-  async function hydrateFromRepo(repo) {
+  let lastRepoFingerprint = null;
+  let pendingHydration = null;
+
+  function computeRepoFingerprint(rows) {
+    return rows
+      .map((r) =>
+        [
+          r.id,
+          r.version,
+          r.templateSha256,
+          r.origin,
+          r.category,
+          r.active ? 1 : 0,
+          r.status,
+          r.hasDefinition ? 1 : 0,
+          r.hasTemplatePdf ? 1 : 0,
+          r.guestSigningEnabled ? 1 : 0,
+          r.updatedAt || '',
+          r.activatedAt || '',
+          JSON.stringify(r.serialConfig ?? null),
+        ].join('|'),
+      )
+      .sort()
+      .join('\n');
+  }
+
+  async function hydrateFromRepo(repo, preloadedRows = null) {
     if (!repo) {
       forms = loadAllForms(resolvedFormsDir);
       bundledIds = new Set(forms.keys());
+      lastRepoFingerprint = null;
       return [...forms.keys()];
     }
-    const diskForms = loadDiskForms(resolvedFormsDir);
-    bundledIds = new Set(diskForms.keys());
-    const nextForms = new Map(diskForms);
-    const nextActive = new Map();
-    const nextMeta = new Map();
+    if (pendingHydration) return pendingHydration;
+    pendingHydration = (async () => {
+      const diskForms = loadDiskForms(resolvedFormsDir);
+      bundledIds = new Set(diskForms.keys());
+      const nextForms = new Map(diskForms);
+      const nextActive = new Map();
+      const nextMeta = new Map();
 
-    for (const [id, form] of diskForms.entries()) {
-      nextActive.set(id, true);
-      nextMeta.set(id, {
-        origin: 'bundled',
-        category: form.def.category || '',
-        active: true,
-        hasDbOverride: false,
-        serialConfig: null,
-        guestSigningEnabled: Boolean(form.def.guestSigning),
-      });
-    }
-
-    const rows = await repo.listForms();
-    for (const row of rows) {
-      nextActive.set(row.id, Boolean(row.active));
-      const existingDisk = diskForms.get(row.id);
-      if (row.status === 'configured' && (row.hasDefinition || row.hasTemplatePdf)) {
-        const bundle = await repo.getFormBundle(row.id);
-        const def = bundle?.definition || existingDisk?.def || null;
-        const templateBytes = bundle?.templatePdf || existingDisk?.templateBytes || null;
-        if (def && templateBytes) {
-          validateFormDefinition(def, { dirName: row.id });
-          const templateSha256 = createHash('sha256').update(templateBytes).digest('hex');
-          if (def.templateSha256 && def.templateSha256 !== templateSha256) {
-            throw new Error(`DB template for ${row.id} does not match pinned templateSha256 (got ${templateSha256})`);
-          }
-          const dir = path.join(resolvedFormsDir, row.id);
-          const compiled = compileForm(def, {
-            dir,
-            templatePath: path.join(dir, def.template),
-            templateBytes,
-            templateSha256,
-          });
-          nextForms.set(row.id, compiled);
-        }
+      for (const [id, form] of diskForms.entries()) {
+        nextActive.set(id, true);
+        nextMeta.set(id, {
+          origin: 'bundled',
+          category: form.def.category || '',
+          active: true,
+          hasDbOverride: false,
+          serialConfig: null,
+          guestSigningEnabled: Boolean(form.def.guestSigning),
+        });
       }
-      const loadedDef = nextForms.get(row.id)?.def;
-      nextMeta.set(row.id, {
-        origin: row.origin || (bundledIds.has(row.id) ? 'bundled' : 'custom'),
-        category: row.category || loadedDef?.category || '',
-        active: Boolean(row.active),
-        hasDbOverride: Boolean(row.hasDefinition || row.hasTemplatePdf),
-        serialConfig: row.serialConfig ?? null,
-        guestSigningEnabled: Boolean(row.guestSigningEnabled) && !hasStages(loadedDef || {}),
-      });
-    }
 
-    const sorted = new Map([...nextForms.entries()].sort(([a], [b]) => a.localeCompare(b)));
-    validateRegistryLinks(sorted);
-    forms = sorted;
-    activeForms = nextActive;
-    formMeta = nextMeta;
-    return [...forms.keys()];
+      const rows = preloadedRows || (await repo.listForms());
+      for (const row of rows) {
+        nextActive.set(row.id, Boolean(row.active));
+        const existingDisk = diskForms.get(row.id);
+        if (row.status === 'configured' && (row.hasDefinition || row.hasTemplatePdf)) {
+          const bundle = await repo.getFormBundle(row.id);
+          const def = bundle?.definition || existingDisk?.def || null;
+          const templateBytes = bundle?.templatePdf || existingDisk?.templateBytes || null;
+          if (def && templateBytes) {
+            validateFormDefinition(def, { dirName: row.id });
+            const templateSha256 = createHash('sha256').update(templateBytes).digest('hex');
+            if (def.templateSha256 && def.templateSha256 !== templateSha256) {
+              throw new Error(`DB template for ${row.id} does not match pinned templateSha256 (got ${templateSha256})`);
+            }
+            const dir = path.join(resolvedFormsDir, row.id);
+            const compiled = compileForm(def, {
+              dir,
+              templatePath: path.join(dir, def.template),
+              templateBytes,
+              templateSha256,
+            });
+            nextForms.set(row.id, compiled);
+          }
+        }
+        const loadedDef = nextForms.get(row.id)?.def;
+        nextMeta.set(row.id, {
+          origin: row.origin || (bundledIds.has(row.id) ? 'bundled' : 'custom'),
+          category: row.category || loadedDef?.category || '',
+          active: Boolean(row.active),
+          hasDbOverride: Boolean(row.hasDefinition || row.hasTemplatePdf),
+          serialConfig: row.serialConfig ?? null,
+          guestSigningEnabled: Boolean(row.guestSigningEnabled) && !hasStages(loadedDef || {}),
+        });
+      }
+
+      const sorted = new Map([...nextForms.entries()].sort(([a], [b]) => a.localeCompare(b)));
+      validateRegistryLinks(sorted);
+      forms = sorted;
+      activeForms = nextActive;
+      formMeta = nextMeta;
+      lastRepoFingerprint = computeRepoFingerprint(rows);
+      return [...forms.keys()];
+    })();
+    try {
+      return await pendingHydration;
+    } finally {
+      pendingHydration = null;
+    }
+  }
+
+  /**
+   * Lightweight check for out-of-band DB form imports (e.g. `operator import-form`).
+   * Compares a cheap metadata fingerprint of `repo.listForms()` and only re-hydrates
+   * full templates/definitions when the DB catalog actually changed.
+   */
+  async function syncFromRepo(repo) {
+    if (!repo) return false;
+    const rows = await repo.listForms();
+    const fp = computeRepoFingerprint(rows);
+    if (fp === lastRepoFingerprint) return false;
+    await hydrateFromRepo(repo, rows);
+    return true;
   }
 
   return {
@@ -341,6 +391,7 @@ export function loadRegistry(formsDir) {
     },
     hydrateFromRepo,
     reloadFromRepo: hydrateFromRepo,
+    syncFromRepo,
     has: (id) => forms.has(id),
     get(id) {
       const form = forms.get(id);

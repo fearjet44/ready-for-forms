@@ -190,6 +190,37 @@ export function validateFormIdInput(raw) {
   return { ok: true, value };
 }
 
+export function slugifyFormIdFromTitle(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+const GENERIC_FIELD_STEMS = new Set([
+  'text',
+  'multiline',
+  'date',
+  'integer',
+  'checkbox',
+  'signature',
+  'choice',
+  'select',
+  'radio',
+  'check',
+  'data_field',
+  'field',
+]);
+
+/** Returns true when a field still has its auto-generated placeholder name (e.g. `text`, `date_2`, `signature`). */
+export function isGenericFieldName(name) {
+  const clean = String(name ?? '').trim().toLowerCase();
+  const stem = clean.replace(/_\d+$/, '');
+  return GENERIC_FIELD_STEMS.has(stem);
+}
+
 export function slugifyFieldName(raw) {
   const cleaned = String(raw || '')
     .trim()
