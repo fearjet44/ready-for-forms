@@ -1,4 +1,5 @@
 import { parseCookies } from '../http.js';
+import { sendMail } from '../mail/deliver.js';
 import { SELF_REGISTRATION_ROLES, USER_ROLES } from '../storage/repository.js';
 import {
   API_TOKEN_SCOPES,
@@ -7,6 +8,7 @@ import {
   DUMMY_HASH,
   eq,
   generateApiToken,
+  generatePasswordResetToken,
   generateSessionToken,
   hashPassword,
   hashPin,
@@ -45,6 +47,7 @@ const httpError = (status, message, code, extra = {}) =>
 export function createAuthService({ repo, config, clock = () => new Date() }) {
   const sessionHours = () => config.auth?.sessionHours || 12;
   const mfaPendingMinutes = () => config.auth?.mfaPendingMinutes || 10;
+  const passwordResetMinutes = () => config.auth?.passwordResetMinutes || 30;
   const pinMaxAttempts = () => config.auth?.pinMaxAttempts || 5;
   const pinLockoutMs = () => (config.auth?.pinLockoutMinutes || 15) * 60_000;
   const batchPinMs = () => (config.auth?.batchPinMinutes || 60) * 60_000;
@@ -545,6 +548,97 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     return user;
   }
 
+  async function verifyClaimToken(claimToken) {
+    if (!(await setupRequired())) {
+      throw httpError(409, 'Administrator seat has already been claimed', 'already_claimed');
+    }
+    if (isClaimTokenRequired() && !eq(String(claimToken ?? '').trim(), activeClaimToken)) {
+      throw httpError(403, 'Invalid or missing setup code', 'invalid_claim_token');
+    }
+    return { ok: true };
+  }
+
+  async function requestPasswordReset({ email, baseUrl = '', ipAddress = null, send = null, logger = console } = {}) {
+    const cleanEmail = String(email ?? '').trim();
+    if (!cleanEmail) throw httpError(400, 'Enter your email address', 'invalid_email');
+    if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
+
+    const sender = send || sendMail;
+    if (!send && (config.dryRun || (config.missing && config.missing.length > 0))) {
+      throw httpError(
+        503,
+        'Password reset email is not configured on this server; contact your administrator or operator.',
+        'mail_unconfigured',
+      );
+    }
+
+    const ttlMinutes = passwordResetMinutes();
+    const genericResponse = {
+      ok: true,
+      message: `If an active account exists for that email, a password reset link has been sent. Check your inbox (expires in ${ttlMinutes} minutes).`,
+    };
+
+    const user = await repo.getUserAuthByEmail(cleanEmail);
+    if (!user || !user.active) return genericResponse;
+
+    const now = clock();
+    const nowIso = now.toISOString();
+    const expiresAt = new Date(now.getTime() + ttlMinutes * 60_000).toISOString();
+    const rawToken = generatePasswordResetToken();
+    await repo.createPasswordResetToken({
+      userId: user.id,
+      tokenSha256: hashToken(rawToken),
+      expiresAt,
+      requestedIp: ipAddress,
+      nowIso,
+    });
+
+    const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+    const resetUrl = `${cleanBase}/reset-password.html?token=${encodeURIComponent(rawToken)}`;
+    const text = [
+      `Hello ${user.displayName || ''},`.replace(' ,', ','),
+      '',
+      'A password reset was requested for your Ready 4 Forms account.',
+      '',
+      'Open this link to choose a new password:',
+      resetUrl,
+      '',
+      `This single-use link expires in ${ttlMinutes} minutes. Resetting your password signs out active sessions and does not change your two-factor authentication settings.`,
+      '',
+      'If you did not request a password reset, you can safely ignore this email.',
+    ].join('\n');
+
+    try {
+      await sender(config, {
+        to: [user.email],
+        subject: 'Reset your Ready 4 Forms password',
+        text,
+        skipBcc: true,
+      });
+    } catch (err) {
+      logger?.warn?.(`password reset mail failed: ${err?.message || 'unknown error'}`);
+    }
+
+    return genericResponse;
+  }
+
+  async function confirmPasswordReset({ token, newPassword } = {}) {
+    const rawToken = String(token ?? '').trim();
+    if (!rawToken) {
+      throw httpError(400, 'Reset link is invalid or has expired', 'invalid_reset_token');
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN_LENGTH) {
+      throw httpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`, 'invalid_password');
+    }
+    const newPasswordHash = await hashPassword(newPassword);
+    await repo.consumePasswordResetToken({
+      tokenSha256: hashToken(rawToken),
+      newPasswordHash,
+      nowIso: clock().toISOString(),
+    });
+    return { ok: true };
+  }
+
   async function claimInitialAdmin({ email, displayName, password, pin, claimToken, userAgent = null, ipAddress = null } = {}) {
     if (isClaimTokenRequired() && !eq(String(claimToken ?? '').trim(), activeClaimToken)) {
       throw httpError(403, 'Invalid or missing setup code', 'invalid_claim_token');
@@ -967,6 +1061,9 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     refreshBatchPin,
     unlockUserPin,
     resetUserPin,
+    verifyClaimToken,
+    requestPasswordReset,
+    confirmPasswordReset,
     claimInitialAdmin,
     getPendingMfaEnrollmentStatus,
     getPendingMfaEnrollment,

@@ -2,6 +2,8 @@ import { mountThemeToggle } from '/theme.js';
 
 export const CSRF_HEADERS = Object.freeze({ 'X-R4F-CSRF': '1' });
 
+let latestFeatures = null;
+
 export function redirectToLogin() {
   const next = location.pathname + location.search + location.hash;
   location.replace(`/login.html?next=${encodeURIComponent(next)}`);
@@ -16,7 +18,11 @@ export async function fetchAuthState() {
   try {
     const res = await fetch('/api/auth/me', { cache: 'no-store' });
     if (!res.ok) return null;
-    return await res.json();
+    const data = await res.json();
+    if (data && data.features && typeof data.features === 'object') {
+      latestFeatures = data.features;
+    }
+    return data;
   } catch {
     return null;
   }
@@ -55,7 +61,7 @@ export async function authFetch(url, options = {}) {
   return res;
 }
 
-export function renderNav(user, headerEl = document.querySelector('header.top')) {
+export function renderNav(user, headerEl = document.querySelector('header.top'), opts = {}) {
   if (!headerEl || !user) return;
   let nav = headerEl.querySelector('.nav-group');
   if (!nav) {
@@ -65,14 +71,13 @@ export function renderNav(user, headerEl = document.querySelector('header.top'))
   }
   nav.replaceChildren();
 
-  const links = [
-    ['Forms', '/'],
-    ['Batch', '/batch/'],
-    ['Records', '/records/'],
-    ['Logbook', '/logbook/'],
-    ...(user.role !== 'viewer' ? [['Guest Links', '/guest-links/']] : []),
-    ['Account', '/account.html'],
-  ];
+  const features = opts.features ?? latestFeatures;
+  const links = [['Forms', '/']];
+  if (features?.batch !== false) links.push(['Batch', '/batch/']);
+  links.push(['Records', '/records/']);
+  if (features?.logbook !== false) links.push(['Logbook', '/logbook/']);
+  if (user.role !== 'viewer') links.push(['Guest Links', '/guest-links/']);
+  links.push(['Account', '/account.html']);
   if (user.role === 'admin') {
     links.push(
       ['Vault', '/vault/'],

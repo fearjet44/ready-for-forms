@@ -197,7 +197,7 @@ export function createApp({
         });
       },
     ],
-    ...authRoutes({ config, authService: auth, repo, limited, recentCount, requireAuth }),
+    ...authRoutes({ config, authService: auth, repo, registry, send, logger, limited, recentCount, requireAuth }),
     [
       'GET',
       /^\/api\/forms$/,
@@ -294,6 +294,7 @@ export function createApp({
           send,
           actorUserId: sessionAuth.user.id,
           signerName: sessionAuth.user.displayName,
+          signerEmail: sessionAuth.user.email,
           authService: auth,
         });
         return json(out.status, out.body);

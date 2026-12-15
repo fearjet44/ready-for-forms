@@ -234,7 +234,7 @@ for (const backend of batchBackends()) {
       store = backend.create();
       repo = await store.open();
       registry = loadRegistry(tmpFormsDir);
-      await syncBundledFormsToRepo({ registry, repo });
+      await syncBundledFormsToRepo({ registry, repo, defaultActive: true });
 
       adminUser = await seedMfaAdmin(repo, { email: 'deliv-admin@example.com', displayName: 'Deliv Admin', pin: '1234' });
       pilotUser = await seedUser(repo, { email: 'deliv-pilot@example.com', displayName: 'Deliv Pilot', role: 'pilot', pin: '1234' });

@@ -1872,5 +1872,103 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal((await repo.verifyAuditChain()).ok, true);
       });
     });
+
+    describe('password reset tokens', () => {
+      it('creates, supersedes open tokens, consumes once, clears sessions, preserves role/MFA, and keeps audit chain valid', async () => {
+        const admin = await repo.createUser({
+          email: 'reset-admin@example.com',
+          displayName: 'Reset Admin',
+          role: 'admin',
+          passwordHash: 'old-hash-1',
+        });
+        await repo.updateUser(admin.id, { mfaSecret: 'enc:secret:blob', mfaCounter: 42 });
+        await repo.createSession({
+          tokenSha256: 's'.repeat(64),
+          userId: admin.id,
+          expiresAt: '2026-12-20T00:00:00.000Z',
+          mfaPending: 'pending:blob',
+          mfaPendingExpires: '2026-12-16T00:10:00.000Z',
+        });
+
+        const t1 = await repo.createPasswordResetToken({
+          userId: admin.id,
+          tokenSha256: 'a'.repeat(64),
+          expiresAt: '2026-12-16T01:00:00.000Z',
+          requestedIp: '203.0.113.10',
+          nowIso: '2026-12-16T00:00:00.000Z',
+        });
+        assert.equal(t1.userId, admin.id);
+
+        // Issuing a second token revokes the first open token automatically
+        const t2 = await repo.createPasswordResetToken({
+          userId: admin.id,
+          tokenSha256: 'b'.repeat(64),
+          expiresAt: '2026-12-16T01:05:00.000Z',
+          requestedIp: '203.0.113.10',
+          nowIso: '2026-12-16T00:05:00.000Z',
+        });
+        assert.equal(t2.userId, admin.id);
+
+        const r1 = await repo.getPasswordResetTokenByHash('a'.repeat(64));
+        assert.ok(r1.token.revokedAt, 'superseded token should be revoked');
+        await assert.rejects(
+          repo.consumePasswordResetToken({
+            tokenSha256: 'a'.repeat(64),
+            newPasswordHash: 'new-hash-should-fail',
+            nowIso: '2026-12-16T00:06:00.000Z',
+          }),
+          (e) => e.code === 'invalid_reset_token' && e.status === 400,
+        );
+
+        // Expired token rejected cleanly
+        await repo.createPasswordResetToken({
+          userId: admin.id,
+          tokenSha256: 'c'.repeat(64),
+          expiresAt: '2026-12-16T00:01:00.000Z',
+          nowIso: '2026-12-16T00:00:00.000Z',
+        });
+        await assert.rejects(
+          repo.consumePasswordResetToken({
+            tokenSha256: 'c'.repeat(64),
+            newPasswordHash: 'expired-hash',
+            nowIso: '2026-12-16T00:10:00.000Z',
+          }),
+          (e) => e.code === 'invalid_reset_token' && e.status === 400,
+        );
+
+        // Issue active token, consume once -> updates password_hash, clears sessions, preserves role + active + mfaSecret
+        await repo.createPasswordResetToken({
+          userId: admin.id,
+          tokenSha256: 'd'.repeat(64),
+          expiresAt: '2026-12-16T01:00:00.000Z',
+          nowIso: '2026-12-16T00:10:00.000Z',
+        });
+        const updated = await repo.consumePasswordResetToken({
+          tokenSha256: 'd'.repeat(64),
+          newPasswordHash: 'new-scrypt-hash-value',
+          nowIso: '2026-12-16T00:15:00.000Z',
+        });
+        assert.equal(updated.role, 'admin');
+        assert.equal(updated.active, true);
+        assert.equal(updated.mfaEnabled, true);
+        const authAfter = await repo.getUserAuth(admin.id);
+        assert.equal(authAfter.passwordHash, 'new-scrypt-hash-value');
+        assert.equal(authAfter.mfaSecret, 'enc:secret:blob');
+        assert.equal(authAfter.mfaCounter, 42);
+        assert.equal(await repo.getSessionByTokenHash('s'.repeat(64)), null);
+
+        // Replay rejected
+        await assert.rejects(
+          repo.consumePasswordResetToken({
+            tokenSha256: 'd'.repeat(64),
+            newPasswordHash: 'replay-hash',
+            nowIso: '2026-12-16T00:16:00.000Z',
+          }),
+          (e) => e.code === 'invalid_reset_token' && e.status === 400,
+        );
+
+        assert.equal((await repo.verifyAuditChain()).ok, true);
+      });
+    });
   });
 }

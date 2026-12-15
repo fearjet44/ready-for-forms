@@ -23,7 +23,7 @@ const registry = loadRegistry(config.formsDir);
 
 const repo = await createRepository(config.db);
 const applied = await repo.migrate();
-await syncBundledFormsToRepo({ registry, repo });
+await syncBundledFormsToRepo({ registry, repo, defaultActive: config.bundledFormsActive });
 await registry.verifyTemplates();
 
 const authService = createAuthService({ repo, config });

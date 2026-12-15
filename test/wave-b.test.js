@@ -153,7 +153,7 @@ for (const backend of batchBackends()) {
       const clock = () => new Date(nowMs);
       const config = loadConfig({ MFA_KEY: TEST_MFA_KEY, DRY_RUN: 'true', FORMS_DIR: tmpFormsDir });
       const registry = loadRegistry(tmpFormsDir);
-      await syncBundledFormsToRepo({ registry, repo });
+      await syncBundledFormsToRepo({ registry, repo, defaultActive: true });
       const authService = createAuthService({ repo, config, clock });
 
       // Start the live HTTP server BEFORE the operator imports any DFY form
@@ -280,7 +280,7 @@ for (const backend of batchBackends()) {
       const clock = () => new Date(nowMs);
       const config = loadConfig({ MFA_KEY: TEST_MFA_KEY, DRY_RUN: 'true', FORMS_DIR: tmpFormsDir });
       const registry = loadRegistry(tmpFormsDir);
-      await syncBundledFormsToRepo({ registry, repo });
+      await syncBundledFormsToRepo({ registry, repo, defaultActive: true });
       const authService = createAuthService({ repo, config, clock });
       const admin = await seedMfaAdmin(repo, { email: 'blank-admin@example.com', displayName: 'Blank Admin', pin: '1234' });
       const pilot = await seedUser(repo, { email: 'blank-pilot@example.com', displayName: 'Blank Signer', role: 'pilot', pin: '4321' });

@@ -38,9 +38,11 @@
         </div>
 
         <div id="mfaEnrollSection" hidden>
+          <div id="mfaAccountContext" class="auth-meta-pill" hidden></div>
           <div id="mfaAdminNotice" class="warn-banner" hidden>
             Administrator accounts must enroll an authenticator app (TOTP) and save their recovery codes before <code>/admin</code> unlocks.
           </div>
+          <p class="hint" id="mfaPendingExpiresNote" hidden></p>
           <p class="hint" style="margin-top: 12px">Confirm your current password to generate a new 160-bit authenticator secret and QR code.</p>
           <form id="mfaStartForm" autocomplete="off" novalidate>
             <div id="mfaPendingReplaceWarn" class="warn-banner" style="margin-bottom: 12px" hidden>
@@ -61,6 +63,11 @@
             </div>
             <div id="mfaStartMsg" class="status" role="status" aria-live="polite"></div>
           </form>
+
+          <div class="auth-switch" id="mfaEscapeBar" style="justify-content: space-between; margin-top: 14px">
+            <button type="button" class="link" id="mfaEnrollSignOutBtn">Sign out</button>
+            <button type="button" class="link" id="mfaEnrollForgotBtn">Forgot your password? Sign out and reset it</button>
+          </div>
 
           <div id="mfaSetupBox" class="sign-block" hidden>
             <div id="mfaResumeNote" class="hint" style="margin-top: 0; margin-bottom: 10px" hidden>

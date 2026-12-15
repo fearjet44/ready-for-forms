@@ -59,6 +59,7 @@ export async function fillPdf(form, values, { now = new Date() } = {}) {
   for (const { at, value } of signatures) await drawSignature(doc, at, value);
 
   doc.setTitle(def.title);
+  doc.setAuthor('Ready 4 Forms');
   doc.setProducer('Ready 4 Forms');
   doc.setCreator(`ready-for-forms/${def.id}@${def.version || 1}`);
   doc.setModificationDate(now);

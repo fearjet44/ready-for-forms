@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { deliver, validateRecipients } from '../mail/deliver.js';
+import { appendSignatureCertificate } from '../pdf/evidence.js';
 import { stampSerial } from '../pdf/stamp.js';
 import { computeStageFieldsHash, computeStageHash, verifySubmissionStageChain } from '../storage/stage-chain.js';
 import { isLinkedForm } from './links.js';
@@ -110,6 +111,48 @@ function assertEditableKeys({ raw, form, stages, fieldToStage, activeIndex }) {
 }
 
 const tailOf = (form, values) => form.handler.record(form, values).tail;
+
+async function resolveStageSignerEmails(repo, userIds) {
+  const map = new Map();
+  if (!repo) return map;
+  const unique = [...new Set(userIds.filter((id) => id != null))];
+  await Promise.all(
+    unique.map(async (uid) => {
+      try {
+        const u = await repo.getUser(uid);
+        if (u?.email) map.set(uid, u.email);
+      } catch {}
+    }),
+  );
+  return map;
+}
+
+async function buildStageCertificateEntries({ repo, stages, priorSignatures, extraEntries = [] }) {
+  const emailById = await resolveStageSignerEmails(
+    repo,
+    priorSignatures.map((s) => s.signerUserId),
+  );
+  const out = priorSignatures.map((s) => {
+    const st = stages[s.stageIndex];
+    const isSkipped = s.kind === 'skipped';
+    return {
+      stageTitle: st?.title || s.stageId,
+      kind: isSkipped ? 'skipped' : 'signed',
+      signerName: s.signerName || 'Unknown',
+      signerEmail: s.signerUserId != null ? emailById.get(s.signerUserId) || null : null,
+      signedAt: s.signedAt,
+      method: isSkipped
+        ? 'Stage skipped'
+        : st?.requirePin
+          ? 'Authenticated session + Signing PIN'
+          : 'Authenticated session',
+      intent: s.signatureIntent || null,
+      signatureSha256: s.signatureSha256 || null,
+      stageHash: s.stageHash || null,
+    };
+  });
+  return [...out, ...extraEntries];
+}
 
 async function mergeCarryForward({ form, rawInput, body, repo }) {
   if (!form?.def?.carryForward || body?.carryForward === false) return;
@@ -363,6 +406,7 @@ export async function signStage({
   actorUserId = null,
   actorRole = null,
   signerName = null,
+  signerEmail = null,
   authService = null,
   now = new Date(),
 }) {
@@ -484,6 +528,39 @@ export async function signStage({
   const signaturePng = decodePngDataUrl(data[stage.signature]);
   const signatureSha256 = sha256(signaturePng);
   const signedAt = now.toISOString();
+  const currentEntry = {
+    stageTitle: stage.title,
+    kind: 'signed',
+    signerName: signerName || 'Unknown',
+    signerEmail: signerEmail || null,
+    signedAt,
+    method: stage.requirePin ? 'Authenticated session + Signing PIN' : 'Authenticated session',
+    intent: stage.intent || null,
+    signatureSha256,
+  };
+  const certEntries = await buildStageCertificateEntries({
+    repo,
+    stages,
+    priorSignatures: signatures,
+    extraEntries: [currentEntry],
+  });
+  try {
+    const contentSha256 = sha256(pdf);
+    pdf = await appendSignatureCertificate(pdf, {
+      formTitle: def.title,
+      formId: def.id,
+      formVersion: instance.formVersion,
+      recordId: instance.id,
+      serial: serial?.formatted ?? null,
+      baseUrl,
+      contentSha256,
+      entries: certEntries,
+      now,
+    });
+  } catch (err) {
+    if (allocatedSerial) await voidUnlinked(repo, serial, actorUserId, 'PDF certificate failed after issue');
+    throw err;
+  }
   const pdfSha256 = sha256(pdf);
   const stageData = toStored(def, data);
   const prevHash = signatures.length ? signatures[signatures.length - 1].stageHash : null;
@@ -524,6 +601,8 @@ export async function signStage({
       prevHash: stageHash,
       signedAt,
       retainPdf,
+      baseUrl,
+      priorCertEntries: [...certEntries.slice(0, -1), { ...currentEntry, stageHash }],
       now,
     });
   } catch (err) {
@@ -647,6 +726,7 @@ export async function skipStage({
   actorUserId = null,
   actorRole = null,
   signerName = null,
+  signerEmail = null,
   authService = null,
   now = new Date(),
 }) {
@@ -701,6 +781,34 @@ export async function skipStage({
   if (def.serial && serial) pdf = await stampSerial(pdf, def.serial.stamp, serial.formatted);
 
   const signedAt = now.toISOString();
+  const currentEntry = {
+    stageTitle: stage.title,
+    kind: 'skipped',
+    signerName: signerName || 'Unknown',
+    signerEmail: signerEmail || null,
+    signedAt,
+    method: `Stage skipped (${stage.skipIf.field}=${stage.skipIf.equals})`,
+    intent: null,
+    signatureSha256: null,
+  };
+  const certEntries = await buildStageCertificateEntries({
+    repo,
+    stages,
+    priorSignatures: signatures,
+    extraEntries: [currentEntry],
+  });
+  const contentSha256 = sha256(pdf);
+  pdf = await appendSignatureCertificate(pdf, {
+    formTitle: def.title,
+    formId: def.id,
+    formVersion: instance.formVersion,
+    recordId: instance.id,
+    serial: serial?.formatted ?? null,
+    baseUrl,
+    contentSha256,
+    entries: certEntries,
+    now,
+  });
   const pdfSha256 = sha256(pdf);
   const stageData = toStored(def, cleanData);
   const prevHash = signatures.length ? signatures[signatures.length - 1].stageHash : null;
@@ -747,6 +855,8 @@ export async function skipStage({
     prevHash: stageHash,
     signedAt,
     retainPdf,
+    baseUrl,
+    priorCertEntries: [...certEntries.slice(0, -1), { ...currentEntry, stageHash }],
     now,
   });
   const reachesEnd = cascade.nextIndex >= stages.length;
@@ -824,9 +934,12 @@ async function buildAutoSkips({
   prevHash,
   signedAt,
   retainPdf,
+  baseUrl = '',
+  priorCertEntries = [],
   now,
 }) {
   const autoSkips = [];
+  const runningEntries = [...priorCertEntries];
   let cursor = startIndex;
   let curPrevHash = prevHash;
   let curMerged = { ...merged };
@@ -846,8 +959,30 @@ async function buildAutoSkips({
     if (form.def.serial && serialFormatted) {
       autoPdf = await stampSerial(autoPdf, form.def.serial.stamp, serialFormatted);
     }
-    const autoPdfSha = sha256(autoPdf);
     const autoSignerName = `system (skipIf: ${nextStage.skipIf.field}=${nextStage.skipIf.equals})`;
+    const autoEntry = {
+      stageTitle: nextStage.title,
+      kind: 'skipped',
+      signerName: autoSignerName,
+      signerEmail: null,
+      signedAt,
+      method: `Auto-skipped (${nextStage.skipIf.field}=${nextStage.skipIf.equals})`,
+      intent: null,
+      signatureSha256: null,
+    };
+    runningEntries.push(autoEntry);
+    autoPdf = await appendSignatureCertificate(autoPdf, {
+      formTitle: form.def.title,
+      formId: form.def.id,
+      formVersion: instance.formVersion,
+      recordId: instance.id,
+      serial: serialFormatted,
+      baseUrl,
+      contentSha256: sha256(autoPdf),
+      entries: runningEntries,
+      now,
+    });
+    const autoPdfSha = sha256(autoPdf);
     const autoStageData = {};
     const autoFieldsHash = computeStageFieldsHash({
       stageId: nextStage.id,
@@ -875,6 +1010,7 @@ async function buildAutoSkips({
       kind: 'skipped',
       skipIf: nextStage.skipIf,
     });
+    runningEntries[runningEntries.length - 1] = { ...autoEntry, stageHash: autoStageHash };
     autoSkips.push({
       stageIndex: cursor,
       stageId: nextStage.id,

@@ -72,6 +72,7 @@ async function init() {
   }
   const user = authState.user;
   renderNav(user);
+  if ($('batchSection')) $('batchSection').hidden = !authState.features?.batch;
 
   let hideWelcome = false;
   try {

@@ -103,6 +103,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,
           signerName: sessionAuth.user.displayName,
+          signerEmail: sessionAuth.user.email,
           authService: auth,
         });
         return json(out.status, out.body);
@@ -151,6 +152,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,
           signerName: sessionAuth.user.displayName,
+          signerEmail: sessionAuth.user.email,
           authService: auth,
         });
         return json(out.status, out.body);
@@ -175,6 +177,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,
           signerName: sessionAuth.user.displayName,
+          signerEmail: sessionAuth.user.email,
           authService: auth,
         });
         return json(out.status, out.body);

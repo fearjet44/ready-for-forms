@@ -1,4 +1,4 @@
-import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
+import { CSRF_HEADERS, authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav, signOut } from '/auth.js';
 
 const $ = (id) => document.getElementById(id);
 let authState = null;
@@ -24,6 +24,14 @@ function showPendingMfaSetup(data, { resumed = false } = {}) {
   $('mfaSecretCode').textContent = data.secret;
   if ($('mfaManualKeyDetails')) $('mfaManualKeyDetails').open = false;
   if ($('mfaResumeNote')) $('mfaResumeNote').hidden = !resumed;
+  if ($('mfaPendingExpiresNote')) {
+    if (data.expiresAt) {
+      $('mfaPendingExpiresNote').textContent = `Pending authenticator setup expires at ${new Date(data.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
+      $('mfaPendingExpiresNote').hidden = false;
+    } else {
+      $('mfaPendingExpiresNote').hidden = true;
+    }
+  }
   $('mfaSetupBox').hidden = false;
   if ($('mfaPendingReplaceWarn')) $('mfaPendingReplaceWarn').hidden = false;
   if ($('mfaReplaceConfirm')) $('mfaReplaceConfirm').checked = false;
@@ -34,6 +42,7 @@ function clearPendingMfaSetup() {
   hasPendingMfaSetup = false;
   $('mfaSetupBox').hidden = true;
   if ($('mfaResumeNote')) $('mfaResumeNote').hidden = true;
+  if ($('mfaPendingExpiresNote')) $('mfaPendingExpiresNote').hidden = true;
   if ($('mfaPendingReplaceWarn')) $('mfaPendingReplaceWarn').hidden = true;
   if ($('mfaReplaceConfirm')) $('mfaReplaceConfirm').checked = false;
   $('mfaStartBtn').textContent = 'Set up authenticator app';
@@ -99,6 +108,14 @@ function renderMfaSection(state) {
   $('mfaManageSection').hidden = !u.mfaEnabled;
 
   if (!u.mfaEnabled) {
+    if ($('mfaAccountContext')) {
+      $('mfaAccountContext').textContent = `Setting up 2FA for ${u.email}`;
+      $('mfaAccountContext').hidden = false;
+    }
+    if ($('mfaPendingExpiresNote') && state.mfaEnrollmentPending && state.mfaEnrollmentPendingExpiresAt) {
+      $('mfaPendingExpiresNote').textContent = `Pending authenticator setup expires at ${new Date(state.mfaEnrollmentPendingExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
+      $('mfaPendingExpiresNote').hidden = false;
+    }
     $('mfaAdminNotice').hidden = u.role !== 'admin';
     $('mfaStartBtn').disabled = !state.mfaConfigured;
     $('mfaStartPassword').disabled = !state.mfaConfigured;
@@ -138,6 +155,12 @@ function showMsg(el, kind, text) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
   el.textContent = text;
 }
+
+$('mfaEnrollSignOutBtn')?.addEventListener('click', () => void signOut());
+$('mfaEnrollForgotBtn')?.addEventListener('click', async () => {
+  await fetch('/api/auth/logout', { method: 'POST', headers: CSRF_HEADERS }).catch(() => {});
+  location.replace('/login.html?mode=forgot');
+});
 
 $('recoverySavedAck')?.addEventListener('change', updateRecoveryAckControls);
 $('recoveryContinueBtn')?.addEventListener('click', () => {

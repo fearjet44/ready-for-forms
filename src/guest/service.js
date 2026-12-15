@@ -24,6 +24,7 @@ import { resolveCarryForward } from '../forms/tech-log-service.js';
 import { decodePngDataUrl, normalizeValues } from '../forms/values.js';
 import { DEFAULT_FORM_CATEGORIES } from '../forms/vault-service.js';
 import { sendMail, validateRecipients } from '../mail/deliver.js';
+import { appendSignatureCertificate } from '../pdf/evidence.js';
 import { stampSerial } from '../pdf/stamp.js';
 
 export const DEFAULT_GUEST_TTL_MINUTES = 72 * 60; // 72 hours
@@ -777,8 +778,8 @@ export function createGuestService({ repo, registry, config, send = null, logger
           tail,
           status: 'submitted',
           data: stored,
-          pdfSha256: willIssueSerial ? null : sha256(pdfBytes),
-          signedPdf: willIssueSerial ? null : retainPdf ? pdfBytes : null,
+          pdfSha256: null,
+          signedPdf: null,
           signerName: cleanSignerName,
           signedAt: nowIso,
           signatureIntent,
@@ -830,8 +831,38 @@ export function createGuestService({ repo, registry, config, send = null, logger
         await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
         throw err;
       }
-      await repo.setSubmissionPdf(submission.id, sha256(pdfBytes), retainPdf ? pdfBytes : null);
     }
+
+    try {
+      const contentSha256 = sha256(pdfBytes);
+      pdfBytes = await appendSignatureCertificate(pdfBytes, {
+        formTitle: def.title,
+        formId: def.id,
+        formVersion: def.version || 1,
+        recordId: submission.id,
+        serial: serial?.formatted ?? submission?.serial ?? null,
+        baseUrl,
+        contentSha256,
+        entries: [
+          {
+            signerName: cleanSignerName,
+            signerEmail: invite.recipientEmail || null,
+            signedAt: nowIso,
+            method: emailVerifiedAt ? 'One-time guest signing link (email verified)' : 'One-time guest signing link',
+            intent: signatureIntent,
+            signatureSha256,
+          },
+        ],
+        now,
+      });
+    } catch (err) {
+      if (allocatedSerial) {
+        await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF certificate failed after issue', voidedBy: null }).catch(() => {});
+      }
+      await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
+      throw err;
+    }
+    await repo.setSubmissionPdf(submission.id, sha256(pdfBytes), retainPdf ? pdfBytes : null);
 
     const pdfSha256 = sha256(pdfBytes);
     const msg = form.handler.message(form, { ...data, serial: serial?.formatted || '' });

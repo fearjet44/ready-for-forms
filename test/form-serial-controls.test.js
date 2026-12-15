@@ -92,7 +92,7 @@ for (const backend of batchBackends()) {
       repo = await store.open();
       const config = loadConfig({ DRY_RUN: '1', OUT_DIR: outDir, MFA_KEY: TEST_MFA_KEY, FORMS_DIR: tmpFormsDir });
       registry = loadRegistry(tmpFormsDir);
-      await syncBundledFormsToRepo({ registry, repo });
+      await syncBundledFormsToRepo({ registry, repo, defaultActive: true });
       const authService = createAuthService({ repo, config });
       server = createServer({ config, registry, repo, authService, logger: silentLogger }).listen(0, '127.0.0.1');
       await new Promise((r) => server.once('listening', r));

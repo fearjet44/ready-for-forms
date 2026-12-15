@@ -15,7 +15,7 @@
       <a class="brand" href="/">Ready 4 Forms</a>
       <span class="spacer"></span>
     </header>
-    <main class="auth-main">
+    <main class="auth-main" id="authMain">
       <form class="card auth-card" id="loginForm" autocomplete="on" novalidate>
         <div class="micro">Crew Authentication</div>
         <h1>Sign in</h1>
@@ -23,20 +23,43 @@
         <div class="fields single-col">
           <div class="field">
             <label for="email">Email</label>
-            <input id="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" required />
+            <input id="email" name="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" required />
           </div>
           <div class="field">
             <label for="password">Password</label>
-            <input id="password" type="password" autocomplete="current-password" required />
+            <input id="password" name="password" type="password" autocomplete="current-password" required />
           </div>
         </div>
         <div class="actions" style="margin-top: 16px">
           <button type="submit" id="loginBtn" style="width: 100%">Sign in</button>
         </div>
+        <div style="margin-top: 10px; text-align: center">
+          <button type="button" class="link" id="showForgotBtn">Forgot password?</button>
+        </div>
         <div id="loginMsg" class="status err" role="alert" aria-live="assertive"></div>
         <div id="showRegisterWrap" class="auth-switch" hidden>
           <span>Need an account?</span>
           <button type="button" class="link" id="showRegisterBtn">Create one</button>
+        </div>
+      </form>
+
+      <form class="card auth-card" id="forgotForm" autocomplete="on" novalidate hidden>
+        <div class="micro">Account Recovery</div>
+        <h1>Reset your password</h1>
+        <p class="hint">Enter your account email address. If an active account exists, we will send a single-use password reset link valid for 30 minutes.</p>
+        <div class="fields single-col">
+          <div class="field">
+            <label for="forgotEmail">Account email</label>
+            <input id="forgotEmail" name="email" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required />
+          </div>
+        </div>
+        <div class="actions" style="margin-top: 16px">
+          <button type="submit" id="forgotBtn" style="width: 100%">Send reset link</button>
+        </div>
+        <div id="forgotMsg" class="status" role="status" aria-live="polite"></div>
+        <div class="auth-switch">
+          <span>Remembered your password?</span>
+          <button type="button" class="link" id="forgotBackBtn">Back to sign in</button>
         </div>
       </form>
 
@@ -76,44 +99,213 @@
         </div>
       </form>
 
-      <form class="card auth-card" id="claimForm" autocomplete="off" novalidate hidden>
-        <div class="micro">First-Install Setup</div>
-        <h1>Claim administrator seat</h1>
-        <p class="hint">No user accounts exist yet. Complete this form to set up your administrator account, then enroll an authenticator app (TOTP) on the next screen to unlock Administration.</p>
+      <section class="card auth-card" id="claimWizard" hidden>
+        <div class="wizard-progress">
+          <div class="micro" id="claimStepKicker">Step 1 of 4</div>
+          <div class="wizard-bar" id="claimWizardBar" aria-hidden="true"></div>
+        </div>
+        <h1 id="claimWizardTitle">Claim administrator seat</h1>
+        <p class="hint" id="claimWizardHint">
+          No user accounts exist yet. Complete these quick steps to set up your administrator account and secure two-factor authentication.
+        </p>
         <div id="claimMfaWarn" class="warn-banner" hidden>
           <code>MFA_KEY</code> is not configured on the server yet. You can claim the admin seat now, and <code>/admin</code> will unlock once <code>MFA_KEY</code> is configured and you enroll TOTP MFA.
         </div>
-        <div class="fields single-col" style="margin-top: 14px">
-          <div class="field" id="claimTokenField" hidden>
-            <label for="claimToken">Setup code (from your welcome email)</label>
-            <input id="claimToken" type="password" autocomplete="off" placeholder="One-time setup code (self-host: startup logs)" />
+
+        <!-- Step 1: One-time setup code (only shown when server requires a claim token) -->
+        <form id="claimStepCodeForm" autocomplete="off" novalidate style="margin-top: 14px" hidden>
+          <div class="fields single-col">
+            <div class="field" id="claimTokenField">
+              <label for="claimToken">Setup code (from your welcome email)</label>
+              <input
+                id="claimToken"
+                name="setupCode"
+                type="password"
+                autocomplete="one-time-code"
+                placeholder="One-time setup code (self-host: startup logs)"
+                required
+              />
+            </div>
           </div>
-          <div class="field">
-            <label for="claimEmail">Administrator email</label>
-            <input id="claimEmail" type="email" autocomplete="username" autocapitalize="off" autocorrect="off" required />
+          <div class="actions" style="margin-top: 16px">
+            <button type="submit" id="claimStepCodeBtn" style="width: 100%">Verify setup code →</button>
           </div>
-          <div class="field">
-            <label for="claimName">Administrator display name</label>
-            <input id="claimName" type="text" placeholder="Chief Pilot" required />
+          <div id="claimCodeMsg" class="status err" role="alert" aria-live="assertive"></div>
+        </form>
+
+        <!-- Step 2: Administrator credentials (isolated so browser / password manager captures username + password cleanly) -->
+        <form id="claimStepCredsForm" autocomplete="on" novalidate style="margin-top: 14px" hidden>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="claimEmail">Administrator email</label>
+              <input
+                id="claimEmail"
+                name="username"
+                type="email"
+                autocomplete="username"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="claimPassword">Administrator password (10+ characters)</label>
+              <div class="input-with-toggle">
+                <input
+                  id="claimPassword"
+                  name="new-password"
+                  type="password"
+                  autocomplete="new-password"
+                  minlength="10"
+                  required
+                />
+                <button type="button" class="secondary small toggle-pw" id="toggleClaimPwBtn" aria-pressed="false">Show</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="claimPasswordConfirm">Confirm administrator password</label>
+              <input
+                id="claimPasswordConfirm"
+                name="confirm-password"
+                type="password"
+                autocomplete="new-password"
+                minlength="10"
+                required
+              />
+            </div>
           </div>
-          <div class="field">
-            <label for="claimPassword">Administrator password (10+ characters)</label>
-            <input id="claimPassword" type="password" autocomplete="new-password" required />
+          <div class="actions" style="margin-top: 16px; justify-content: space-between">
+            <button type="button" class="secondary" id="claimCredsBackBtn" hidden>← Back</button>
+            <button type="submit" id="claimStepCredsBtn" style="flex: 1">Continue →</button>
           </div>
-          <div class="field">
-            <label for="claimPasswordConfirm">Confirm administrator password</label>
-            <input id="claimPasswordConfirm" type="password" autocomplete="new-password" required />
+          <div id="claimCredsMsg" class="status err" role="alert" aria-live="assertive"></div>
+        </form>
+
+        <!-- Step 3: Name, Display Name & Optional Signing PIN -->
+        <form id="claimStepProfileForm" autocomplete="on" novalidate style="margin-top: 14px" hidden>
+          <div class="auth-meta-pill" id="claimProfileEmailPill"></div>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="claimFullName">Full name</label>
+              <input
+                id="claimFullName"
+                name="name"
+                type="text"
+                autocomplete="name"
+                maxlength="80"
+                placeholder="Jane Doe"
+                required
+              />
+            </div>
+            <div class="field">
+              <label for="claimName">Administrator display name</label>
+              <input
+                id="claimName"
+                name="displayName"
+                type="text"
+                maxlength="80"
+                placeholder="Shown on signed forms and audit records (defaults to full name)"
+              />
+            </div>
+            <div class="field">
+              <label for="claimPin">Signing PIN (4–8 digits — can be set later, required before signing)</label>
+              <input
+                id="claimPin"
+                name="signing-pin"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]{4,8}"
+                maxlength="8"
+                autocomplete="one-time-code"
+                class="pin-masked"
+              />
+            </div>
           </div>
-          <div class="field">
-            <label for="claimPin">Signing PIN (4–8 digits — can be set later, required before signing)</label>
-            <input id="claimPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" />
+          <div class="actions" style="margin-top: 16px; justify-content: space-between">
+            <button type="button" class="secondary" id="claimProfileBackBtn">← Back</button>
+            <button type="submit" id="claimBtn" style="flex: 1">Create administrator account →</button>
+          </div>
+          <div id="claimMsg" class="status err" role="alert" aria-live="assertive"></div>
+        </form>
+
+        <!-- Step 4: Two-Factor Authentication enrollment & Workspace Launch -->
+        <div id="claimStepMfa" style="margin-top: 14px" hidden>
+          <div class="status ok show" id="claimCreatedBanner" role="status"></div>
+          <p class="hint" id="claimSavePwTip" style="margin-top: 10px">
+            Tip: save your password in your browser or password manager now before finishing setup.
+          </p>
+
+          <div id="claimMfaSetupSection" hidden>
+            <div id="claimMfaEnrollMsg" class="status" role="status" aria-live="polite"></div>
+            <div id="claimMfaPendingBox" class="sign-block" hidden>
+              <div class="mfa-setup-grid">
+                <div class="qr-frame">
+                  <img id="claimMfaQrImg" alt="Authenticator QR code" />
+                </div>
+                <div>
+                  <p class="hint" style="margin-top: 0">
+                    Scan this QR code with your authenticator app, then enter the 6-digit verification code below.
+                  </p>
+                  <p class="hint" id="claimMfaExpiresNote" hidden></p>
+                  <details id="claimMfaManualDetails" style="margin-top: 8px">
+                    <summary class="hint" style="cursor: pointer">Can't scan? Show setup key</summary>
+                    <div class="token-row" style="margin-top: 8px">
+                      <code id="claimMfaSecretCode"></code>
+                      <button type="button" class="secondary small" id="claimMfaCopySecretBtn">Copy key</button>
+                    </div>
+                  </details>
+                  <form id="claimMfaConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
+                    <div class="fields single-col">
+                      <div class="field">
+                        <label for="claimMfaConfirmCode">6-digit verification code</label>
+                        <input
+                          id="claimMfaConfirmCode"
+                          type="text"
+                          inputmode="numeric"
+                          pattern="[0-9]*"
+                          maxlength="6"
+                          autocomplete="one-time-code"
+                          placeholder="123456"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div class="actions" style="margin-top: 12px">
+                      <button type="submit" id="claimMfaConfirmBtn">Verify &amp; enable 2FA</button>
+                    </div>
+                    <div id="claimMfaConfirmMsg" class="status" role="status" aria-live="polite"></div>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <div class="auth-switch" id="claimMfaEscapeBar" style="justify-content: space-between; margin-top: 16px">
+              <button type="button" class="link" id="claimMfaSignOutBtn">Sign out</button>
+              <button type="button" class="link" id="claimMfaForgotBtn">Forgot password? Sign out and reset it</button>
+            </div>
+          </div>
+
+          <div id="claimRecoveryReveal" class="token-reveal" style="margin-top: 14px" hidden>
+            <strong>Save these 8 single-use recovery codes now — they will not be shown again:</strong>
+            <div id="claimRecoveryCodesGrid" class="recovery-grid"></div>
+            <label class="check" style="margin-top: 12px">
+              <input type="checkbox" id="claimRecoverySavedAck" />
+              <span>I have saved these 8 recovery codes in a safe place</span>
+            </label>
+            <div class="actions" style="margin-top: 10px">
+              <button type="button" class="secondary small" id="claimCopyRecoveryBtn">Copy all</button>
+              <button type="button" class="secondary small" id="claimDlRecoveryBtn">Download .txt</button>
+              <a id="claimFinishHomeLink" class="button-link" href="/" aria-disabled="true">Continue to Workspace →</a>
+              <a id="claimFinishAdminLink" class="button-link" href="/admin/" aria-disabled="true">Open Administration →</a>
+            </div>
+          </div>
+
+          <div id="claimNoMfaFinish" style="margin-top: 14px" hidden>
+            <a class="button-link" href="/">Continue to Workspace →</a>
           </div>
         </div>
-        <div class="actions" style="margin-top: 16px">
-          <button type="submit" id="claimBtn" style="width: 100%">Claim administrator seat</button>
-        </div>
-        <div id="claimMsg" class="status err" role="alert" aria-live="assertive"></div>
-      </form>
+      </section>
     </main>
     <script type="module" src="/login.js"></script>
   </body>

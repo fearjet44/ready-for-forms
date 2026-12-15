@@ -31,6 +31,7 @@ import {
   mapGuestInvite,
   mapGuestInviteAuth,
   mapJoinedUser,
+  mapPasswordResetToken,
   mapScope,
   mapScopeSummary,
   mapSerial,
@@ -46,6 +47,7 @@ import {
   normalizeVoidReason,
   notFound,
   OPEN_SUBMISSION_STATUSES,
+  PASSWORD_RESET_JOIN_SELECT,
   SERIAL_LEDGER_SELECT,
   SERIAL_SCOPE_SUMMARY_SELECT,
   SERIAL_STATUSES,
@@ -2680,6 +2682,99 @@ export class PostgresRepository {
          WHERE id = $1 AND consumed_at = $2::timestamptz AND submission_id IS NULL`,
         [numId, String(consumedAt)],
       );
+    });
+  }
+
+  // Password reset tokens (single-use, expiring)
+
+  async createPasswordResetToken({
+    userId,
+    tokenSha256,
+    expiresAt,
+    requestedIp = null,
+    nowIso = new Date().toISOString(),
+  }) {
+    const uid = Number(userId);
+    const now = String(nowIso);
+    return this.tx(async (c) => {
+      await c.query(
+        `UPDATE password_reset_tokens
+         SET revoked_at = $2::timestamptz
+         WHERE user_id = $1 AND used_at IS NULL AND revoked_at IS NULL`,
+        [uid, now],
+      );
+      const { rows } = await c.query(
+        `INSERT INTO password_reset_tokens (user_id, token_sha256, expires_at, requested_ip, created_at)
+         VALUES ($1, $2, $3::timestamptz, $4, $5::timestamptz)
+         RETURNING *`,
+        [uid, String(tokenSha256), String(expiresAt), requestedIp ? String(requestedIp).slice(0, 64) : null, now],
+      );
+      const inserted = rows[0];
+      await insertAudit(c, {
+        actorUserId: uid,
+        action: 'auth.password_reset_requested',
+        entityType: 'user',
+        entityId: String(uid),
+        details: { tokenId: Number(inserted.id), expiresAt: String(expiresAt) },
+      });
+      return mapPasswordResetToken(inserted);
+    });
+  }
+
+  async getPasswordResetTokenByHash(tokenSha256) {
+    const { rows } = await this.run(`${PASSWORD_RESET_JOIN_SELECT} WHERE p.token_sha256 = $1`, [String(tokenSha256)]);
+    if (!rows.length) return null;
+    return { token: mapPasswordResetToken(rows[0]), user: mapUser(mapJoinedUser(rows[0])) };
+  }
+
+  async consumePasswordResetToken({
+    tokenSha256,
+    newPasswordHash,
+    nowIso = new Date().toISOString(),
+  }) {
+    const now = String(nowIso);
+    const nowMs = new Date(now).getTime();
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        `${PASSWORD_RESET_JOIN_SELECT} WHERE p.token_sha256 = $1 FOR UPDATE OF p`,
+        [String(tokenSha256)],
+      );
+      const row = rows[0];
+      if (
+        !row ||
+        row.used_at != null ||
+        row.revoked_at != null ||
+        !row.u_active ||
+        new Date(row.expires_at).getTime() <= nowMs
+      ) {
+        throw new StorageError('Reset link is invalid or has expired', {
+          code: 'invalid_reset_token',
+          status: 400,
+        });
+      }
+      await c.query(
+        'UPDATE password_reset_tokens SET used_at = $2::timestamptz WHERE id = $1 AND used_at IS NULL',
+        [row.id, now],
+      );
+      await c.query(
+        `UPDATE password_reset_tokens
+         SET revoked_at = $2::timestamptz
+         WHERE user_id = $1 AND id <> $3 AND used_at IS NULL AND revoked_at IS NULL`,
+        [row.user_id, now, row.id],
+      );
+      const { rows: userRows } = await c.query(
+        'UPDATE users SET password_hash = $2, updated_at = $3::timestamptz WHERE id = $1 RETURNING *',
+        [row.user_id, newPasswordHash, now],
+      );
+      await c.query('DELETE FROM sessions WHERE user_id = $1', [row.user_id]);
+      await insertAudit(c, {
+        actorUserId: Number(row.user_id),
+        action: 'user.password_reset',
+        entityType: 'user',
+        entityId: String(row.user_id),
+        details: { tokenId: Number(row.id) },
+      });
+      return mapUser(userRows[0]);
     });
   }
 

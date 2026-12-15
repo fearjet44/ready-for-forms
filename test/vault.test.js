@@ -203,11 +203,17 @@ for (const backend of batchBackends()) {
       assert.equal((await anon.get('/api/admin/vault', { bearer: token })).status, 403);
     });
 
-    it('keeps shipped forms active by default, persists custom Builder forms in DB across restarts, and enforces activation gates', async () => {
-      // Shipped forms start active
+    it('ships bundled forms inactive by default, persists custom Builder forms in DB across restarts, and enforces activation gates', async () => {
+      // Shipped forms start inactive by default (#58); activate them for the Vault workflow checks below
       const initialPublic = await (await pilotC.get('/api/forms')).json();
+      assert.deepEqual(initialPublic.forms, []);
+
+      for (const id of ['tech-log-form1', 'aircraft-release', 'mx-discrepancy-mel', 'cdc-attachment-a']) {
+        assert.equal((await adminC.post(`/api/admin/vault/forms/${id}/activate`, {})).status, 200);
+      }
+      const afterAct = await (await pilotC.get('/api/forms')).json();
       assert.deepEqual(
-        initialPublic.forms.map((f) => f.id),
+        afterAct.forms.map((f) => f.id),
         ['aircraft-release', 'cdc-attachment-a', 'mx-discrepancy-mel', 'tech-log-form1'],
       );
 

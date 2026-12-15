@@ -51,6 +51,7 @@ function createMockEnv(initialTheme = null) {
 const HTML_PAGES = [
   '../public/index.html',
   '../public/login.html',
+  '../public/reset-password.html',
   '../public/mfa.html',
   '../public/account.html',
   '../public/fill.html',

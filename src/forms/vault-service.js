@@ -36,8 +36,9 @@ function badRequest(message, code) {
  * customizations (`active`, `serial_config`, DB-stored `definition` / `template_pdf`),
  * then hydrate the live registry from the database.
  */
-export async function syncBundledFormsToRepo({ registry, repo }) {
+export async function syncBundledFormsToRepo({ registry, repo, defaultActive = false }) {
   if (!repo) return registry.ids();
+  const activeFlag = Boolean(defaultActive);
   for (const id of registry.ids()) {
     const form = registry.get(id);
     await repo.upsertForm({
@@ -47,7 +48,7 @@ export async function syncBundledFormsToRepo({ registry, repo }) {
       templateSha256: form.templateSha256,
       origin: 'bundled',
       category: form.def.category || DEFAULT_FORM_CATEGORIES[id] || '',
-      active: true,
+      active: activeFlag,
       status: 'configured',
       guestSigningEnabled: Boolean(form.def.guestSigning),
     });

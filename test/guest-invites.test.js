@@ -146,7 +146,7 @@ for (const backend of batchBackends()) {
       store = backend.create();
       repo = await store.open();
       registry = loadRegistry(new URL('../forms/', import.meta.url).pathname);
-      await syncBundledFormsToRepo({ registry, repo });
+      await syncBundledFormsToRepo({ registry, repo, defaultActive: true });
 
       const config = loadConfig({ DRY_RUN: '0', MFA_KEY: TEST_MFA_KEY, MAIL_FROM: 'noreply@example.com' });
       const sendSpy = async (_cfg, msg) => {

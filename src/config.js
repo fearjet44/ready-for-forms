@@ -38,6 +38,7 @@ export function loadAuthConfig(env = process.env) {
     mfaKeyInvalid: Boolean(rawMfaKey && !mfaKey),
     mfaIssuer: String(env.MFA_ISSUER || '').trim() || 'Ready 4 Forms',
     mfaPendingMinutes: positive(env.MFA_PENDING_MINUTES, 10),
+    passwordResetMinutes: Math.min(Math.max(Math.floor(positive(env.PASSWORD_RESET_MINUTES, 30)), 5), 120),
     claimToken: String(env.ADMIN_CLAIM_TOKEN ?? '').trim(),
     selfRegistrationEnabled: parseBool(env.SELF_REGISTRATION_ENABLED, false),
     selfRegistrationDefaultRole: selfRegRoleValid ? rawSelfRegRole : 'viewer',
@@ -55,8 +56,10 @@ export function loadAuthConfig(env = process.env) {
  * Batch signing upload limits. Access requires a signed-in crew session (or scoped batch:prepare API token).
  */
 export function loadBatchConfig(env = process.env) {
+  const explicitRaw = String(env.BATCH_SIGNING_ENABLED ?? '').trim();
   return {
     enabled: true,
+    explicitEnabled: explicitRaw ? parseBool(explicitRaw, null) : null,
     maxFiles: Math.floor(positive(env.BATCH_MAX_FILES, 50)),
     maxFileBytes: Math.round(positive(env.BATCH_MAX_FILE_MB, 5) * 1_048_576),
     maxTotalBytes: Math.round(positive(env.BATCH_MAX_TOTAL_MB, 50) * 1_048_576),
@@ -138,6 +141,7 @@ export function loadConfig(env = process.env) {
       dbPath: env.DB_PATH || './data/dev.sqlite',
     },
     formsDir: env.FORMS_DIR || new URL('../forms/', import.meta.url).pathname,
+    bundledFormsActive: parseBool(env.BUNDLED_FORMS_ACTIVE, false),
     auth: loadAuthConfig(env),
     batch: loadBatchConfig(env),
     bot: loadBotConfig(env),

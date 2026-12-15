@@ -217,6 +217,9 @@ export const REPOSITORY_METHODS = [
   'claimGuestInvite',
   'linkGuestInviteSubmission',
   'releaseGuestInviteClaim',
+  'createPasswordResetToken',
+  'getPasswordResetTokenByHash',
+  'consumePasswordResetToken',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
@@ -492,6 +495,24 @@ export const mapJoinedUser = (r) => ({
   created_at: r.u_created_at,
   updated_at: r.u_updated_at,
 });
+
+export const PASSWORD_RESET_JOIN_SELECT = `SELECT p.id, p.user_id, p.expires_at, p.used_at, p.revoked_at, p.requested_ip, p.created_at,
+    u.email AS u_email, u.display_name AS u_display_name, u.role AS u_role, u.active AS u_active,
+    u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash, u.pin_locked_until AS u_pin_locked_until,
+    u.mfa_secret AS u_mfa_secret, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at
+  FROM password_reset_tokens p
+  JOIN users u ON u.id = p.user_id`;
+
+export const mapPasswordResetToken = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: Number(r.user_id),
+    expiresAt: toIso(r.expires_at),
+    usedAt: toIso(r.used_at),
+    revokedAt: toIso(r.revoked_at),
+    requestedIp: r.requested_ip ?? null,
+    createdAt: toIso(r.created_at),
+  };
 
 export const GUEST_INVITE_SELECT = `SELECT g.id, g.token_prefix, g.form_id, g.prefill_json, g.locked_fields_json, g.serial_line,
     g.recipient_name, g.recipient_email, g.require_email_code, g.email_code_expires_at, g.email_code_attempts,

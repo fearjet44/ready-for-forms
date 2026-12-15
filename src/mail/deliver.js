@@ -128,7 +128,7 @@ export async function sendSmtp(cfg, { to, bcc, subject, text, filename, pdf, att
 }
 
 export async function sendMail(cfg, message, pdf) {
-  const bcc = cfg.mailBcc ? cfg.mailBcc.split(/[,;\s]+/).filter(Boolean) : undefined;
+  const bcc = !message?.skipBcc && cfg.mailBcc ? cfg.mailBcc.split(/[,;\s]+/).filter(Boolean) : undefined;
   if (cfg.mailProvider === 'smtp') return sendSmtp(cfg, { ...message, bcc, pdf });
   return sendPostmark(cfg, { ...message, bcc, pdf });
 }

@@ -1,8 +1,11 @@
 import { json } from '../http.js';
-import { API_TOKEN_SCOPES } from './crypto.js';
+import { resolveRequestBaseUrl } from '../delivery/routes.js';
+import { API_TOKEN_SCOPES, hashToken } from './crypto.js';
 import { SESSION_COOKIE } from './service.js';
 
 const MAX_BAD_ATTEMPTS = 5; // per IP (or IP+user) per window
+const MAX_RESET_EMAIL_REQUESTS = 3; // per IP/email per window
+const AVIATION_FORM_IDS = Object.freeze(['tech-log-form1', 'aircraft-release', 'mx-discrepancy-mel', 'cdc-attachment-a']);
 
 const ID = '(\\d{1,12})';
 
@@ -17,7 +20,7 @@ export function sessionCookieHeader(req, config, value, maxAge) {
   return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
-export function authRoutes({ config, authService, repo, limited, recentCount, requireAuth }) {
+export function authRoutes({ config, authService, repo, registry = null, send = null, logger = console, limited, recentCount, requireAuth }) {
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
   const authedHuman = (fn) => requireAuth({ allowToken: false })(fn);
   const signCapableHuman = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
@@ -67,6 +70,17 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
           mfaEnrollmentPending = pendingStatus.pending;
           mfaEnrollmentPendingExpiresAt = pendingStatus.expiresAt;
         }
+        if (repo && registry?.syncFromRepo) {
+          await registry.syncFromRepo(repo);
+        }
+        const logbookEnabled = Boolean(registry && registry.has('tech-log-form1') && registry.isActive('tech-log-form1'));
+        const hasAviationActive = registry
+          ? AVIATION_FORM_IDS.some((id) => registry.has(id) && registry.isActive(id))
+          : false;
+        const batchEnabled =
+          config.batch?.explicitEnabled !== null && config.batch?.explicitEnabled !== undefined
+            ? Boolean(config.batch.explicitEnabled)
+            : hasAviationActive || (repo ? (await repo.listBatches({ limit: 1 })).length > 0 : false);
         return json(200, {
           authenticated: true,
           user: auth.user,
@@ -79,6 +93,7 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
           remainingRecoveryCodes,
           batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
           batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
+          features: { logbook: logbookEnabled, batch: batchEnabled },
         });
       },
     ],
@@ -136,6 +151,71 @@ export function authRoutes({ config, authService, repo, limited, recentCount, re
         } catch (err) {
           if (err.code !== 'self_registration_disabled' && err.code !== 'setup_required') {
             limited(rlKey, MAX_BAD_ATTEMPTS);
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/claim-admin\/verify-code$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.verifyClaimToken(body?.claimToken);
+          return json(200, out);
+        } catch (err) {
+          if (err.code === 'invalid_claim_token') {
+            limited('claimbad:' + ip, MAX_BAD_ATTEMPTS);
+            if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/password-reset\/request$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const ipKey = 'pwresetreq:' + ip;
+        if (recentCount(ipKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        const cleanEmail = String(body?.email ?? '').trim().toLowerCase();
+        const emailKey = cleanEmail ? 'pwresetemail:' + hashToken(cleanEmail) : null;
+        if (emailKey && recentCount(emailKey) >= MAX_RESET_EMAIL_REQUESTS) return throttled();
+        const out = await authService.requestPasswordReset({
+          email: body?.email,
+          baseUrl: resolveRequestBaseUrl(req, config),
+          ipAddress: ip,
+          send,
+          logger,
+        });
+        limited(ipKey, MAX_BAD_ATTEMPTS);
+        if (emailKey) limited(emailKey, MAX_RESET_EMAIL_REQUESTS);
+        return json(200, out);
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/password-reset\/confirm$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const rlKey = 'pwresetbad:' + ip;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.confirmPasswordReset({
+            token: body?.token,
+            newPassword: body?.newPassword,
+          });
+          return json(200, out);
+        } catch (err) {
+          if (err.code === 'invalid_reset_token') {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
           }
           throw err;
         }

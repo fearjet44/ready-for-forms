@@ -15,6 +15,7 @@ import { resolveCarryForward } from './forms/tech-log-service.js';
 import { runValidateStage } from './forms/hooks/index.js';
 import { getHookSettings } from './forms/org-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
+import { appendSignatureCertificate } from './pdf/evidence.js';
 import { stampSerial } from './pdf/stamp.js';
 import { resolveEffectiveSigning } from './forms/signing.js';
 import { hasStages, resolveInstanceStages } from './forms/stages.js';
@@ -123,6 +124,7 @@ export async function submitForm({
   send,
   actorUserId = null,
   signerName = null,
+  signerEmail = null,
   authService = null,
   submittedAt = new Date(),
 }) {
@@ -168,6 +170,7 @@ export async function submitForm({
   const effectiveSignerName = signing ? signerName || null : null;
   const signatureIntent = signing?.intent || null;
   const retainPdf = form.def.retainPdf !== false;
+  const deferPdfSeal = Boolean(willIssueSerial || signing);
 
   let submission = null;
   if (repo) {
@@ -242,8 +245,8 @@ export async function submitForm({
         tail,
         status: 'submitted',
         data: stored,
-        pdfSha256: willIssueSerial ? null : sha256(pdf),
-        signedPdf: willIssueSerial ? null : retainPdf ? pdf : null,
+        pdfSha256: deferPdfSeal ? null : sha256(pdf),
+        signedPdf: deferPdfSeal ? null : retainPdf ? pdf : null,
         signerName: effectiveSignerName,
         signedAt: signedAtIso,
         signatureIntent,
@@ -289,6 +292,39 @@ export async function submitForm({
       await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
       throw err;
     }
+  }
+  if (signing) {
+    try {
+      const contentSha256 = sha256(pdf);
+      pdf = await appendSignatureCertificate(pdf, {
+        formTitle: form.def.title,
+        formId: form.def.id,
+        formVersion: form.def.version || 1,
+        recordId: submission?.id ?? null,
+        serial: serial?.formatted ?? submission?.serial ?? null,
+        baseUrl,
+        contentSha256,
+        entries: [
+          {
+            signerName: effectiveSignerName || 'Unknown',
+            signerEmail: signerEmail || null,
+            signedAt: signedAtIso,
+            method: signing.requirePin ? 'Authenticated session + Signing PIN' : 'Authenticated session',
+            intent: signatureIntent,
+            signatureSha256,
+          },
+        ],
+        now: submittedAt,
+      });
+    } catch (err) {
+      if (allocatedSerial && repo) {
+        await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF certificate failed after issue', voidedBy: actorUserId }).catch(() => {});
+      }
+      if (submission && repo) await repo.setSubmissionStatus(submission.id, 'void').catch(() => {});
+      throw err;
+    }
+  }
+  if (submission && deferPdfSeal) {
     await repo.setSubmissionPdf(submission.id, sha256(pdf), retainPdf ? pdf : null);
   }
   const pdfSha256 = sha256(pdf);
