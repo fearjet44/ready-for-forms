@@ -1,10 +1,13 @@
 import { json } from '../http.js';
 import {
+  getOrgBrandingSettings,
   getOrgCrewSettings,
+  getOrgLogoBinary,
   getOrgMaintenanceSettings,
   getOrgStageRoleOverrides,
   listConfigurableStages,
   resolveCrewPickList,
+  updateOrgBrandingSettings,
   updateOrgCrewSettings,
   updateOrgMaintenanceSettings,
   updateOrgStageRoleOverrides,
@@ -12,18 +15,19 @@ import {
 import { STAGE_ROLES } from './stages.js';
 
 /**
- * Admin MFA-gated routes for organization maintenance settings (`melCalendarBasis` / `melTimeZone`)
- * and per-form configurable stage signers (`stageRoleOverrides`).
+ * Admin MFA-gated routes for organization maintenance settings (`melCalendarBasis` / `melTimeZone`),
+ * per-form configurable stage signers (`stageRoleOverrides`), crew roster, and organization branding.
  */
 export function orgSettingsRoutes({ repo, registry, requireAuth, logger = console }) {
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
 
   async function loadPayload() {
-    const [maintenance, stageRoles, crewSettings, effectiveCrew] = await Promise.all([
+    const [maintenance, stageRoles, crewSettings, effectiveCrew, branding] = await Promise.all([
       getOrgMaintenanceSettings(repo),
       getOrgStageRoleOverrides(repo, { registry, logger }),
       getOrgCrewSettings(repo),
       resolveCrewPickList(repo),
+      getOrgBrandingSettings(repo),
     ]);
     return {
       maintenance,
@@ -38,10 +42,28 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
         ...crewSettings,
         effectiveCrew,
       },
+      branding,
     };
   }
 
   return [
+    [
+      'GET',
+      /^\/api\/org\/logo$/,
+      async () => {
+        const logo = await getOrgLogoBinary(repo);
+        if (!logo) return json(404, { error: 'No organization logo configured' });
+        return {
+          status: 200,
+          headers: {
+            'Content-Type': logo.mimeType,
+            'Cache-Control': 'public, max-age=3600',
+            ETag: `"${logo.sha256}"`,
+          },
+          body: logo.bytes,
+        };
+      },
+    ],
     ['GET', /^\/api\/admin\/org-settings$/, adminHuman(async () => json(200, await loadPayload()))],
     [
       'PATCH',
@@ -76,6 +98,30 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
           actorUserId: auth.user.id,
         });
         return json(200, await loadPayload());
+      }),
+    ],
+    [
+      'PUT',
+      /^\/api\/admin\/org-settings\/branding$/,
+      adminHuman(async ({ auth, body }) => {
+        const branding = await updateOrgBrandingSettings(repo, {
+          orgName: body?.orgName,
+          logoDataUrl: body?.logoDataUrl,
+          removeLogo: Boolean(body?.removeLogo),
+          actorUserId: auth.user.id,
+        });
+        return json(200, { branding });
+      }),
+    ],
+    [
+      'DELETE',
+      /^\/api\/admin\/org-settings\/logo$/,
+      adminHuman(async ({ auth }) => {
+        const branding = await updateOrgBrandingSettings(repo, {
+          removeLogo: true,
+          actorUserId: auth.user.id,
+        });
+        return json(200, { branding });
       }),
     ],
   ];

@@ -68,6 +68,7 @@ for (const backend of batchBackends()) {
         claimTokenRequired: false,
         selfRegistrationEnabled: false,
         selfRegistrationPinApplicable: false,
+        branding: { orgName: null, hasLogo: false, logoUrl: null },
       });
 
       assert.equal((await anon.login('nobody@example.com', 'wrong')).status, 401);

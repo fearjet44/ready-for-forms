@@ -265,6 +265,7 @@ for (const backend of batchBackends()) {
           claimTokenRequired: true,
           selfRegistrationEnabled: false,
           selfRegistrationPinApplicable: false,
+          branding: { orgName: null, hasLogo: false, logoUrl: null },
         });
 
         // Invalid token is rejected, valid token verifies & returns pre-fill email/name

@@ -1,11 +1,15 @@
+import { createHash } from 'node:crypto';
 import { GLOBAL_SCOPE, isDocumentScope, StorageError } from '../storage/serials.js';
 import { hasStages, resolveStages, STAGE_ROLES } from './stages.js';
 
 export const ORG_MAINTENANCE_SETTING_KEY = 'org.maintenance';
 export const ORG_STAGE_ROLES_SETTING_KEY = 'org.stage_roles';
 export const ORG_CREW_SETTING_KEY = 'org.crew';
+export const ORG_BRANDING_SETTING_KEY = 'org.branding';
 export const MAX_CREW_ENTRIES = 200;
 export const MAX_CREW_NAME_LENGTH = 60;
+export const MAX_ORG_LOGO_BYTES = 262_144;
+export const MAX_ORG_NAME_LENGTH = 80;
 export const MEL_CALENDAR_BASES = Object.freeze(['utc', 'local']);
 
 export function isValidIanaTimeZone(tz) {
@@ -401,4 +405,201 @@ export async function resolveTailPickList(repo = null) {
     tails.add(t.toUpperCase());
   }
   return [...tails].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Inspect raster image magic bytes for an organization logo.
+ * Returns the canonical MIME type or null when bytes are not PNG, JPEG, WebP, or GIF.
+ */
+export function detectLogoImageType(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  const head6 = buffer.length >= 6 ? buffer.subarray(0, 6).toString('ascii') : '';
+  if (head6 === 'GIF87a' || head6 === 'GIF89a') {
+    return 'image/gif';
+  }
+  return null;
+}
+
+/**
+ * Validate and decode a base64 raster logo data URL (`PNG`, `JPEG`, `WebP`, or `GIF`).
+ */
+export function parseOrgLogoDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string') {
+    throw new StorageError('Logo must be a valid PNG, JPEG, WebP, or GIF image', {
+      code: 'invalid_logo_image',
+      status: 400,
+    });
+  }
+  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl.trim());
+  if (!match) {
+    throw new StorageError('Logo must be a valid PNG, JPEG, WebP, or GIF image', {
+      code: 'invalid_logo_image',
+      status: 400,
+    });
+  }
+  const compactB64 = match[2].replace(/\s+/g, '');
+  if (!compactB64 || compactB64.length % 4 === 1 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(compactB64)) {
+    throw new StorageError('Logo must be a valid PNG, JPEG, WebP, or GIF image', {
+      code: 'invalid_logo_image',
+      status: 400,
+    });
+  }
+  const bytes = Buffer.from(compactB64, 'base64');
+  if (bytes.length === 0) {
+    throw new StorageError('Logo must be a valid PNG, JPEG, WebP, or GIF image', {
+      code: 'invalid_logo_image',
+      status: 400,
+    });
+  }
+  if (bytes.length > MAX_ORG_LOGO_BYTES) {
+    throw new StorageError(`Logo image exceeds maximum size of ${MAX_ORG_LOGO_BYTES} bytes`, {
+      code: 'logo_too_large',
+      status: 400,
+    });
+  }
+  const detectedType = detectLogoImageType(bytes);
+  if (!detectedType) {
+    throw new StorageError('Logo must be a valid PNG, JPEG, WebP, or GIF image', {
+      code: 'invalid_logo_image',
+      status: 400,
+    });
+  }
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return {
+    mimeType: detectedType,
+    base64: bytes.toString('base64'),
+    sha256,
+    byteLength: bytes.length,
+  };
+}
+
+/**
+ * Read organization display branding metadata (never includes raw logo bytes).
+ */
+export async function getOrgBrandingSettings(repo = null) {
+  const stored = repo ? await repo.getAppSetting(ORG_BRANDING_SETTING_KEY) : null;
+  const val = stored?.value && typeof stored.value === 'object' ? stored.value : {};
+  const orgName = typeof val.orgName === 'string' && val.orgName.trim() ? val.orgName.trim() : null;
+  const logoMimeType = typeof val.logoMimeType === 'string' && val.logoMimeType ? val.logoMimeType : null;
+  const logoBase64 = typeof val.logoBase64 === 'string' && val.logoBase64 ? val.logoBase64 : null;
+  const logoSha256 = typeof val.logoSha256 === 'string' && val.logoSha256 ? val.logoSha256 : null;
+  const hasLogo = Boolean(logoBase64 && logoMimeType && logoSha256);
+  return {
+    orgName,
+    hasLogo,
+    logoUrl: hasLogo ? `/api/org/logo?v=${logoSha256.slice(0, 12)}` : null,
+    logoMimeType: hasLogo ? logoMimeType : null,
+    logoSha256: hasLogo ? logoSha256 : null,
+    updatedAt: stored?.updatedAt ?? null,
+    updatedBy: stored?.updatedBy ?? null,
+  };
+}
+
+/**
+ * Read and verify raw organization logo image bytes for HTTP delivery.
+ */
+export async function getOrgLogoBinary(repo = null) {
+  if (!repo) return null;
+  const stored = await repo.getAppSetting(ORG_BRANDING_SETTING_KEY);
+  const val = stored?.value && typeof stored.value === 'object' ? stored.value : null;
+  if (!val?.logoBase64 || !val?.logoMimeType) return null;
+  const bytes = Buffer.from(String(val.logoBase64), 'base64');
+  const detectedType = detectLogoImageType(bytes);
+  if (!detectedType) return null;
+  const sha256 =
+    typeof val.logoSha256 === 'string' && val.logoSha256
+      ? val.logoSha256
+      : createHash('sha256').update(bytes).digest('hex');
+  return {
+    bytes,
+    mimeType: detectedType,
+    sha256,
+  };
+}
+
+/**
+ * Update organization display name and/or uploaded logo, appending a `settings.org_branding` audit entry.
+ */
+export async function updateOrgBrandingSettings(
+  repo,
+  { orgName, logoDataUrl, removeLogo = false, actorUserId = null } = {},
+) {
+  const stored = await repo.getAppSetting(ORG_BRANDING_SETTING_KEY);
+  const existing = stored?.value && typeof stored.value === 'object' ? stored.value : {};
+
+  let nextOrgName = typeof existing.orgName === 'string' && existing.orgName.trim() ? existing.orgName.trim() : null;
+  if (orgName !== undefined) {
+    if (orgName === null) {
+      nextOrgName = null;
+    } else {
+      const trimmed = String(orgName).trim();
+      if (trimmed.length > MAX_ORG_NAME_LENGTH) {
+        throw new StorageError(`Organization name must be at most ${MAX_ORG_NAME_LENGTH} characters`, {
+          code: 'invalid_org_name',
+          status: 400,
+        });
+      }
+      nextOrgName = trimmed || null;
+    }
+  }
+
+  let nextLogoMimeType = typeof existing.logoMimeType === 'string' && existing.logoMimeType ? existing.logoMimeType : null;
+  let nextLogoBase64 = typeof existing.logoBase64 === 'string' && existing.logoBase64 ? existing.logoBase64 : null;
+  let nextLogoSha256 = typeof existing.logoSha256 === 'string' && existing.logoSha256 ? existing.logoSha256 : null;
+
+  const removedLogo = Boolean(removeLogo === true || logoDataUrl === null);
+  if (removedLogo) {
+    nextLogoMimeType = null;
+    nextLogoBase64 = null;
+    nextLogoSha256 = null;
+  } else if (logoDataUrl !== undefined) {
+    const parsed = parseOrgLogoDataUrl(logoDataUrl);
+    nextLogoMimeType = parsed.mimeType;
+    nextLogoBase64 = parsed.base64;
+    nextLogoSha256 = parsed.sha256;
+  }
+
+  const nextValue = {
+    orgName: nextOrgName,
+    logoMimeType: nextLogoMimeType,
+    logoBase64: nextLogoBase64,
+    logoSha256: nextLogoSha256,
+  };
+  await repo.setAppSetting(ORG_BRANDING_SETTING_KEY, nextValue, { updatedBy: actorUserId });
+  await repo.appendAudit({
+    actorUserId,
+    action: 'settings.org_branding',
+    entityType: 'setting',
+    entityId: ORG_BRANDING_SETTING_KEY,
+    details: {
+      orgName: nextOrgName,
+      hasLogo: Boolean(nextLogoBase64),
+      logoSha256: nextLogoSha256,
+      removedLogo,
+    },
+  });
+  return getOrgBrandingSettings(repo);
 }

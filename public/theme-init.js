@@ -8,4 +8,13 @@
   document.documentElement.dataset.theme = theme;
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', colors[theme]);
+
+  var path = typeof location !== 'undefined' ? String(location.pathname || '') : '';
+  var sidebar = path === '/builder' || path.indexOf('/builder/') === 0 ? 'collapsed' : 'expanded';
+  if (sidebar === 'expanded') {
+    try {
+      if (localStorage.getItem('r4f-sidebar') === 'collapsed') sidebar = 'collapsed';
+    } catch {}
+  }
+  document.documentElement.dataset.sidebar = sidebar;
 })();

@@ -11,7 +11,7 @@ import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
 import { loadRegistry, resolveFormVersion } from './forms/registry.js';
-import { effectiveStageRoles, getOrgStageRoleOverrides } from './forms/org-settings.js';
+import { effectiveStageRoles, getOrgBrandingSettings, getOrgStageRoleOverrides } from './forms/org-settings.js';
 import { orgSettingsRoutes } from './forms/org-settings-routes.js';
 import { agentFormsRoutes } from './forms/agent-forms-routes.js';
 import { builderRoutes } from './forms/builder-routes.js';
@@ -187,6 +187,10 @@ export function createApp({
         const selfReg = auth && !setupRequired ? await auth.getSelfRegistrationSettings() : null;
         const selfRegistrationEnabled = Boolean(selfReg?.enabled);
         const selfRegistrationPinApplicable = Boolean(selfRegistrationEnabled && selfReg?.canSign);
+        const rawBranding = repo ? await getOrgBrandingSettings(repo) : null;
+        const branding = rawBranding
+          ? { orgName: rawBranding.orgName, hasLogo: rawBranding.hasLogo, logoUrl: rawBranding.logoUrl }
+          : { orgName: null, hasLogo: false, logoUrl: null };
         return json(200, {
           defaultTo: config.defaultTo,
           dryRun: config.dryRun,
@@ -195,6 +199,7 @@ export function createApp({
           setupRequired,
           selfRegistrationEnabled,
           selfRegistrationPinApplicable,
+          branding,
         });
       },
     ],

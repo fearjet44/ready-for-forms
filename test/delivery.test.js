@@ -134,16 +134,16 @@ describe('Delivery crypto, SSRF guard, UI logic, and UI hardening', () => {
   });
 
   it('hardens /delivery/index.html, /delivery/delivery.js, /vault/form.html, and /batch/index.html', async () => {
-    const [delivHtml, delivJs, formHtml, formJs, batchHtml, authJs] = await Promise.all([
+    const [delivHtml, delivJs, formHtml, formJs, batchHtml, navJs] = await Promise.all([
       readFile(new URL('../public/delivery/index.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/delivery/delivery.js', import.meta.url), 'utf8'),
       readFile(new URL('../public/vault/form.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/vault/form-control.js', import.meta.url), 'utf8'),
       readFile(new URL('../public/batch/index.html', import.meta.url), 'utf8'),
-      readFile(new URL('../public/auth.js', import.meta.url), 'utf8'),
+      readFile(new URL('../public/nav.js', import.meta.url), 'utf8'),
     ]);
 
-    assert.match(authJs, /\['Delivery',\s*'\/delivery\/'\]/);
+    assert.match(navJs, /id:\s*'delivery'[^}]*href:\s*'\/delivery\/'/);
     for (const html of [delivHtml, formHtml, batchHtml]) {
       assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
     }

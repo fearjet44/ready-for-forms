@@ -1,8 +1,15 @@
-import { mountThemeToggle } from '/theme.js';
+import { applyHeaderBranding, renderSidebarShell } from '/nav.js';
 
 export const CSRF_HEADERS = Object.freeze({ 'X-R4F-CSRF': '1' });
 
 let latestFeatures = null;
+let latestBranding = null;
+
+export function getLatestBranding() {
+  return latestBranding;
+}
+
+export { applyHeaderBranding };
 
 export function redirectToLogin() {
   const next = location.pathname + location.search + location.hash;
@@ -21,6 +28,9 @@ export async function fetchAuthState() {
     const data = await res.json();
     if (data && data.features && typeof data.features === 'object') {
       latestFeatures = data.features;
+    }
+    if (data && data.branding && typeof data.branding === 'object') {
+      latestBranding = data.branding;
     }
     return data;
   } catch {
@@ -63,52 +73,15 @@ export async function authFetch(url, options = {}) {
 
 export function renderNav(user, headerEl = document.querySelector('header.top'), opts = {}) {
   if (!headerEl || !user) return;
-  let nav = headerEl.querySelector('.nav-group');
-  if (!nav) {
-    nav = document.createElement('nav');
-    nav.className = 'nav-group';
-    headerEl.append(nav);
-  }
-  nav.replaceChildren();
-
-  const features = opts.features ?? latestFeatures;
-  const links = [['Forms', '/']];
-  if (features?.batch !== false) links.push(['Batch', '/batch/']);
-  links.push(['Records', '/records/']);
-  if (features?.logbook !== false) links.push(['Logbook', '/logbook/']);
-  if (user.role !== 'viewer') links.push(['Guest Links', '/guest-links/']);
-  links.push(['Account', '/account.html']);
-  if (user.role === 'admin') {
-    links.push(
-      ['Vault', '/vault/'],
-      ['Delivery', '/delivery/'],
-      ['Builder', '/builder/'],
-      ['Configure', '/configure/'],
-      ['Admin', '/admin/'],
-    );
-  }
-
-  for (const [label, href] of links) {
-    const a = document.createElement('a');
-    a.className = 'nav-link';
-    a.href = href;
-    a.textContent = label;
-    if (href === '/' ? location.pathname === '/' || location.pathname === '/index.html' : location.pathname.startsWith(href)) {
-      a.classList.add('active');
-    }
-    nav.append(a);
-  }
-
-  const who = document.createElement('span');
-  who.className = 'user-pill';
-  who.textContent = `${user.displayName} · ${String(user.role || '').toUpperCase()}`;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'nav-signout';
-  btn.textContent = 'Sign out';
-  btn.addEventListener('click', signOut);
-
-  nav.append(who, btn);
-  mountThemeToggle(headerEl);
+  renderSidebarShell({
+    user,
+    headerEl,
+    features: opts.features ?? latestFeatures,
+    branding: opts.branding ?? latestBranding,
+    authFetch,
+    onSignOut: signOut,
+    onBrandingUpdated: (nextBranding) => {
+      latestBranding = nextBranding || null;
+    },
+  });
 }

@@ -51,15 +51,15 @@ function mxReportValues(overrides = {}) {
 
 describe('Vault & Per-Form Control UI hardening and pure logic helpers', () => {
   it('hardens /vault/index.html, /vault/form.html, /vault/vault.js, and /vault/form-control.js', async () => {
-    const [vaultHtml, vaultJs, formHtml, formJs, authJs] = await Promise.all([
+    const [vaultHtml, vaultJs, formHtml, formJs, navJs] = await Promise.all([
       readFile(new URL('../public/vault/index.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/vault/vault.js', import.meta.url), 'utf8'),
       readFile(new URL('../public/vault/form.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/vault/form-control.js', import.meta.url), 'utf8'),
-      readFile(new URL('../public/auth.js', import.meta.url), 'utf8'),
+      readFile(new URL('../public/nav.js', import.meta.url), 'utf8'),
     ]);
 
-    assert.match(authJs, /\['Vault',\s*'\/vault\/'\]/);
+    assert.match(navJs, /id:\s*'vault'[^}]*href:\s*'\/vault\/'/);
 
     for (const html of [vaultHtml, formHtml]) {
       assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);

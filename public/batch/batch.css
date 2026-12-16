@@ -102,7 +102,10 @@ a.button-link:hover { border-color: var(--accent); }
 
 /* Full-screen Dark Cockpit Light-Table Queue (high contrast in both Day and Night themes) */
 body.queue-open { overflow: hidden; }
+body.queue-open.has-sidebar { padding-left: 0 !important; }
 body.queue-open > header.top,
+body.queue-open > aside.app-sidebar,
+body.queue-open > .sidebar-backdrop,
 body.queue-open > main { display: none; }
 
 .queue {

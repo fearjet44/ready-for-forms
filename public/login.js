@@ -1,4 +1,4 @@
-import { CSRF_HEADERS, signOut } from '/auth.js';
+import { CSRF_HEADERS, applyHeaderBranding, signOut } from '/auth.js';
 import { safeNextUrl } from '/logic.js';
 import {
   validateClaimStepCreds,
@@ -549,6 +549,7 @@ async function init() {
   try {
     const res = await fetch('/api/auth/me', { cache: 'no-store' });
     const me = await res.json();
+    if (me.branding) applyHeaderBranding(me.branding);
     if (me.authenticated) {
       location.replace(nextUrl);
       return;

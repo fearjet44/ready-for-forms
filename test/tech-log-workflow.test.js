@@ -216,17 +216,17 @@ describe('Tech Log Form 1 workflow unit checks (schema, cross-field validation, 
   });
 
   it('hardens /logbook/, /configure/ crew controls, and /fill.html workflow bindings', async () => {
-    const [logHtml, logJs, cfgHtml, cfgJs, fillHtml, fillJs, authJs] = await Promise.all([
+    const [logHtml, logJs, cfgHtml, cfgJs, fillHtml, fillJs, navJs] = await Promise.all([
       readFile(new URL('../public/logbook/index.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/logbook/logbook.js', import.meta.url), 'utf8'),
       readFile(new URL('../public/configure/index.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/configure/configure.js', import.meta.url), 'utf8'),
       readFile(new URL('../public/fill.html', import.meta.url), 'utf8'),
       readFile(new URL('../public/fill.js', import.meta.url), 'utf8'),
-      readFile(new URL('../public/auth.js', import.meta.url), 'utf8'),
+      readFile(new URL('../public/nav.js', import.meta.url), 'utf8'),
     ]);
 
-    assert.match(authJs, /\['Logbook',\s*'\/logbook\/'\]/);
+    assert.match(navJs, /id:\s*'logbook'[^}]*href:\s*'\/logbook\/'/);
     assert.doesNotMatch(logHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
     assert.match(logHtml, /<script type="module" src="\/logbook\/logbook\.js"><\/script>/);
     assert.doesNotMatch(logJs, /(?:window\.)?(?:prompt|alert|confirm)\s*\(/);

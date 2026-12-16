@@ -116,9 +116,9 @@ describe('P0 onboarding wizard pure logic & HTML/JS contracts (#63, #58)', () =>
 
     const indexHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
     assert.match(indexHtml, /<section id="batchSection"[^>]*\bhidden\b/);
-    const authJs = await readFile(new URL('../public/auth.js', import.meta.url), 'utf8');
-    assert.match(authJs, /features\?\.batch !== false/);
-    assert.match(authJs, /features\?\.logbook !== false/);
+    const navJs = await readFile(new URL('../public/nav.js', import.meta.url), 'utf8');
+    assert.match(navJs, /features\?\.batch !== false/);
+    assert.match(navJs, /features\?\.logbook !== false/);
   });
 });
 

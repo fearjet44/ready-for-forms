@@ -112,6 +112,7 @@ test('server: config endpoint, session gate, PDF returned for download', async (
       setupRequired: false,
       selfRegistrationEnabled: false,
       selfRegistrationPinApplicable: false,
+      branding: { orgName: null, hasLogo: false, logoUrl: null },
     });
     assert.equal((await fetch(u + SUBMIT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toBody(sample())) })).status, 401);
     const j = await (await client.post(SUBMIT, toBody(sample()))).json();

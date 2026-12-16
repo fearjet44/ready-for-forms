@@ -1,4 +1,5 @@
 import { json } from '../http.js';
+import { getOrgBrandingSettings } from '../forms/org-settings.js';
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { API_TOKEN_SCOPES, hashToken } from './crypto.js';
 import { SESSION_COOKIE } from './service.js';
@@ -34,6 +35,10 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
       /^\/api\/auth\/me$/,
       async ({ req }) => {
         if (!authService) return json(503, { error: 'Authentication requires a database' });
+        const rawBranding = repo ? await getOrgBrandingSettings(repo) : null;
+        const branding = rawBranding
+          ? { orgName: rawBranding.orgName, hasLogo: rawBranding.hasLogo, logoUrl: rawBranding.logoUrl }
+          : { orgName: null, hasLogo: false, logoUrl: null };
         const mfaConfigured = authService.isMfaConfigured();
         const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
         if (!auth) {
@@ -48,6 +53,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             claimTokenRequired: await authService.isClaimTokenRequired(),
             selfRegistrationEnabled,
             selfRegistrationPinApplicable,
+            branding,
           });
         }
         if (auth.mfaPending) {
@@ -58,6 +64,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             mfaVerified: false,
             mfaConfigured,
             user: auth.user,
+            branding,
           });
         }
         const remainingRecoveryCodes =
@@ -94,6 +101,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
           batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
           features: { logbook: logbookEnabled, batch: batchEnabled },
+          branding,
         });
       },
     ],

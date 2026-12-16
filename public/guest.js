@@ -11,6 +11,7 @@ import {
   wholeNumberOk,
 } from '/logic.js';
 import { SIGNATURE_IMAGE_ACCEPT, drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
+import { applyHeaderBranding } from '/nav.js';
 import { mountThemeToggle } from '/theme.js';
 
 const $ = (id) => document.getElementById(id);
@@ -539,6 +540,10 @@ for (const id of ['guestSignerName', 'guestEmailCode', 'guestIntentConfirm']) {
 
 async function init() {
   mountThemeToggle(document.querySelector('header.top'));
+  fetch('/api/config', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((c) => c?.branding && applyHeaderBranding(c.branding))
+    .catch(() => {});
   if (!token) {
     showTerminal(404, { code: 'invalid_invite', error: 'No signing token found in this link.' });
     return;
