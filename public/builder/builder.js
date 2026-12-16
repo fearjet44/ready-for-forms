@@ -205,17 +205,21 @@ function switchTab(tab) {
 
 function openModal(modalId) {
   const m = $(modalId);
-  if (m) {
-    m.hidden = false;
-    m.removeAttribute('aria-hidden');
+  if (!m) return;
+  if (typeof m.showModal === 'function') {
+    if (!m.open) m.showModal();
+  } else {
+    m.setAttribute('open', '');
   }
 }
 
 function closeModal(modalId) {
   const m = $(modalId);
-  if (m) {
-    m.hidden = true;
-    m.setAttribute('aria-hidden', 'true');
+  if (!m) return;
+  if (typeof m.close === 'function') {
+    if (m.open) m.close();
+  } else {
+    m.removeAttribute('open');
   }
 }
 
@@ -1780,6 +1784,22 @@ $('confirmModalCancelBtn').addEventListener('click', () => {
   state.pendingConfirm = null;
   closeModal('confirmModal');
 });
+
+for (const modalId of ['blankFormModal', 'uploadFormModal', 'replacePdfModal', 'arrayModal', 'confirmModal']) {
+  const dlg = $(modalId);
+  if (!dlg) continue;
+  dlg.addEventListener('cancel', (ev) => {
+    ev.preventDefault();
+    if (modalId === 'confirmModal') state.pendingConfirm = null;
+    closeModal(modalId);
+  });
+  dlg.addEventListener('click', (ev) => {
+    if (ev.target === dlg) {
+      if (modalId === 'confirmModal') state.pendingConfirm = null;
+      closeModal(modalId);
+    }
+  });
+}
 
 $('confirmModalForm').addEventListener('submit', (ev) => {
   ev.preventDefault();

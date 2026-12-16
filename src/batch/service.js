@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import { decodePngDataUrl } from '../forms/values.js';
-import { DOCUMENT_SCOPES } from '../storage/serials.js';
+import { DOCUMENT_SCOPES, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
 import { manifestCsv } from './manifest.js';
 import { detectSignaturePlacement } from './detect.js';
@@ -11,7 +11,7 @@ import { normalizePlacement, samePlacement } from './placement.js';
 
 export const BATCH_SCOPE = 'DA';
 export const BATCH_SIGNING_INTENT =
-  'I intend to sign these duty assignment letters and attest that my signature is authentic.';
+  'I intend to sign these batch documents and attest that my signature is authentic.';
 const MAX_SIGNATURE_BYTES = 400_000;
 const STAMP_FAILED = 'PDF stamp failed after issue';
 const SAVE_FAILED = 'Saving the signed PDF failed after issue';
@@ -20,14 +20,79 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, expose: true, ...extra });
 
 /**
- * Duty-assignment batch signing. Every PDF and signature lives in the repository (Postgres in
- * production), so a restart never loses a batch. Serials come from the DA document scope via the
- * same transactional allocator as the Tech Log, and are issued only by sign().
+ * Resolve batch serial scope + prefix settings from request overrides and configured defaults.
+ * When a caller provides only `serialPrefix` (e.g. `DOC-`), derives an uppercase scope key (`DOC`)
+ * so each distinct batch prefix has its own isolated serial sequence.
+ */
+export function resolveBatchSerialConfig({ serialScope, serialPrefix, serialPadding, defaults = {} } = {}) {
+  const defaultScope = defaults.serialScope || BATCH_SCOPE;
+  const fallbackSettings = DOCUMENT_SCOPES[defaultScope] || { prefix: `${defaultScope}-`, padding: 4, startNumber: 1 };
+  const defaultPrefix = defaults.serialPrefix ?? fallbackSettings.prefix;
+  const defaultPadding = defaults.serialPadding ?? fallbackSettings.padding;
+
+  const hasPrefix = serialPrefix !== undefined && serialPrefix !== null && String(serialPrefix).trim() !== '';
+  const hasScope = serialScope !== undefined && serialScope !== null && String(serialScope).trim() !== '';
+
+  let prefix = defaultPrefix;
+  if (hasPrefix) {
+    try {
+      prefix = validateScopeSettings({ prefix: String(serialPrefix).trim(), padding: defaultPadding, startNumber: 1 }).prefix;
+    } catch (err) {
+      throw httpError(400, err.message || 'Invalid serial prefix', { code: err.code || 'invalid_prefix' });
+    }
+  }
+
+  let scopeInput = hasScope ? String(serialScope).trim() : '';
+  if (!scopeInput && hasPrefix) {
+    if (prefix === defaultPrefix) {
+      scopeInput = defaultScope;
+    } else {
+      const derived = prefix
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]+/g, '')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 10);
+      scopeInput = /^[A-Z0-9-]{1,10}$/.test(derived) ? derived : defaultScope;
+    }
+  }
+
+  let scope = defaultScope;
+  if (scopeInput) {
+    try {
+      scope = normalizeScope(scopeInput);
+    } catch (err) {
+      throw httpError(400, err.message || 'Invalid serial scope', { code: err.code || 'invalid_scope' });
+    }
+    if (scope === 'global' || scope.includes(':')) {
+      throw httpError(400, 'Batch serial scope must be a short uppercase prefix code (e.g. DA or DOC)', { code: 'invalid_scope' });
+    }
+  }
+
+  if (!hasPrefix && scope !== defaultScope) {
+    prefix = DOCUMENT_SCOPES[scope]?.prefix || `${scope}-`;
+  }
+
+  let padding = defaultPadding;
+  if (serialPadding !== undefined && serialPadding !== null && String(serialPadding).trim() !== '') {
+    const parsedPad = Number(serialPadding);
+    if (!Number.isInteger(parsedPad) || parsedPad < 0 || parsedPad > 12) {
+      throw httpError(400, 'Serial padding must be an integer between 0 and 12', { code: 'invalid_padding' });
+    }
+    padding = parsedPad;
+  }
+
+  return { scope, prefix, padding, startNumber: 1 };
+}
+
+/**
+ * Batch signing. Every PDF and signature lives in the repository (Postgres in
+ * production), so a restart never loses a batch. Serials come from the batch's configured
+ * document scope via the same transactional allocator as the Tech Log, and are issued only by sign().
  *
  * `stamp` is injectable so tests can make stamping fail after a serial was issued.
  */
-export function createBatchService({ repo, limits, deliveryService = null, logger = console, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
-  const scope = { scope: BATCH_SCOPE, ...DOCUMENT_SCOPES[BATCH_SCOPE] };
+export function createBatchService({ repo, limits = {}, deliveryService = null, logger = console, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
+  const defaultSerial = resolveBatchSerialConfig({ defaults: limits });
 
   async function batchOr404(batchId) {
     const batch = await repo.getBatch(batchId);
@@ -64,8 +129,23 @@ export function createBatchService({ repo, limits, deliveryService = null, logge
   return {
     limits,
 
-    async createBatch({ timezone, actorUserId = null, via = null } = {}) {
-      return repo.createBatch({ serialScope: BATCH_SCOPE, timezone: validTimeZone(timezone) ? timezone : 'UTC', createdBy: actorUserId, via });
+    async createBatch({ timezone, serialScope, serialPrefix, actorUserId = null, via = null } = {}) {
+      const resolved = resolveBatchSerialConfig({ serialScope, serialPrefix, defaults: limits });
+      if (repo.ensureSerialScope && (serialScope || serialPrefix || resolved.prefix !== `${resolved.scope}-`)) {
+        await repo.ensureSerialScope({
+          scope: resolved.scope,
+          prefix: resolved.prefix,
+          padding: resolved.padding,
+          startNumber: resolved.startNumber,
+          actorUserId,
+        });
+      }
+      return repo.createBatch({
+        serialScope: resolved.scope,
+        timezone: validTimeZone(timezone) ? timezone : 'UTC',
+        createdBy: actorUserId,
+        via,
+      });
     },
 
     listBatches: () => repo.listBatches({ limit: 50 }),
@@ -251,10 +331,15 @@ export function createBatchService({ repo, limits, deliveryService = null, logge
         throw httpError(422, 'This PDF could not be stamped. No serial was used. Export it to PDF again and re-upload it.');
       }
 
+      const batchScope = batch.serialScope || defaultSerial.scope;
+      const scopeDefaults =
+        batchScope === defaultSerial.scope
+          ? defaultSerial
+          : { scope: batchScope, ...(DOCUMENT_SCOPES[batchScope] || { prefix: `${batchScope}-`, padding: defaultSerial.padding, startNumber: 1 }) };
       const now = clock();
       const claim = await repo.claimDocumentSerial({
         documentId: doc.id,
-        ...scope,
+        ...scopeDefaults,
         claimedAt: now.toISOString(),
         staleBefore: new Date(now.getTime() - staleMs).toISOString(),
         issuedBy: actorUserId,
@@ -304,7 +389,8 @@ export function createBatchService({ repo, limits, deliveryService = null, logge
         if (s.status === 'void' && ids.has(s.batchDocumentId)) voided.set(s.batchDocumentId, [...(voided.get(s.batchDocumentId) || []), s.formatted]);
       }
       const signed = documents.filter((d) => d.status === 'signed');
-      const filename = `DA-batch-${batch.id}-${signedDate(clock(), batch.timezone)}.zip`;
+      const scopeLabel = batch.serialScope || defaultSerial.scope;
+      const filename = `${scopeLabel}-batch-${batch.id}-${signedDate(clock(), batch.timezone)}.zip`;
 
       async function* chunks() {
         const zip = createZipWriter();

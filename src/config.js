@@ -1,5 +1,6 @@
 import { parseMfaKey } from './auth/mfa.js';
 import { SELF_REGISTRATION_ROLES } from './storage/repository.js';
+import { validateScopeSettings } from './storage/serials.js';
 
 export { SELF_REGISTRATION_ROLES };
 
@@ -39,7 +40,9 @@ export function loadAuthConfig(env = process.env) {
     mfaIssuer: String(env.MFA_ISSUER || '').trim() || 'Ready 4 Forms',
     mfaPendingMinutes: positive(env.MFA_PENDING_MINUTES, 10),
     passwordResetMinutes: Math.min(Math.max(Math.floor(positive(env.PASSWORD_RESET_MINUTES, 30)), 5), 120),
+    claimLinkHours: Math.min(Math.max(Math.floor(positive(env.ADMIN_CLAIM_LINK_HOURS, 72)), 1), 720),
     claimToken: String(env.ADMIN_CLAIM_TOKEN ?? '').trim(),
+    welcomeName: String(env.ADMIN_NAME || '').trim(),
     selfRegistrationEnabled: parseBool(env.SELF_REGISTRATION_ENABLED, false),
     selfRegistrationDefaultRole: selfRegRoleValid ? rawSelfRegRole : 'viewer',
     selfRegistrationDefaultRoleInvalid: Boolean(rawSelfRegRole && !selfRegRoleValid),
@@ -57,12 +60,29 @@ export function loadAuthConfig(env = process.env) {
  */
 export function loadBatchConfig(env = process.env) {
   const explicitRaw = String(env.BATCH_SIGNING_ENABLED ?? '').trim();
+  const rawScope = String(env.BATCH_SERIAL_SCOPE ?? '').trim().toUpperCase();
+  const serialScope = /^[A-Z0-9-]{1,10}$/.test(rawScope) ? rawScope : 'DA';
+  const rawPrefix = env.BATCH_SERIAL_PREFIX;
+  let serialPrefix = `${serialScope}-`;
+  if (rawPrefix !== undefined && rawPrefix !== null && String(rawPrefix).trim() !== '') {
+    try {
+      serialPrefix = validateScopeSettings({ prefix: String(rawPrefix).trim(), padding: 4, startNumber: 1 }).prefix;
+    } catch {
+      serialPrefix = `${serialScope}-`;
+    }
+  }
+  const rawPad = env.BATCH_SERIAL_PADDING;
+  const padNum = rawPad !== undefined && String(rawPad).trim() !== '' ? Number(rawPad) : 4;
+  const serialPadding = Number.isInteger(padNum) && padNum >= 0 && padNum <= 12 ? padNum : 4;
   return {
     enabled: true,
     explicitEnabled: explicitRaw ? parseBool(explicitRaw, null) : null,
     maxFiles: Math.floor(positive(env.BATCH_MAX_FILES, 50)),
     maxFileBytes: Math.round(positive(env.BATCH_MAX_FILE_MB, 5) * 1_048_576),
     maxTotalBytes: Math.round(positive(env.BATCH_MAX_TOTAL_MB, 50) * 1_048_576),
+    serialScope,
+    serialPrefix,
+    serialPadding,
   };
 }
 

@@ -379,7 +379,7 @@
       </section>
     </main>
 
-    <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" hidden>
+    <dialog class="gate" id="voidSerialModal" aria-labelledby="voidModalTitle">
       <div class="card">
         <div class="micro">Irreversible Serial Control</div>
         <h2 id="voidModalTitle">Void Serial</h2>
@@ -401,9 +401,9 @@
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
 
-    <div class="gate" id="vaultConfirmModal" role="dialog" aria-modal="true" aria-labelledby="vaultModalTitle" hidden>
+    <dialog class="gate" id="vaultConfirmModal" aria-labelledby="vaultModalTitle">
       <div class="card">
         <div class="micro">Linked Form Dependency</div>
         <h2 id="vaultModalTitle">Confirm Form Action</h2>
@@ -416,7 +416,7 @@
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
 
     <script type="module" src="/vault/form-control.js"></script>
   </body>

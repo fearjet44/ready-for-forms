@@ -57,7 +57,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
   const setClaimToken = (token) => {
     activeClaimToken = String(token || '').trim();
   };
-  const isClaimTokenRequired = () => Boolean(activeClaimToken);
+  const isClaimTokenRequired = async () => Boolean(activeClaimToken) || Boolean(await repo.hasAnyAdminClaimToken());
   const isMfaConfigured = () => Boolean(config.auth?.mfaKey);
   const requireMfaKey = () => {
     if (!config.auth?.mfaKey) {
@@ -552,8 +552,22 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     if (!(await setupRequired())) {
       throw httpError(409, 'Administrator seat has already been claimed', 'already_claimed');
     }
-    if (isClaimTokenRequired() && !eq(String(claimToken ?? '').trim(), activeClaimToken)) {
-      throw httpError(403, 'Invalid or missing setup code', 'invalid_claim_token');
+    const trimmed = String(claimToken ?? '').trim();
+    if (activeClaimToken && eq(trimmed, activeClaimToken)) {
+      return { ok: true };
+    }
+    if (trimmed) {
+      const dbToken = await repo.getActiveAdminClaimTokenByHash(hashToken(trimmed), clock().toISOString());
+      if (dbToken) {
+        return {
+          ok: true,
+          email: dbToken.recipientEmail,
+          displayName: dbToken.recipientName || '',
+        };
+      }
+    }
+    if (await isClaimTokenRequired()) {
+      throw httpError(403, 'Setup link or code is invalid or has expired', 'invalid_claim_token');
     }
     return { ok: true };
   }
@@ -640,7 +654,11 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
   }
 
   async function claimInitialAdmin({ email, displayName, password, pin, claimToken, userAgent = null, ipAddress = null } = {}) {
-    if (isClaimTokenRequired() && !eq(String(claimToken ?? '').trim(), activeClaimToken)) {
+    const trimmed = String(claimToken ?? '').trim();
+    const envMatches = Boolean(activeClaimToken && eq(trimmed, activeClaimToken));
+    const dbRequired = await repo.hasAnyAdminClaimToken();
+    const requireDbToken = (Boolean(activeClaimToken) || dbRequired) && !envMatches;
+    if (requireDbToken && !trimmed) {
       throw httpError(403, 'Invalid or missing setup code', 'invalid_claim_token');
     }
     const cleanEmail = String(email ?? '').trim();
@@ -656,7 +674,15 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       pinHash = await hashPin(pin);
     }
     const passwordHash = await hashPassword(password);
-    const user = await repo.claimInitialAdmin({ email: cleanEmail, displayName: cleanName, passwordHash, pinHash });
+    const nowIso = clock().toISOString();
+    const user = await repo.claimInitialAdmin({
+      email: cleanEmail,
+      displayName: cleanName,
+      passwordHash,
+      pinHash,
+      claimTokenSha256: requireDbToken ? hashToken(trimmed) : null,
+      nowIso,
+    });
     activeClaimToken = '';
 
     const now = clock();

@@ -74,14 +74,24 @@ function openAdminModal(mode, user, triggerEl = null) {
   $('adminModalSubmitBtn').textContent = isPw ? 'Save password' : 'Save PIN';
   $('adminModalSubmitBtn').disabled = false;
   $('adminModalClearPinBtn').disabled = false;
-  $('adminModal').hidden = false;
+  const dlg = $('adminModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   $(isPw ? 'modalPassword' : 'modalPin').focus?.();
 }
 
 function closeAdminModal({ restoreFocus = true } = {}) {
   const prev = modalState?.triggerEl;
   modalState = null;
-  $('adminModal').hidden = true;
+  const dlg = $('adminModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   $('adminModalForm').reset();
   clearFieldInvalid('modalPassword');
   clearFieldInvalid('modalPin');
@@ -173,6 +183,7 @@ function renderUsers(users) {
   for (const u of users) {
     const tr = document.createElement('tr');
     const roleSelect = document.createElement('select');
+    roleSelect.setAttribute('aria-label', `Role for ${u.displayName || u.email}`);
     for (const r of ['pilot', 'mechanic', 'viewer', 'admin']) {
       const opt = document.createElement('option');
       opt.value = r;
@@ -861,10 +872,11 @@ $('adminModalClearPinBtn').addEventListener('click', async () => {
 
 $('adminModalCancelBtn').addEventListener('click', () => closeAdminModal());
 $('adminModal').addEventListener('click', (e) => {
-  if (e.target === $('adminModal')) closeAdminModal();
+  if (e.target === $('adminModal') && !modalState?.busy) closeAdminModal();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && modalState && !$('adminModal').hidden) closeAdminModal();
+$('adminModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (modalState && !modalState.busy) closeAdminModal();
 });
 
 async function init() {

@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
+import { sendAdminWelcomeEmail } from './welcome.js';
 
 /**
  * Create the initial admin user on boot when no users exist yet and ADMIN_EMAIL + ADMIN_PASSWORD
  * are provided in environment config. Once any user exists, these variables are ignored.
- * If no bootstrap credentials are set and ADMIN_CLAIM_TOKEN=auto, generate a one-time claim token.
+ * If ADMIN_EMAIL is set without ADMIN_PASSWORD (and PUBLIC_URL + live mail are ready), send one
+ * single-use expiring welcome claim link email across restarts/redeploys.
+ * Otherwise, if ADMIN_CLAIM_TOKEN=auto is set, generate a one-time claim token.
  */
-export async function bootstrapAdminIfEmpty({ repo, authService, config, logger = console }) {
+export async function bootstrapAdminIfEmpty({ repo, authService, config, logger = console, send = null, clock = () => new Date() }) {
   if ((await repo.countUsers()) > 0) return null;
 
   const boot = config.auth?.bootstrapAdmin || {};
@@ -25,6 +28,30 @@ export async function bootstrapAdminIfEmpty({ repo, authService, config, logger 
     });
     logger.log?.(`[ready-for-forms] bootstrapped initial admin user (${user.email})`);
     return user;
+  }
+
+  if (email && !password) {
+    if (await repo.hasSentAdminClaimToken?.()) {
+      logger.log?.('[ready-for-forms] admin welcome email already sent; skipping first-boot send');
+      return { alreadySent: true };
+    }
+    const mailReady = Boolean(send) || (!config.dryRun && !(config.missing && config.missing.length > 0));
+    if (mailReady && config.delivery?.publicUrl) {
+      const res = await sendAdminWelcomeEmail({
+        repo,
+        config,
+        email,
+        displayName: config.auth?.welcomeName || '',
+        reason: 'first_boot',
+        isResend: false,
+        send,
+        clock,
+        logger,
+      });
+      if (res.sent) {
+        return { welcomeSent: true, recipient: res.recipient, expiresAt: res.expiresAt };
+      }
+    }
   }
 
   if (String(config.auth?.claimToken || '').toLowerCase() === 'auto') {

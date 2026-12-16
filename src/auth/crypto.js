@@ -61,6 +61,7 @@ export const verifyPin = (pin, stored) => verifySecret(pin, stored);
 
 export const generateSessionToken = () => crypto.randomBytes(32).toString('base64url');
 export const generatePasswordResetToken = () => crypto.randomBytes(32).toString('base64url');
+export const generateClaimLinkToken = () => crypto.randomBytes(32).toString('base64url');
 export const generateApiToken = () => `r4f_${crypto.randomBytes(32).toString('base64url')}`;
 export const apiTokenPrefix = (token) => String(token || '').slice(0, 12);
 export const generateAgentInviteCode = () => `r4fi_${crypto.randomBytes(24).toString('base64url')}`;

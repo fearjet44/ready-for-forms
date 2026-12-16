@@ -244,14 +244,24 @@ function openVoidModal(serialObj, triggerEl = null) {
   $('voidModalDesc').textContent = parts.join(' ');
   $('voidModalSubmitBtn').disabled = false;
   $('voidModalCancelBtn').disabled = false;
-  $('voidSerialModal').hidden = false;
+  const dlg = $('voidSerialModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   $('voidReason').focus?.();
 }
 
 function closeVoidModal({ restoreFocus = true } = {}) {
   const prev = voidModalState?.triggerEl;
   voidModalState = null;
-  $('voidSerialModal').hidden = true;
+  const dlg = $('voidSerialModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   $('voidModalForm').reset();
   clearFieldInvalid('voidReason');
   setMsg($('voidModalMsg'), '', '');
@@ -484,10 +494,9 @@ $('voidModalCancelBtn').addEventListener('click', () => closeVoidModal());
 $('voidSerialModal').addEventListener('click', (e) => {
   if (e.target === $('voidSerialModal') && !voidModalState?.busy) closeVoidModal();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && voidModalState && !voidModalState.busy && !$('voidSerialModal').hidden) {
-    closeVoidModal();
-  }
+$('voidSerialModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (voidModalState && !voidModalState.busy) closeVoidModal();
 });
 
 $('melBasisUtc').addEventListener('change', syncMelTimeZoneEnabled);

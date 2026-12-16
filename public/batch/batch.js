@@ -24,6 +24,7 @@ const state = {
   user: null,
   batchPinVerified: false,
   signingIntent: '',
+  defaultSerialPrefix: 'DA-',
   perLetterPin: false,
   batch: null,
   documents: [],
@@ -129,7 +130,10 @@ const batchSummary = (b) =>
 $('newBatch').addEventListener('click', async () => {
   $('newBatch').disabled = true;
   try {
-    const { batch } = await apiJson('POST', '/api/batch/batches', { json: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+    const serialPrefix = $('batchSerialPrefix')?.value?.trim() || state.defaultSerialPrefix;
+    const { batch } = await apiJson('POST', '/api/batch/batches', {
+      json: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, serialPrefix },
+    });
     location.hash = `#/b/${batch.id}`;
   } catch (err) {
     fail(err);
@@ -149,7 +153,7 @@ async function showSetup(id) {
   state.batch = batch;
   state.documents = documents;
   $('setupTitle').textContent = `Batch ${id}`;
-  $('setupHeading').textContent = `Batch ${id}`;
+  $('setupHeading').textContent = batch.serialScope ? `Batch ${id} · ${batch.serialScope}` : `Batch ${id}`;
   renderFiles();
   await loadProfiles();
   if (batch.signerName) $('signerName').value = batch.signerName;
@@ -741,7 +745,12 @@ let pinGateResolve = null;
 let pinGateMode = 'sitting';
 
 function closePinGate(result = null) {
-  $('pinGate').hidden = true;
+  const dlg = $('pinGate');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   $('batchPinInput').value = '';
   msg($('batchPinMsg'), '');
   const resolve = pinGateResolve;
@@ -754,18 +763,30 @@ function promptPinGate({ mode = 'sitting', initialError = '' } = {}) {
   $('pinGateTitle').textContent = mode === 'per-letter' ? 'Confirm PIN for this letter' : 'Unlock batch signing sitting';
   $('batchPinSubmit').textContent = mode === 'per-letter' ? 'Verify & sign' : 'Unlock & sign';
   $('batchIntentText').textContent =
-    state.signingIntent || 'I intend to sign these duty assignment letters and attest that my signature is authentic.';
+    state.signingIntent || 'I intend to sign these batch documents and attest that my signature is authentic.';
   $('batchIntentConfirm').checked = false;
   $('batchPinInput').value = '';
   $('batchPinHint').hidden = Boolean(state.user?.hasPin);
   msg($('batchPinMsg'), initialError);
-  $('pinGate').hidden = false;
+  const dlg = $('pinGate');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   $('batchPinInput').focus();
   return new Promise((resolve) => {
     pinGateResolve = resolve;
   });
 }
 
+$('pinGate').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (!$('batchPinSubmit').disabled) closePinGate(null);
+});
+$('pinGate').addEventListener('click', (e) => {
+  if (e.target === $('pinGate') && !$('batchPinSubmit').disabled) closePinGate(null);
+});
 $('batchPinCancel').addEventListener('click', () => closePinGate(null));
 
 $('pinGateForm').addEventListener('submit', async (e) => {
@@ -846,6 +867,10 @@ window.addEventListener('resize', () => {
     state.user = session.user || user;
     state.batchPinVerified = Boolean(session.batchPinVerified);
     state.signingIntent = session.signingIntent || '';
+    state.defaultSerialPrefix = session.defaultSerialPrefix || 'DA-';
+    if ($('batchSerialPrefix') && !$('batchSerialPrefix').value.trim()) {
+      $('batchSerialPrefix').value = state.defaultSerialPrefix;
+    }
     route();
   } catch (err) {
     if (!err.locked) msg($('setupMsg'), 'Cannot reach the server – check the connection and try again.');

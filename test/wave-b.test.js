@@ -61,7 +61,8 @@ describe('Wave B pure helpers & Builder UI contracts (#49)', () => {
     const html = await readFile(new URL('../public/builder/index.html', import.meta.url), 'utf8');
     const js = await readFile(new URL('../public/builder/builder.js', import.meta.url), 'utf8');
     assert.match(html, /id="newBlankFormBtn"/);
-    assert.match(html, /id="blankFormModal"[^>]*aria-hidden="true"[^>]*hidden/);
+    assert.match(html, /<dialog[^>]*id="blankFormModal"[^>]*aria-labelledby="blankModalTitle"/);
+    assert.doesNotMatch(html, /<dialog[^>]*id="blankFormModal"[^>]*\bopen\b/);
     assert.match(html, /id="savePublishFormBtn"/);
     assert.match(js, /focusInspectorLabel\(\)/);
     assert.match(js, /isGenericFieldName\(/);

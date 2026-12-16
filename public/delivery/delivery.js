@@ -243,11 +243,21 @@ function openSecretModal(secret, name) {
   $('secretModalTitle').textContent = `Signing secret for ${name}`;
   $('secretModalValue').textContent = secret;
   setMsg($('secretModalMsg'), '', '');
-  $('secretModal').hidden = false;
+  const dlg = $('secretModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
 }
 
 function closeSecretModal() {
-  $('secretModal').hidden = true;
+  const dlg = $('secretModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   $('secretModalValue').textContent = '';
 }
 
@@ -256,12 +266,22 @@ function openDeleteModal(dest) {
   $('deleteModalTitle').textContent = `Delete "${dest.name}"?`;
   $('deleteModalDesc').textContent = 'Existing outbox delivery history stays in the log, but future events will no longer route to this destination.';
   setMsg($('deleteModalMsg'), '', '');
-  $('deleteDestModal').hidden = false;
+  const dlg = $('deleteDestModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
 }
 
 function closeDeleteModal() {
   deleteTarget = null;
-  $('deleteDestModal').hidden = true;
+  const dlg = $('deleteDestModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
 }
 
 function renderDestinations(list) {
@@ -701,6 +721,10 @@ $('closeSecretModalBtn').addEventListener('click', () => closeSecretModal());
 $('secretModal').addEventListener('click', (e) => {
   if (e.target === $('secretModal')) closeSecretModal();
 });
+$('secretModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  closeSecretModal();
+});
 
 $('deleteDestForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -732,11 +756,9 @@ $('deleteModalCancelBtn').addEventListener('click', () => closeDeleteModal());
 $('deleteDestModal').addEventListener('click', (e) => {
   if (e.target === $('deleteDestModal') && !deleteBusy) closeDeleteModal();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if (!$('secretModal').hidden) closeSecretModal();
-    if (!$('deleteDestModal').hidden && !deleteBusy) closeDeleteModal();
-  }
+$('deleteDestModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (!deleteBusy) closeDeleteModal();
 });
 
 async function init() {

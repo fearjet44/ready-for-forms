@@ -37,16 +37,24 @@ function openConfirmModal({ title, desc, submitLabel, submitClass = '', action, 
   submitBtn.disabled = false;
   $('vaultModalCancelBtn').disabled = false;
   setMsg($('vaultModalMsg'), '', '');
-  $('vaultConfirmModal').hidden = false;
-  $('vaultConfirmModal').removeAttribute('aria-hidden');
+  const dlg = $('vaultConfirmModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   submitBtn.focus?.();
 }
 
 function closeConfirmModal({ restoreFocus = true } = {}) {
   const prev = confirmModalState?.triggerEl;
   confirmModalState = null;
-  $('vaultConfirmModal').hidden = true;
-  $('vaultConfirmModal').setAttribute('aria-hidden', 'true');
+  const dlg = $('vaultConfirmModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   setMsg($('vaultModalMsg'), '', '');
   if (restoreFocus) prev?.focus?.();
 }
@@ -302,10 +310,9 @@ $('vaultModalCancelBtn').addEventListener('click', () => closeConfirmModal());
 $('vaultConfirmModal').addEventListener('click', (e) => {
   if (e.target === $('vaultConfirmModal') && !confirmModalState?.busy) closeConfirmModal();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && confirmModalState && !confirmModalState.busy && !$('vaultConfirmModal').hidden) {
-    closeConfirmModal();
-  }
+$('vaultConfirmModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (confirmModalState && !confirmModalState.busy) closeConfirmModal();
 });
 
 async function init() {

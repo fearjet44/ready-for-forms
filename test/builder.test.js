@@ -90,7 +90,8 @@ describe('Builder page markup, CSP, disabled defaults, and synchronous bindings'
     assert.match(html, /id="builderErr"[^>]*\baria-live="assertive"/);
     assert.match(html, /id="builderMsg"[^>]*\baria-live="assertive"/);
     for (const modalId of ['uploadFormModal', 'replacePdfModal', 'arrayModal', 'confirmModal']) {
-      assert.match(html, new RegExp(`id="${modalId}"[^>]*\\brole="dialog"[^>]*\\baria-modal="true"[^>]*\\bhidden\\b`));
+      assert.match(html, new RegExp(`<dialog[^>]*id="${modalId}"[^>]*\\baria-labelledby="[^"]+"`));
+      assert.doesNotMatch(html, new RegExp(`<dialog[^>]*id="${modalId}"[^>]*\\bopen\\b`));
     }
     assert.match(html, /<script type="module" src="\/builder\/builder\.js"><\/script>/);
   });

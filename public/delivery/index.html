@@ -333,7 +333,7 @@
       </section>
     </main>
 
-    <div class="gate" id="secretModal" role="dialog" aria-modal="true" aria-labelledby="secretModalTitle" hidden>
+    <dialog class="gate" id="secretModal" aria-labelledby="secretModalTitle">
       <div class="card">
         <div class="micro">Webhook Signing Secret</div>
         <h2 id="secretModalTitle">Copy your HMAC signing secret</h2>
@@ -347,9 +347,9 @@
           <button type="button" class="secondary" id="closeSecretModalBtn">Done</button>
         </div>
       </div>
-    </div>
+    </dialog>
 
-    <div class="gate" id="deleteDestModal" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle" hidden>
+    <dialog class="gate" id="deleteDestModal" aria-labelledby="deleteModalTitle">
       <div class="card">
         <div class="micro">Remove Delivery Destination</div>
         <h2 id="deleteModalTitle">Delete destination?</h2>
@@ -362,7 +362,7 @@
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
 
     <script type="module" src="/delivery/delivery.js"></script>
   </body>

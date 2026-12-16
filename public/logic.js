@@ -139,6 +139,22 @@ export function statusPillKind(status) {
   return 'amber';
 }
 
+export function isRecordSigned(record) {
+  return Boolean(record && record.signerName && record.signedAt);
+}
+
+export function displayRecordStatus(recordOrStatus) {
+  const isObj = recordOrStatus && typeof recordOrStatus === 'object';
+  const status = isObj ? recordOrStatus.status : recordOrStatus;
+  const signed = isObj ? isRecordSigned(recordOrStatus) : false;
+  if (status === 'submitted') return signed ? 'Signed' : 'Submitted';
+  if (status === 'emailed') return signed ? 'Signed & emailed' : 'Emailed';
+  if (status === 'in_progress') return 'In progress';
+  if (status === 'draft') return 'Draft';
+  if (status === 'void') return 'Void';
+  return String(status || '—');
+}
+
 export function stageSignerHint(stage, user, allStages = []) {
   if (!stage) return { canSign: false, reason: 'No active stage.' };
   if (Array.isArray(stage.roles) && user?.role && !stage.roles.includes(user.role)) {

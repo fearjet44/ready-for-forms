@@ -1970,5 +1970,137 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         assert.equal((await repo.verifyAuditChain()).ok, true);
       });
     });
+
+    describe('admin claim tokens', () => {
+      it('tracks sends, revokes prior links, and consumes atomically inside claimInitialAdmin', async () => {
+        const fresh = await open();
+        try {
+          await fresh.migrate();
+          assert.equal(await fresh.hasAnyAdminClaimToken(), false);
+          assert.equal(await fresh.hasSentAdminClaimToken(), false);
+
+          const hashFail = '0'.repeat(64);
+          const hash1 = '1'.repeat(64);
+          const hash2 = '2'.repeat(64);
+          const hashExp = '3'.repeat(64);
+
+          // Unsent token revoked on failed send should not lock workspace
+          const failedAttempt = await fresh.createAdminClaimToken({
+            recipientEmail: 'owner@example.com',
+            recipientName: 'Owner',
+            tokenSha256: hashFail,
+            expiresAt: '2026-12-20T00:00:00.000Z',
+            reason: 'first_boot',
+            nowIso: '2026-12-15T00:00:00.000Z',
+          });
+          assert.equal(await fresh.hasAnyAdminClaimToken(), true);
+          assert.equal(await fresh.hasSentAdminClaimToken(), false);
+          assert.equal(await fresh.revokeAdminClaimToken(failedAttempt.id, '2026-12-15T00:00:05.000Z'), true);
+          assert.equal(await fresh.hasAnyAdminClaimToken(), false);
+
+          // Mark second token as sent -> recorded in DB & hash-chained audit without token/hash leakage
+          const t1 = await fresh.createAdminClaimToken({
+            recipientEmail: 'owner@example.com',
+            recipientName: 'Owner One',
+            tokenSha256: hash1,
+            expiresAt: '2026-12-20T00:00:00.000Z',
+            reason: 'first_boot',
+            nowIso: '2026-12-15T01:00:00.000Z',
+          });
+          await fresh.markAdminClaimTokenSent({
+            id: t1.id,
+            sentAt: '2026-12-15T01:00:01.000Z',
+            auditAction: 'admin.welcome_sent',
+            recipientEmail: 'owner@example.com',
+            expiresAt: t1.expiresAt,
+            reason: 'first_boot',
+          });
+          assert.equal(await fresh.hasSentAdminClaimToken(), true);
+          assert.equal(await fresh.hasAnyAdminClaimToken(), true);
+          assert.equal(
+            (await fresh.getActiveAdminClaimTokenByHash(hash1, '2026-12-15T02:00:00.000Z'))?.recipientName,
+            'Owner One',
+          );
+
+          // Resend revokes t1 automatically
+          const t2 = await fresh.createAdminClaimToken({
+            recipientEmail: 'owner@example.com',
+            recipientName: 'Owner Two',
+            tokenSha256: hash2,
+            expiresAt: '2026-12-21T00:00:00.000Z',
+            reason: 'operator_resend',
+            nowIso: '2026-12-15T03:00:00.000Z',
+          });
+          assert.equal(await fresh.getActiveAdminClaimTokenByHash(hash1, '2026-12-15T03:01:00.000Z'), null);
+          assert.equal((await fresh.getActiveAdminClaimTokenByHash(hash2, '2026-12-15T03:01:00.000Z'))?.id, t2.id);
+          await fresh.markAdminClaimTokenSent({
+            id: t2.id,
+            sentAt: '2026-12-15T03:00:01.000Z',
+            auditAction: 'admin.welcome_resent',
+            recipientEmail: 'owner@example.com',
+            expiresAt: t2.expiresAt,
+            reason: 'operator_resend',
+          });
+
+          // Expired token is ignored by lookup and rejected by claimInitialAdmin
+          const tExp = await fresh.createAdminClaimToken({
+            recipientEmail: 'owner@example.com',
+            tokenSha256: hashExp,
+            expiresAt: '2026-12-15T04:00:00.000Z',
+            nowIso: '2026-12-15T03:30:00.000Z',
+          });
+          assert.ok(tExp.id);
+          assert.equal(await fresh.getActiveAdminClaimTokenByHash(hashExp, '2026-12-15T05:00:00.000Z'), null);
+          await assert.rejects(
+            fresh.claimInitialAdmin({
+              email: 'owner@example.com',
+              displayName: 'Owner',
+              passwordHash: 'hash',
+              claimTokenSha256: hashExp,
+              nowIso: '2026-12-15T05:00:00.000Z',
+            }),
+            (e) => e.code === 'invalid_claim_token' && e.status === 403,
+          );
+
+          // Fresh token succeeds once in claimInitialAdmin; subsequent claim or token mint is rejected as already_claimed
+          const hashGood = '4'.repeat(64);
+          await fresh.createAdminClaimToken({
+            recipientEmail: 'owner@example.com',
+            tokenSha256: hashGood,
+            expiresAt: '2026-12-20T00:00:00.000Z',
+            nowIso: '2026-12-15T06:00:00.000Z',
+          });
+          const admin = await fresh.claimInitialAdmin({
+            email: 'owner@example.com',
+            displayName: 'Owner Final',
+            passwordHash: 'scrypt-hash',
+            claimTokenSha256: hashGood,
+            nowIso: '2026-12-15T06:05:00.000Z',
+          });
+          assert.equal(admin.role, 'admin');
+          assert.equal(await fresh.getActiveAdminClaimTokenByHash(hashGood, '2026-12-15T06:06:00.000Z'), null);
+
+          await assert.rejects(
+            fresh.claimInitialAdmin({
+              email: 'second@example.com',
+              displayName: 'Second',
+              passwordHash: 'hash2',
+              claimTokenSha256: hashGood,
+              nowIso: '2026-12-15T06:07:00.000Z',
+            }),
+            (e) => e.code === 'already_claimed' && e.status === 409,
+          );
+
+          const auditRows = await fresh.listAudit({});
+          const auditJson = JSON.stringify(auditRows);
+          assert.doesNotMatch(auditJson, new RegExp(hash1));
+          assert.doesNotMatch(auditJson, new RegExp(hash2));
+          assert.doesNotMatch(auditJson, new RegExp(hashGood));
+          assert.equal((await fresh.verifyAuditChain()).ok, true);
+        } finally {
+          await dispose(fresh);
+        }
+      });
+    });
   });
 }

@@ -45,7 +45,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             authenticated: false,
             setupRequired,
             mfaConfigured,
-            claimTokenRequired: authService.isClaimTokenRequired(),
+            claimTokenRequired: await authService.isClaimTokenRequired(),
             selfRegistrationEnabled,
             selfRegistrationPinApplicable,
           });

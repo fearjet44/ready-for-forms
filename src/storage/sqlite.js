@@ -31,6 +31,7 @@ import {
   mapGuestInvite,
   mapGuestInviteAuth,
   mapJoinedUser,
+  mapAdminClaimToken,
   mapPasswordResetToken,
   mapScope,
   mapScopeSummary,
@@ -346,12 +347,46 @@ export class SqliteRepository {
     this.db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(lastUsedAt, id);
   }
 
-  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null }) {
+  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null, claimTokenSha256 = null, nowIso = new Date().toISOString() }) {
     const cleanEmail = String(email ?? '').trim();
+    const now = String(nowIso || new Date().toISOString());
+    const nowMs = new Date(now).getTime();
     return this.tx(() => {
       const existing = Number(this.get('SELECT count(*) AS n FROM users').n);
       if (existing > 0) {
         throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      let consumedTokenId = null;
+      if (claimTokenSha256) {
+        const tokenRow = this.get('SELECT * FROM admin_claim_tokens WHERE token_sha256 = ?', String(claimTokenSha256));
+        if (
+          !tokenRow ||
+          tokenRow.used_at != null ||
+          tokenRow.revoked_at != null ||
+          new Date(tokenRow.expires_at).getTime() <= nowMs
+        ) {
+          throw new StorageError('Setup link or code is invalid or has expired', {
+            code: 'invalid_claim_token',
+            status: 403,
+          });
+        }
+        const upd = this.db
+          .prepare('UPDATE admin_claim_tokens SET used_at = ?2 WHERE id = ?1 AND used_at IS NULL AND revoked_at IS NULL')
+          .run(tokenRow.id, now);
+        if (!upd.changes) {
+          throw new StorageError('Setup link or code is invalid or has expired', {
+            code: 'invalid_claim_token',
+            status: 403,
+          });
+        }
+        consumedTokenId = Number(tokenRow.id);
+        this.db
+          .prepare('UPDATE admin_claim_tokens SET revoked_at = ?2 WHERE id <> ?1 AND used_at IS NULL AND revoked_at IS NULL')
+          .run(consumedTokenId, now);
+      } else {
+        this.db
+          .prepare('UPDATE admin_claim_tokens SET revoked_at = ?1 WHERE used_at IS NULL AND revoked_at IS NULL')
+          .run(now);
       }
       const user = mapUser(
         this.get(
@@ -368,7 +403,11 @@ export class SqliteRepository {
         action: 'admin.claim',
         entityType: 'user',
         entityId: String(user.id),
-        details: { role: 'admin', hasPin: user.hasPin },
+        details: {
+          role: 'admin',
+          hasPin: user.hasPin,
+          ...(consumedTokenId != null ? { via: 'claim_link', claimTokenId: consumedTokenId } : {}),
+        },
       });
       return user;
     });
@@ -3045,6 +3084,101 @@ export class SqliteRepository {
       });
       return mapUser(updatedUser);
     });
+  }
+
+  // First-boot admin welcome claim tokens (single-use, expiring)
+
+  async createAdminClaimToken({
+    recipientEmail,
+    recipientName = null,
+    tokenSha256,
+    expiresAt,
+    reason = 'first_boot',
+    nowIso = new Date().toISOString(),
+  }) {
+    const cleanEmail = String(recipientEmail ?? '').trim();
+    const cleanName = recipientName ? String(recipientName).trim() : null;
+    const now = String(nowIso || new Date().toISOString());
+    return this.tx(() => {
+      const existing = Number(this.get('SELECT count(*) AS n FROM users').n);
+      if (existing > 0) {
+        throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      this.db
+        .prepare('UPDATE admin_claim_tokens SET revoked_at = ?1 WHERE used_at IS NULL AND revoked_at IS NULL')
+        .run(now);
+      const inserted = this.get(
+        `INSERT INTO admin_claim_tokens (recipient_email, recipient_name, token_sha256, expires_at, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         RETURNING *`,
+        cleanEmail,
+        cleanName,
+        String(tokenSha256),
+        String(expiresAt),
+        reason ? String(reason).slice(0, 200) : null,
+        now,
+      );
+      return mapAdminClaimToken(inserted);
+    });
+  }
+
+  async markAdminClaimTokenSent({
+    id,
+    sentAt = new Date().toISOString(),
+    auditAction = 'admin.welcome_sent',
+    recipientEmail,
+    expiresAt,
+    reason = null,
+  }) {
+    const tokenId = Number(id);
+    const sentIso = String(sentAt || new Date().toISOString());
+    return this.tx(() => {
+      const updated = this.get(
+        'UPDATE admin_claim_tokens SET sent_at = ?2 WHERE id = ?1 RETURNING *',
+        tokenId,
+        sentIso,
+      );
+      if (!updated) throw notFound('Admin claim token', tokenId);
+      this.insertAudit({
+        actorUserId: null,
+        action: auditAction,
+        entityType: 'admin_claim',
+        entityId: String(tokenId),
+        details: {
+          recipient: String(recipientEmail ?? updated.recipient_email),
+          expiresAt: String(expiresAt ?? updated.expires_at),
+          ...(reason ? { reason: String(reason).slice(0, 200) } : {}),
+        },
+      });
+      return mapAdminClaimToken(updated);
+    });
+  }
+
+  async revokeAdminClaimToken(id, nowIso = new Date().toISOString()) {
+    const res = this.db
+      .prepare('UPDATE admin_claim_tokens SET revoked_at = ?2 WHERE id = ?1 AND used_at IS NULL AND revoked_at IS NULL')
+      .run(Number(id), String(nowIso || new Date().toISOString()));
+    return Number(res.changes || 0) > 0;
+  }
+
+  async hasAnyAdminClaimToken() {
+    const row = this.get(
+      'SELECT 1 AS ok FROM admin_claim_tokens WHERE sent_at IS NOT NULL OR (used_at IS NULL AND revoked_at IS NULL) LIMIT 1',
+    );
+    return Boolean(row);
+  }
+
+  async hasSentAdminClaimToken() {
+    const row = this.get('SELECT 1 AS ok FROM admin_claim_tokens WHERE sent_at IS NOT NULL LIMIT 1');
+    return Boolean(row);
+  }
+
+  async getActiveAdminClaimTokenByHash(tokenSha256, nowIso = new Date().toISOString()) {
+    const row = this.get('SELECT * FROM admin_claim_tokens WHERE token_sha256 = ?', String(tokenSha256));
+    if (!row || row.used_at != null || row.revoked_at != null) return null;
+    const nowMs = new Date(String(nowIso || new Date().toISOString())).getTime();
+    if (new Date(row.expires_at).getTime() <= nowMs) return null;
+    return mapAdminClaimToken(row);
   }
 }
 

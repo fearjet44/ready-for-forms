@@ -63,7 +63,8 @@ describe('Vault & Per-Form Control UI hardening and pure logic helpers', () => {
 
     for (const html of [vaultHtml, formHtml]) {
       assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
-      assert.match(html, /id="vaultConfirmModal"[^>]*\brole="dialog"[^>]*\bhidden\b/);
+      assert.match(html, /<dialog[^>]*id="vaultConfirmModal"[^>]*\baria-labelledby="vaultModalTitle"/);
+      assert.doesNotMatch(html, /<dialog[^>]*id="vaultConfirmModal"[^>]*\bopen\b/);
       assert.match(html, /id="vaultModalMsg"[^>]*\baria-live="assertive"/);
     }
 

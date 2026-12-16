@@ -35,6 +35,12 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
           user: auth?.user ?? null,
           batchPinVerified: Boolean(auth?.type === 'session' && authService.isBatchPinValid(auth.session, auth.user)),
           signingIntent: BATCH_SIGNING_INTENT,
+          ...(auth
+            ? {
+                defaultSerialScope: b.serialScope || 'DA',
+                defaultSerialPrefix: b.serialPrefix || 'DA-',
+              }
+            : {}),
           limits,
         });
       },
@@ -44,7 +50,7 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
     ['GET', route(`/signers/${ID}/signature\\.png`), humanRead(async (_c, [id]) => file(await service.signerSignature(Number(id)), 'signature.png', { type: 'image/png' }))],
 
     ['GET', route('/batches'), batchRead(async () => ok({ batches: await service.listBatches() }))],
-    ['POST', route('/batches'), batchPrepare(async ({ body, auth }) => json(201, { batch: await service.createBatch({ timezone: body.timezone, actorUserId: auth.user.id }) }))],
+    ['POST', route('/batches'), batchPrepare(async ({ body, auth }) => json(201, { batch: await service.createBatch({ timezone: body.timezone, serialScope: body.serialScope, serialPrefix: body.serialPrefix, actorUserId: auth.user.id }) }))],
     ['GET', route(`/batches/${ID}`), batchRead(async (_c, [id]) => ok(await service.getBatch(Number(id))))],
     [
       'POST',

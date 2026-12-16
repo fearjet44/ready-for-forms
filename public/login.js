@@ -11,6 +11,12 @@ mountThemeToggle();
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
+const claimParam = String(params.get('claim') || '').trim();
+if (claimParam && typeof history?.replaceState === 'function') {
+  const cleanUrl = new URL(location.href);
+  cleanUrl.searchParams.delete('claim');
+  history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+}
 const nextUrl = safeNextUrl(params.get('next'));
 const REGISTER_FIELDS = ['regEmail', 'regName', 'regPassword', 'regPasswordConfirm', 'regPin'];
 const CLAIM_CREDS_FIELDS = ['claimEmail', 'claimPassword', 'claimPasswordConfirm'];
@@ -328,6 +334,20 @@ $('registerForm').addEventListener('submit', async (e) => {
   }
 });
 
+function prefillClaimIdentity({ email = '', displayName = '' } = {}) {
+  if (email && $('claimEmail') && !$('claimEmail').value.trim()) {
+    $('claimEmail').value = email;
+  }
+  if (displayName) {
+    if ($('claimFullName') && !$('claimFullName').value.trim()) {
+      $('claimFullName').value = displayName;
+    }
+    if ($('claimName') && !$('claimName').value.trim()) {
+      $('claimName').value = displayName;
+    }
+  }
+}
+
 $('claimStepCodeForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   showErr($('claimCodeMsg'), '');
@@ -351,6 +371,7 @@ $('claimStepCodeForm').addEventListener('submit', async (e) => {
       return showErr($('claimCodeMsg'), body.error || 'Invalid or missing setup code.');
     }
     wizard.claimToken = code;
+    prefillClaimIdentity(body);
     renderClaimWizardStep('creds');
   } catch {
     showErr($('claimCodeMsg'), 'Network error – check your connection and try again.');
@@ -541,6 +562,35 @@ async function init() {
       wizard.mfaConfigured = Boolean(me.mfaConfigured);
       $('claimMfaWarn').hidden = Boolean(me.mfaConfigured);
       setMode('claim');
+      if (claimParam) {
+        try {
+          const vRes = await fetch('/api/auth/claim-admin/verify-code', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+            body: JSON.stringify({ claimToken: claimParam }),
+          });
+          const vBody = await vRes.json().catch(() => ({}));
+          if (vRes.ok) {
+            wizard.claimToken = claimParam;
+            prefillClaimIdentity(vBody);
+            renderClaimWizardStep('creds');
+            return;
+          }
+          renderClaimWizardStep(wizard.requiresCode ? 'code' : 'creds');
+          showErr(
+            wizard.requiresCode ? $('claimCodeMsg') : $('claimCredsMsg'),
+            vBody.error || 'Setup link is invalid or has expired.',
+          );
+          return;
+        } catch {
+          renderClaimWizardStep(wizard.requiresCode ? 'code' : 'creds');
+          showErr(
+            wizard.requiresCode ? $('claimCodeMsg') : $('claimCredsMsg'),
+            'Could not verify setup link – check your connection and try again.',
+          );
+          return;
+        }
+      }
       renderClaimWizardStep(wizard.requiresCode ? 'code' : 'creds');
       return;
     }

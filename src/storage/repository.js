@@ -220,6 +220,12 @@ export const REPOSITORY_METHODS = [
   'createPasswordResetToken',
   'getPasswordResetTokenByHash',
   'consumePasswordResetToken',
+  'createAdminClaimToken',
+  'markAdminClaimTokenSent',
+  'revokeAdminClaimToken',
+  'hasAnyAdminClaimToken',
+  'hasSentAdminClaimToken',
+  'getActiveAdminClaimTokenByHash',
 ];
 
 export const USER_ROLES = ['admin', 'pilot', 'mechanic', 'viewer'];
@@ -511,6 +517,19 @@ export const mapPasswordResetToken = (r) =>
     usedAt: toIso(r.used_at),
     revokedAt: toIso(r.revoked_at),
     requestedIp: r.requested_ip ?? null,
+    createdAt: toIso(r.created_at),
+  };
+
+export const mapAdminClaimToken = (r) =>
+  r && {
+    id: Number(r.id),
+    recipientEmail: r.recipient_email,
+    recipientName: r.recipient_name ?? null,
+    expiresAt: toIso(r.expires_at),
+    usedAt: toIso(r.used_at),
+    revokedAt: toIso(r.revoked_at),
+    sentAt: toIso(r.sent_at),
+    reason: r.reason ?? null,
     createdAt: toIso(r.created_at),
   };
 

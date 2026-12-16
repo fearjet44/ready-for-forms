@@ -509,14 +509,24 @@ function openConfirmModal({ title, desc, submitLabel, submitClass = '', action, 
   submitBtn.disabled = false;
   $('vaultModalCancelBtn').disabled = false;
   setMsg($('vaultModalMsg'), '', '');
-  $('vaultConfirmModal').hidden = false;
+  const dlg = $('vaultConfirmModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   submitBtn.focus?.();
 }
 
 function closeConfirmModal({ restoreFocus = true } = {}) {
   const prev = confirmModalState?.triggerEl;
   confirmModalState = null;
-  $('vaultConfirmModal').hidden = true;
+  const dlg = $('vaultConfirmModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   setMsg($('vaultModalMsg'), '', '');
   if (restoreFocus) prev?.focus?.();
 }
@@ -585,14 +595,24 @@ function openVoidModal(serialObj, triggerEl = null) {
   $('voidModalDesc').textContent = `Scope: ${serialObj.scope} (#${serialObj.number}). Voiding will permanently mark this serial and any linked record void.`;
   $('voidModalSubmitBtn').disabled = false;
   $('voidModalCancelBtn').disabled = false;
-  $('voidSerialModal').hidden = false;
+  const dlg = $('voidSerialModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   $('voidReason').focus?.();
 }
 
 function closeVoidModal({ restoreFocus = true } = {}) {
   const prev = voidModalState?.triggerEl;
   voidModalState = null;
-  $('voidSerialModal').hidden = true;
+  const dlg = $('voidSerialModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   $('voidModalForm').reset();
   clearFieldInvalid('voidReason');
   setMsg($('voidModalMsg'), '', '');
@@ -1053,6 +1073,10 @@ $('voidModalCancelBtn').addEventListener('click', () => closeVoidModal());
 $('voidSerialModal').addEventListener('click', (e) => {
   if (e.target === $('voidSerialModal') && !voidModalState?.busy) closeVoidModal();
 });
+$('voidSerialModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (voidModalState && !voidModalState.busy) closeVoidModal();
+});
 
 $('vaultConfirmForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1076,11 +1100,9 @@ $('vaultModalCancelBtn').addEventListener('click', () => closeConfirmModal());
 $('vaultConfirmModal').addEventListener('click', (e) => {
   if (e.target === $('vaultConfirmModal') && !confirmModalState?.busy) closeConfirmModal();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if (voidModalState && !voidModalState.busy && !$('voidSerialModal').hidden) closeVoidModal();
-    if (confirmModalState && !confirmModalState.busy && !$('vaultConfirmModal').hidden) closeConfirmModal();
-  }
+$('vaultConfirmModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (confirmModalState && !confirmModalState.busy) closeConfirmModal();
 });
 
 async function init() {

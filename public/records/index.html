@@ -42,11 +42,11 @@
               <label for="fStatus">Status</label>
               <select id="fStatus">
                 <option value="">All statuses</option>
-                <option value="in_progress">in_progress</option>
-                <option value="submitted">submitted</option>
-                <option value="emailed">emailed</option>
-                <option value="void">void</option>
-                <option value="draft">draft</option>
+                <option value="in_progress">In progress</option>
+                <option value="submitted">Signed / Submitted</option>
+                <option value="emailed">Emailed</option>
+                <option value="void">Void</option>
+                <option value="draft">Draft</option>
               </select>
             </div>
             <div class="field">
@@ -166,7 +166,7 @@
       </section>
     </main>
 
-    <div class="gate" id="voidSerialModal" role="dialog" aria-modal="true" aria-labelledby="voidModalTitle" aria-hidden="true" hidden>
+    <dialog class="gate" id="voidSerialModal" aria-labelledby="voidModalTitle">
       <div class="card">
         <div class="micro">Irreversible Serial Control</div>
         <h2 id="voidModalTitle">Void Serial</h2>
@@ -188,7 +188,7 @@
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
 
     <script type="module" src="/records/records.js"></script>
   </body>

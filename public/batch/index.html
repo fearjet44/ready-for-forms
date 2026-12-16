@@ -22,10 +22,16 @@
 
     <main id="batchMain">
     <section id="home" hidden>
-      <div class="micro">Duty Assignment Queue</div>
-      <h1>Duty assignment letters</h1>
-      <p class="hint">Upload a stack of PDFs, sign each one with a tap, and download the signed set as one ZIP. Export from Word to PDF first — .docx files are not accepted.</p>
-      <div class="actions"><button type="button" id="newBatch">New batch</button></div>
+      <div class="micro">Batch PDF Signing</div>
+      <h1>Batch signing</h1>
+      <p class="hint">Upload a stack of PDFs, stamp each one with your signature image, date, and a sequential serial number, and download the signed set as one ZIP. PIN verification, intent, signer, and file hashes are logged in the audit trail, without an embedded Signature Certificate page — for records requiring a Signature Certificate, use a signed form on the <a href="/">Forms</a> page. Export from Word to PDF first — .docx files are not accepted.</p>
+      <div class="actions" style="align-items: flex-end; flex-wrap: wrap; gap: 12px">
+        <div class="field" style="min-width: 150px">
+          <label for="batchSerialPrefix">Serial prefix</label>
+          <input id="batchSerialPrefix" type="text" maxlength="16" placeholder="e.g. DA- or DOC-" />
+        </div>
+        <button type="button" id="newBatch">New batch</button>
+      </div>
       <div id="batches" class="batch-list" aria-live="polite"></div>
     </section>
 
@@ -49,7 +55,7 @@
       <section class="card">
         <div class="micro">Step 2</div>
         <h2>2. Signature</h2>
-        <p class="hint">Draw once or upload a signature image for the whole batch. It is stamped as a PNG with the date beside it. Nothing is cryptographically signed.</p>
+        <p class="hint">Draw once or upload a signature image for the whole batch. Each PDF is stamped with the signature image, date, and sequential serial, and your PIN check, intent, signer, and file SHA-256 are recorded in the audit log — it does not add a PDF digital certificate or Signature Certificate page. For records that need an embedded Signature Certificate, use a signed form on the <a href="/">Forms</a> page.</p>
         <div class="field" style="margin-bottom: 12px">
           <label for="signerName">Signer</label>
           <input id="signerName" type="text" autocomplete="name" placeholder="A. Testpilot" />
@@ -127,7 +133,7 @@
       <div id="qMsg" class="status" role="status"></div>
     </div>
 
-    <div id="pinGate" class="gate" hidden>
+    <dialog id="pinGate" class="gate" aria-labelledby="pinGateTitle">
       <div class="card">
         <div class="micro">AC 120-78A Signature Control</div>
         <h2 id="pinGateTitle">Confirm signing PIN</h2>
@@ -148,7 +154,7 @@
           <div id="batchPinMsg" class="status" role="status" aria-live="polite"></div>
         </form>
       </div>
-    </div>
+    </dialog>
 
     <script type="module" src="/batch/batch.js"></script>
   </body>

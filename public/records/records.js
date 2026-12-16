@@ -1,7 +1,7 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
 import { canVoidSerial, MAX_VOID_REASON_LENGTH, validateVoidSerialInput } from '/configure/configure-logic.js';
-import { canContinueInstance, isUnserializedVoidable, statusPillKind } from '/logic.js';
+import { canContinueInstance, displayRecordStatus, isUnserializedVoidable, statusPillKind } from '/logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -64,16 +64,24 @@ function openVoidModal(record, triggerEl = null) {
   $('voidModalSubmitBtn').textContent = hasSerial ? 'Void serial permanently' : 'Void record permanently';
   $('voidModalSubmitBtn').disabled = false;
   $('voidModalCancelBtn').disabled = false;
-  $('voidSerialModal').hidden = false;
-  $('voidSerialModal').removeAttribute('aria-hidden');
+  const dlg = $('voidSerialModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
   $('voidReason').focus?.();
 }
 
 function closeVoidModal({ restoreFocus = true } = {}) {
   const prev = voidModalState?.triggerEl;
   voidModalState = null;
-  $('voidSerialModal').hidden = true;
-  $('voidSerialModal').setAttribute('aria-hidden', 'true');
+  const dlg = $('voidSerialModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
   $('voidModalForm').reset();
   clearFieldInvalid('voidReason');
   setMsg($('voidModalMsg'), '', '');
@@ -196,7 +204,7 @@ function renderRecords(records) {
       cell(r.tail || '—', 'mono'),
       cell(serialText, 'mono'),
       cell(r.signerName || '—'),
-      pillCell(r.status, statusKind),
+      pillCell(displayRecordStatus(r), statusKind),
       codeCell(shortHash, r.pdfSha256 || ''),
       actTd,
     );
@@ -237,7 +245,7 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
   const voidReasonVal = record.voidReason || record.serialVoidReason;
   const voidedAtVal = record.voidedAt || record.serialVoidedAt;
   const pairs = [
-    ['Status', record.status],
+    ['Status', displayRecordStatus(record)],
     ['Tail', record.tail || '—'],
     ['Serial', record.serial ? `${record.serial}${record.serialStatus === 'void' ? ' (void)' : ''}` : '—'],
     ...(record.serialStatus === 'void' || record.status === 'void'
@@ -317,7 +325,7 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
         cell(rel.formTitle || rel.formId),
         cell(rel.tail || '—', 'mono'),
         cell(rel.serial ? `${rel.serial}${rel.serialStatus === 'void' ? ' (void)' : ''}` : '—', 'mono'),
-        pillCell(rel.status, statusPillKind(rel.status)),
+        pillCell(displayRecordStatus(rel), statusPillKind(rel.status)),
         actTd,
       );
       linkedBody.append(tr);
@@ -516,10 +524,9 @@ $('voidModalCancelBtn').addEventListener('click', () => closeVoidModal());
 $('voidSerialModal').addEventListener('click', (e) => {
   if (e.target === $('voidSerialModal') && !voidModalState?.busy) closeVoidModal();
 });
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && voidModalState && !voidModalState.busy && !$('voidSerialModal').hidden) {
-    closeVoidModal();
-  }
+$('voidSerialModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (voidModalState && !voidModalState.busy) closeVoidModal();
 });
 
 function applySearchParamsFromUrl() {

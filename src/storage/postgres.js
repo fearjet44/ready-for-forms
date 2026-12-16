@@ -31,6 +31,7 @@ import {
   mapGuestInvite,
   mapGuestInviteAuth,
   mapJoinedUser,
+  mapAdminClaimToken,
   mapPasswordResetToken,
   mapScope,
   mapScopeSummary,
@@ -322,12 +323,53 @@ export class PostgresRepository {
     await this.run('UPDATE api_tokens SET last_used_at = $2 WHERE id = $1', [id, lastUsedAt]);
   }
 
-  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null }) {
+  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null, claimTokenSha256 = null, nowIso = new Date().toISOString() }) {
     const cleanEmail = String(email ?? '').trim();
+    const now = String(nowIso || new Date().toISOString());
+    const nowMs = new Date(now).getTime();
     return this.tx(async (c) => {
       const countRes = await c.query('SELECT count(*)::int AS n FROM users');
       if (Number(countRes.rows[0].n) > 0) {
         throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      let consumedTokenId = null;
+      if (claimTokenSha256) {
+        const { rows: tokenRows } = await c.query(
+          'SELECT * FROM admin_claim_tokens WHERE token_sha256 = $1 FOR UPDATE',
+          [String(claimTokenSha256)],
+        );
+        const tokenRow = tokenRows[0];
+        if (
+          !tokenRow ||
+          tokenRow.used_at != null ||
+          tokenRow.revoked_at != null ||
+          new Date(tokenRow.expires_at).getTime() <= nowMs
+        ) {
+          throw new StorageError('Setup link or code is invalid or has expired', {
+            code: 'invalid_claim_token',
+            status: 403,
+          });
+        }
+        const upd = await c.query(
+          'UPDATE admin_claim_tokens SET used_at = $2::timestamptz WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL',
+          [tokenRow.id, now],
+        );
+        if (!upd.rowCount) {
+          throw new StorageError('Setup link or code is invalid or has expired', {
+            code: 'invalid_claim_token',
+            status: 403,
+          });
+        }
+        consumedTokenId = Number(tokenRow.id);
+        await c.query(
+          'UPDATE admin_claim_tokens SET revoked_at = $2::timestamptz WHERE id <> $1 AND used_at IS NULL AND revoked_at IS NULL',
+          [consumedTokenId, now],
+        );
+      } else {
+        await c.query(
+          'UPDATE admin_claim_tokens SET revoked_at = $1::timestamptz WHERE used_at IS NULL AND revoked_at IS NULL',
+          [now],
+        );
       }
       const { rows } = await c.query(
         `INSERT INTO users (email, display_name, role, password_hash, pin_hash, active)
@@ -340,7 +382,11 @@ export class PostgresRepository {
         action: 'admin.claim',
         entityType: 'user',
         entityId: String(user.id),
-        details: { role: 'admin', hasPin: user.hasPin },
+        details: {
+          role: 'admin',
+          hasPin: user.hasPin,
+          ...(consumedTokenId != null ? { via: 'claim_link', claimTokenId: consumedTokenId } : {}),
+        },
       });
       return user;
     });
@@ -2776,6 +2822,99 @@ export class PostgresRepository {
       });
       return mapUser(userRows[0]);
     });
+  }
+
+  // First-boot admin welcome claim tokens (single-use, expiring)
+
+  async createAdminClaimToken({
+    recipientEmail,
+    recipientName = null,
+    tokenSha256,
+    expiresAt,
+    reason = 'first_boot',
+    nowIso = new Date().toISOString(),
+  }) {
+    const cleanEmail = String(recipientEmail ?? '').trim();
+    const cleanName = recipientName ? String(recipientName).trim() : null;
+    const now = String(nowIso || new Date().toISOString());
+    return this.tx(async (c) => {
+      const countRes = await c.query('SELECT count(*)::int AS n FROM users');
+      if (Number(countRes.rows[0].n) > 0) {
+        throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      await c.query(
+        'UPDATE admin_claim_tokens SET revoked_at = $1::timestamptz WHERE used_at IS NULL AND revoked_at IS NULL',
+        [now],
+      );
+      const { rows } = await c.query(
+        `INSERT INTO admin_claim_tokens (recipient_email, recipient_name, token_sha256, expires_at, reason, created_at)
+         VALUES ($1, $2, $3, $4::timestamptz, $5, $6::timestamptz)
+         RETURNING *`,
+        [cleanEmail, cleanName, String(tokenSha256), String(expiresAt), reason ? String(reason).slice(0, 200) : null, now],
+      );
+      return mapAdminClaimToken(rows[0]);
+    });
+  }
+
+  async markAdminClaimTokenSent({
+    id,
+    sentAt = new Date().toISOString(),
+    auditAction = 'admin.welcome_sent',
+    recipientEmail,
+    expiresAt,
+    reason = null,
+  }) {
+    const tokenId = Number(id);
+    const sentIso = String(sentAt || new Date().toISOString());
+    return this.tx(async (c) => {
+      const { rows } = await c.query(
+        'UPDATE admin_claim_tokens SET sent_at = $2::timestamptz WHERE id = $1 RETURNING *',
+        [tokenId, sentIso],
+      );
+      if (!rows.length) throw notFound('Admin claim token', tokenId);
+      const updated = rows[0];
+      await insertAudit(c, {
+        actorUserId: null,
+        action: auditAction,
+        entityType: 'admin_claim',
+        entityId: String(tokenId),
+        details: {
+          recipient: String(recipientEmail ?? updated.recipient_email),
+          expiresAt: String(expiresAt ?? updated.expires_at),
+          ...(reason ? { reason: String(reason).slice(0, 200) } : {}),
+        },
+      });
+      return mapAdminClaimToken(updated);
+    });
+  }
+
+  async revokeAdminClaimToken(id, nowIso = new Date().toISOString()) {
+    const { rowCount } = await this.run(
+      'UPDATE admin_claim_tokens SET revoked_at = $2::timestamptz WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL',
+      [Number(id), String(nowIso || new Date().toISOString())],
+    );
+    return Number(rowCount || 0) > 0;
+  }
+
+  async hasAnyAdminClaimToken() {
+    const { rows } = await this.run(
+      'SELECT 1 AS ok FROM admin_claim_tokens WHERE sent_at IS NOT NULL OR (used_at IS NULL AND revoked_at IS NULL) LIMIT 1',
+    );
+    return rows.length > 0;
+  }
+
+  async hasSentAdminClaimToken() {
+    const { rows } = await this.run('SELECT 1 AS ok FROM admin_claim_tokens WHERE sent_at IS NOT NULL LIMIT 1');
+    return rows.length > 0;
+  }
+
+  async getActiveAdminClaimTokenByHash(tokenSha256, nowIso = new Date().toISOString()) {
+    const { rows } = await this.run('SELECT * FROM admin_claim_tokens WHERE token_sha256 = $1', [String(tokenSha256)]);
+    const row = rows[0];
+    if (!row || row.used_at != null || row.revoked_at != null) return null;
+    const nowMs = new Date(String(nowIso || new Date().toISOString())).getTime();
+    if (new Date(row.expires_at).getTime() <= nowMs) return null;
+    return mapAdminClaimToken(row);
   }
 
   async run(sql, params) {

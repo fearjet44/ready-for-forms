@@ -47,7 +47,8 @@ describe('Configure page markup, CSP, disabled defaults, and synchronous binding
     assert.match(html, /id="vaultDirectoryCard"/);
     assert.match(html, /href="\/vault\/"/);
     assert.match(html, /id="ledgerMsg"[^>]*\baria-live="assertive"/);
-    assert.match(html, /id="voidSerialModal"[^>]*\brole="dialog"[^>]*\bhidden\b/);
+    assert.match(html, /<dialog[^>]*id="voidSerialModal"[^>]*\baria-labelledby="voidModalTitle"/);
+    assert.doesNotMatch(html, /<dialog[^>]*id="voidSerialModal"[^>]*\bopen\b/);
     assert.match(html, /id="voidModalMsg"[^>]*\baria-live="assertive"/);
     assert.match(html, /<script type="module" src="\/configure\/configure\.js"><\/script>/);
   });
@@ -70,7 +71,8 @@ describe('Configure page markup, CSP, disabled defaults, and synchronous binding
     const html = await readFile(new URL('../public/records/index.html', import.meta.url), 'utf8');
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
     assert.match(html, /id="detailVoidBtn"[^>]*\bhidden\b/);
-    assert.match(html, /id="voidSerialModal"[^>]*\brole="dialog"[^>]*\bhidden\b/);
+    assert.match(html, /<dialog[^>]*id="voidSerialModal"[^>]*\baria-labelledby="voidModalTitle"/);
+    assert.doesNotMatch(html, /<dialog[^>]*id="voidSerialModal"[^>]*\bopen\b/);
     assert.match(html, /id="voidModalMsg"[^>]*\baria-live="assertive"/);
     assert.match(html, /<script type="module" src="\/records\/records\.js"><\/script>/);
 

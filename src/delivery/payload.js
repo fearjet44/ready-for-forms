@@ -201,7 +201,8 @@ export async function buildBatchZipPackage({ repo, batchId, now = new Date() }) 
   const datePart = new Intl.DateTimeFormat('en-CA', { timeZone: batch.timezone || 'UTC' }).format(
     batch.completedAt ? new Date(batch.completedAt) : now,
   );
-  const zipFilename = `DA-batch-${batch.id}-${datePart}.zip`;
+  const scopeLabel = batch.serialScope || 'DA';
+  const zipFilename = `${scopeLabel}-batch-${batch.id}-${datePart}.zip`;
 
   return { batch, documents, signedDocs, batchFiles, csv, zipBytes, zipSha256, zipFilename };
 }
