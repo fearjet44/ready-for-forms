@@ -148,6 +148,9 @@ export const REPOSITORY_METHODS = [
   'listSignerProfiles',
   'getSignerSignature',
   'setSignerSignature',
+  'getUserDefaultSignerProfile',
+  'setUserDefaultSignature',
+  'clearUserDefaultSignature',
   'createBatch',
   'getBatch',
   'listBatches',
@@ -283,7 +286,7 @@ export const BATCH_SELECT = `SELECT b.id, b.kind, b.name, b.serial_enabled, b.se
     (SELECT coalesce(sum(d.original_size), 0) FROM batch_documents d WHERE d.batch_id = b.id) AS total_bytes
   FROM batches b`;
 
-export const SIGNER_SELECT = `SELECT id, user_id, name, signature_sha256, created_at, updated_at FROM signer_profiles`;
+export const SIGNER_SELECT = `SELECT id, user_id, name, signature_sha256, is_default, created_at, updated_at FROM signer_profiles`;
 
 /** Submission columns returned by INSERT ... RETURNING without the PDF blob. */
 export const SUBMISSION_RETURNING = `id, form_id, form_version, template_sha256, user_id, tail, status, data, pdf_sha256,
@@ -359,6 +362,7 @@ export const mapSignerProfile = (r) =>
     name: r.name,
     hasSignature: r.signature_sha256 != null,
     signatureSha256: r.signature_sha256 ?? null,
+    isDefault: Boolean(r.is_default),
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
   };

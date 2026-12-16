@@ -1,8 +1,9 @@
-import { json } from '../http.js';
+import { file, json } from '../http.js';
 import { getOrgBrandingSettings, getOrgLabelSettings } from '../forms/org-settings.js';
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { API_TOKEN_SCOPES, DEFAULT_AGENT_SCOPES, hashToken } from './crypto.js';
 import { SESSION_COOKIE } from './service.js';
+import { validateSignaturePngDataUrl } from './signature.js';
 
 const MAX_BAD_ATTEMPTS = 5; // per IP (or IP+user) per window
 const MAX_RESET_EMAIL_REQUESTS = 3; // per IP/email per window
@@ -795,6 +796,83 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
       signCapableHuman(async ({ auth, body }) => {
         const out = await authService.verifyBatchPin(auth.session, auth.user, body);
         return json(200, { ok: true, verifiedAt: out.verifiedAt, expiresAt: out.expiresAt });
+      }),
+    ],
+
+    [
+      'GET',
+      /^\/api\/account\/signature$/,
+      authedHuman(async ({ auth }) => {
+        const profile = await repo.getUserDefaultSignerProfile(auth.user.id);
+        return json(200, {
+          signature: profile
+            ? {
+                id: profile.id,
+                name: profile.name,
+                signatureSha256: profile.signatureSha256,
+                updatedAt: profile.updatedAt,
+                imageUrl: '/api/account/signature.png',
+              }
+            : null,
+        });
+      }),
+    ],
+    [
+      'GET',
+      /^\/api\/account\/signature\.png$/,
+      authedHuman(async ({ auth }) => {
+        const profile = await repo.getUserDefaultSignerProfile(auth.user.id);
+        const png = profile ? await repo.getSignerSignature(profile.id) : null;
+        if (!png) return json(404, { error: 'No default signature saved', code: 'not_found' });
+        return file(png, 'default-signature.png', { type: 'image/png' });
+      }),
+    ],
+    [
+      'PUT',
+      /^\/api\/account\/signature$/,
+      authedHuman(async ({ auth, body }) => {
+        const png = await validateSignaturePngDataUrl(body?.signature);
+        const cleanName = String(body?.name ?? auth.user.displayName ?? '').trim();
+        if (!cleanName || cleanName.length > 80) {
+          return json(400, { error: 'Signer name must be 1–80 characters', code: 'invalid_name' });
+        }
+        const { profile, replaced } = await repo.setUserDefaultSignature({
+          userId: auth.user.id,
+          name: cleanName,
+          signaturePng: png,
+        });
+        await repo.appendAudit({
+          actorUserId: auth.user.id,
+          action: 'account.default_signature_set',
+          entityType: 'user',
+          entityId: String(auth.user.id),
+          details: { signerProfileId: profile.id, signatureSha256: profile.signatureSha256, replaced },
+        });
+        return json(200, {
+          ok: true,
+          signature: {
+            id: profile.id,
+            name: profile.name,
+            signatureSha256: profile.signatureSha256,
+            updatedAt: profile.updatedAt,
+            imageUrl: '/api/account/signature.png',
+          },
+        });
+      }),
+    ],
+    [
+      'DELETE',
+      /^\/api\/account\/signature$/,
+      authedHuman(async ({ auth }) => {
+        const { cleared } = await repo.clearUserDefaultSignature(auth.user.id);
+        await repo.appendAudit({
+          actorUserId: auth.user.id,
+          action: 'account.default_signature_clear',
+          entityType: 'user',
+          entityId: String(auth.user.id),
+          details: { cleared },
+        });
+        return json(200, { ok: true, cleared, signature: null });
       }),
     ],
 

@@ -461,6 +461,25 @@ textarea:disabled {
   align-items: center;
 }
 
+.sig-preview-box {
+  background: #f8fafc;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 92px;
+  max-width: 440px;
+}
+
+.sig-preview-img {
+  max-width: 100%;
+  max-height: 100px;
+  object-fit: contain;
+  display: block;
+}
+
 /* Avionics Legs Grid */
 .grid-wrap {
   overflow-x: auto;

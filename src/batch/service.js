@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { PDFDocument } from 'pdf-lib';
-import { decodePngDataUrl } from '../forms/values.js';
+import { validateSignaturePngDataUrl } from '../auth/signature.js';
 import { BATCH_KINDS } from '../storage/repository.js';
 import { DOCUMENT_SCOPES, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
@@ -24,7 +23,6 @@ import { normalizePlacement, samePlacement } from './placement.js';
 export const BATCH_SCOPE = 'DA';
 export const BATCH_SIGNING_INTENT =
   'I intend to sign these batch documents and attest that my signature is authentic.';
-const MAX_SIGNATURE_BYTES = 400_000;
 const STAMP_FAILED = 'PDF stamp failed after issue';
 const SAVE_FAILED = 'Saving the signed PDF failed after issue';
 
@@ -125,18 +123,6 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
   }
 
   const effectivePlacement = (batch, doc) => doc.placement || batch.placement || null;
-
-  async function validSignaturePng(dataUrl) {
-    const png = decodePngDataUrl(dataUrl);
-    if (!png) throw httpError(400, 'signature must be a PNG data URL');
-    if (png.length > MAX_SIGNATURE_BYTES) throw httpError(413, 'signature image is too large');
-    try {
-      await (await PDFDocument.create()).embedPng(png);
-    } catch {
-      throw httpError(400, 'signature is not a readable PNG');
-    }
-    return png;
-  }
 
   return {
     limits,
@@ -242,9 +228,14 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       await repo.appendAudit({ actorUserId, action: 'batch.document.reject', entityType: 'batch', entityId: batch.id, details: { code: 'too_large', size, ...(via ? { via } : {}) } });
     },
 
-    listSigners: () => repo.listSignerProfiles(),
+    listSigners: ({ userId = null } = {}) => repo.listSignerProfiles({ userId }),
 
-    async signerSignature(id) {
+    async signerSignature(id, { actorUserId = null } = {}) {
+      const profile = await repo.getSignerProfile(id);
+      if (!profile) throw httpError(404, 'No saved signature');
+      if (profile.userId != null && actorUserId != null && profile.userId !== Number(actorUserId)) {
+        throw httpError(403, 'Forbidden', { code: 'forbidden' });
+      }
       const png = await repo.getSignerSignature(id);
       if (!png) throw httpError(404, 'No saved signature');
       return png;
@@ -266,6 +257,9 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       requireMutable(batch);
       let profile = signerProfileId ? await repo.getSignerProfile(Number(signerProfileId)) : null;
       if (signerProfileId && !profile) throw httpError(404, 'Signer profile not found');
+      if (profile && profile.userId != null && actorUserId != null && profile.userId !== Number(actorUserId)) {
+        throw httpError(403, 'You can only use your own saved signatures', { code: 'forbidden' });
+      }
       if (!profile) {
         const name = String(signerName ?? '').trim();
         if (!name) throw httpError(400, 'Enter the signer name');
@@ -277,7 +271,7 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
         png = await repo.getSignerSignature(profile.id);
         if (!png) throw httpError(400, 'This signer has no saved signature – draw one');
       } else {
-        png = await validSignaturePng(signature);
+        png = await validateSignaturePngDataUrl(signature);
         if (saveToProfile) profile = await repo.setSignerSignature(profile.id, png);
       }
       return repo.setBatchSigner(batch.id, { signerProfileId: profile.id, signerName: profile.name, signaturePng: png, actorUserId });

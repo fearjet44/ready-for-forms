@@ -2819,7 +2819,7 @@ export class PostgresRepository {
     const png = signaturePng ? Buffer.from(signaturePng) : null;
     const { rows } = await this.run(
       `INSERT INTO signer_profiles (name, user_id, signature_png, signature_sha256) VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+       RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
       [String(name ?? '').trim(), userId, png, png && sha256(png)],
     );
     return mapSignerProfile(rows[0]);
@@ -2830,8 +2830,15 @@ export class PostgresRepository {
     return mapSignerProfile(rows[0]) || null;
   }
 
-  async listSignerProfiles() {
-    const { rows } = await this.run(`${SIGNER_SELECT} ORDER BY updated_at DESC, id DESC`);
+  async listSignerProfiles({ userId = null } = {}) {
+    if (userId != null) {
+      const { rows } = await this.run(
+        `${SIGNER_SELECT} WHERE user_id = $1 OR user_id IS NULL ORDER BY is_default DESC, updated_at DESC, id DESC`,
+        [Number(userId)],
+      );
+      return rows.map(mapSignerProfile);
+    }
+    const { rows } = await this.run(`${SIGNER_SELECT} ORDER BY is_default DESC, updated_at DESC, id DESC`);
     return rows.map(mapSignerProfile);
   }
 
@@ -2844,11 +2851,71 @@ export class PostgresRepository {
     const png = Buffer.from(signaturePng);
     const { rows } = await this.run(
       `UPDATE signer_profiles SET signature_png = $2, signature_sha256 = $3, updated_at = now() WHERE id = $1
-       RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+       RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
       [id, png, sha256(png)],
     );
     if (!rows.length) throw notFound('Signer profile', id);
     return mapSignerProfile(rows[0]);
+  }
+
+  async getUserDefaultSignerProfile(userId) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) return null;
+    const { rows } = await this.run(
+      `${SIGNER_SELECT} WHERE user_id = $1 AND is_default = TRUE AND signature_png IS NOT NULL LIMIT 1`,
+      [uid],
+    );
+    return mapSignerProfile(rows[0]) || null;
+  }
+
+  async setUserDefaultSignature({ userId, name, signaturePng }) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) {
+      throw new StorageError('Valid userId is required', { code: 'invalid_user' });
+    }
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName || cleanName.length > 80) {
+      throw new StorageError('Signer name must be 1–80 characters', { code: 'invalid_name' });
+    }
+    const png = Buffer.from(signaturePng);
+    const digest = sha256(png);
+    return this.tx(async (c) => {
+      const exRes = await c.query(
+        'SELECT id FROM signer_profiles WHERE user_id = $1 AND is_default = TRUE LIMIT 1 FOR UPDATE',
+        [uid],
+      );
+      if (exRes.rows.length) {
+        const { rows } = await c.query(
+          `UPDATE signer_profiles
+           SET name = $2, signature_png = $3, signature_sha256 = $4, updated_at = now()
+           WHERE id = $1
+           RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
+          [exRes.rows[0].id, cleanName, png, digest],
+        );
+        return { profile: mapSignerProfile(rows[0]), replaced: true };
+      }
+      const { rows } = await c.query(
+        `INSERT INTO signer_profiles (user_id, name, signature_png, signature_sha256, is_default)
+         VALUES ($1, $2, $3, $4, TRUE)
+         RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
+        [uid, cleanName, png, digest],
+      );
+      return { profile: mapSignerProfile(rows[0]), replaced: false };
+    });
+  }
+
+  async clearUserDefaultSignature(userId) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) return { cleared: false };
+    return this.tx(async (c) => {
+      const res = await c.query(
+        `UPDATE signer_profiles
+         SET is_default = FALSE, signature_png = NULL, signature_sha256 = NULL, updated_at = now()
+         WHERE user_id = $1 AND is_default = TRUE`,
+        [uid],
+      );
+      return { cleared: Number(res.rowCount ?? 0) > 0 };
+    });
   }
 
   // Batch signing: batches

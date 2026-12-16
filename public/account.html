@@ -366,6 +366,49 @@
         </form>
       </section>
 
+      <section class="card" id="default-signature">
+        <div class="micro">Batch Signing Default</div>
+        <h2>Default Signature</h2>
+        <p class="hint">Draw or upload your default signature here. Batch Signing Step 2 will preselect it automatically so you can start signing with no extra click.</p>
+
+        <div id="defaultSigSavedView" hidden>
+          <div class="sig-preview-box">
+            <img id="defaultSigPreview" class="sig-preview-img" alt="Saved default signature" />
+          </div>
+          <p id="defaultSigSavedMeta" class="hint" style="margin: 8px 0 0"></p>
+          <div class="actions" style="margin-top: 12px">
+            <button type="button" class="secondary" id="replaceDefaultSigBtn">Replace signature</button>
+            <button type="button" class="secondary" id="clearDefaultSigBtn">Clear default signature</button>
+          </div>
+        </div>
+
+        <div id="defaultSigEditor" hidden>
+          <form id="defaultSigForm" autocomplete="off" novalidate>
+            <div class="fields single-col" style="margin-bottom: 12px">
+              <div class="field">
+                <label for="defaultSigName">Signer name</label>
+                <input id="defaultSigName" type="text" maxlength="80" autocomplete="name" placeholder="Alex Morgan" required />
+              </div>
+            </div>
+            <canvas id="defaultSigPad" class="sigpad"></canvas>
+            <input id="defaultSigFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+            <div class="sig-actions">
+              <span>Sign with a finger, Apple Pencil, or image file</span>
+              <span class="sig-btns">
+                <button type="button" class="link" id="uploadDefaultSigBtn">Upload image</button>
+                <button type="button" class="link" id="clearDefaultSigPadBtn">Clear</button>
+              </span>
+            </div>
+            <div class="actions" style="margin-top: 14px">
+              <button type="submit" id="saveDefaultSigBtn">Save default signature</button>
+              <button type="button" class="secondary" id="cancelDefaultSigEditBtn" hidden>Cancel</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="defaultSigMsg" class="status" role="status" aria-live="polite"></div>
+      </section>
+
       <section class="card" id="dataExportCard" hidden>
         <div class="micro">Portability &amp; Backup</div>
         <h2>Export Workspace Data</h2>

@@ -52,8 +52,22 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
       },
     ],
 
-    ['GET', route('/signers'), humanRead(async () => ok({ signers: await service.listSigners() }))],
-    ['GET', route(`/signers/${ID}/signature\\.png`), humanRead(async (_c, [id]) => file(await service.signerSignature(Number(id)), 'signature.png', { type: 'image/png' }))],
+    [
+      'GET',
+      route('/signers'),
+      humanRead(async ({ auth }) => {
+        const signers = await service.listSigners({ userId: auth.user.id });
+        const defaultSigner = signers.find((s) => s.isDefault && s.hasSignature) || null;
+        return ok({ signers, defaultSignerId: defaultSigner ? defaultSigner.id : null });
+      }),
+    ],
+    [
+      'GET',
+      route(`/signers/${ID}/signature\\.png`),
+      humanRead(async ({ auth }, [id]) =>
+        file(await service.signerSignature(Number(id), { actorUserId: auth.user.id }), 'signature.png', { type: 'image/png' }),
+      ),
+    ],
 
     ['GET', route('/batches'), batchRead(async () => ok({ batches: await service.listBatches() }))],
     [

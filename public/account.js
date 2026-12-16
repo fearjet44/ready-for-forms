@@ -1,4 +1,5 @@
 import { CSRF_HEADERS, authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav, signOut } from '/auth.js';
+import { imageFileToSignaturePng, mountSignaturePad } from '/sig-image.js';
 import { createPasskeyCredential, getPasskeyAssertion, isWebAuthnSupported } from '/webauthn.js';
 
 const $ = (id) => document.getElementById(id);
@@ -6,6 +7,8 @@ let authState = null;
 let latestRecoveryCodes = [];
 let hasPendingMfaSetup = false;
 let recoveryAcknowledged = true;
+let savedDefaultSignature = null;
+const defaultSigPad = $('defaultSigPad') ? mountSignaturePad($('defaultSigPad')) : null;
 
 function updateRecoveryAckControls() {
   const ack = Boolean($('recoverySavedAck')?.checked);
@@ -275,6 +278,30 @@ function renderBillingSection(state) {
   pill.className = state?.plan === 'solo' ? 'pill green' : 'pill';
 }
 
+function renderDefaultSignatureSection(sig, { editing = false } = {}) {
+  const savedView = $('defaultSigSavedView');
+  const editorView = $('defaultSigEditor');
+  if (!savedView || !editorView) return;
+  if (sig && !editing) {
+    savedView.hidden = false;
+    editorView.hidden = true;
+    const tag = encodeURIComponent(sig.signatureSha256 || sig.updatedAt || Date.now());
+    $('defaultSigPreview').src = `/api/account/signature.png?v=${tag}`;
+    $('defaultSigSavedMeta').textContent = `Saved as "${sig.name}". Preselected automatically in Batch Signing Step 2.`;
+  } else {
+    savedView.hidden = true;
+    editorView.hidden = false;
+    if ($('defaultSigName')) {
+      $('defaultSigName').value = sig?.name || authState?.user?.displayName || '';
+    }
+    if ($('cancelDefaultSigEditBtn')) {
+      $('cancelDefaultSigEditBtn').hidden = !sig;
+    }
+    defaultSigPad?.clear();
+    defaultSigPad?.resize();
+  }
+}
+
 function showMsg(el, kind, text) {
   if (!el) return;
   el.className = `status${kind ? ` show ${kind}` : ''}`;
@@ -291,9 +318,16 @@ async function refreshAccountUi({ recoveryCodes = null } = {}) {
       if (pkRes.ok) passkeys = (await pkRes.json()).passkeys || [];
     } catch {}
   }
+  try {
+    const sigRes = await authFetch('/api/account/signature');
+    if (sigRes.ok) {
+      savedDefaultSignature = (await sigRes.json()).signature || null;
+    }
+  } catch {}
   renderNav(authState.user);
   renderProfile(authState);
   renderMfaSection(authState, passkeys);
+  renderDefaultSignatureSection(savedDefaultSignature, { editing: false });
   renderAgentOnboardSection(authState);
   renderDataExportSection(authState);
   renderBillingSection(authState);
@@ -708,6 +742,86 @@ $('pinForm').addEventListener('submit', async (e) => {
     if (!err.authRequired) showMsg($('pinMsg'), 'err', err.message);
   } finally {
     $('pinBtn').disabled = false;
+  }
+});
+
+$('replaceDefaultSigBtn')?.addEventListener('click', () => {
+  showMsg($('defaultSigMsg'), '', '');
+  renderDefaultSignatureSection(savedDefaultSignature, { editing: true });
+});
+
+$('cancelDefaultSigEditBtn')?.addEventListener('click', () => {
+  showMsg($('defaultSigMsg'), '', '');
+  renderDefaultSignatureSection(savedDefaultSignature, { editing: false });
+});
+
+$('clearDefaultSigPadBtn')?.addEventListener('click', () => {
+  defaultSigPad?.clear();
+});
+
+$('uploadDefaultSigBtn')?.addEventListener('click', () => {
+  $('defaultSigFile')?.click();
+});
+
+$('defaultSigFile')?.addEventListener('change', async () => {
+  const file = $('defaultSigFile')?.files?.[0];
+  if ($('defaultSigFile')) $('defaultSigFile').value = '';
+  if (!file) return;
+  showMsg($('defaultSigMsg'), '', '');
+  try {
+    const png = await imageFileToSignaturePng(file);
+    defaultSigPad?.loadDataUrl(png);
+  } catch (err) {
+    showMsg($('defaultSigMsg'), 'err', err.message || 'Could not load image.');
+  }
+});
+
+$('defaultSigForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('defaultSigMsg'), '', '');
+  const name = $('defaultSigName')?.value?.trim() || '';
+  if (!name) return showMsg($('defaultSigMsg'), 'err', 'Enter the signer name.');
+  const signature = defaultSigPad?.png() || '';
+  if (!signature) return showMsg($('defaultSigMsg'), 'err', 'Draw or upload a signature first.');
+  $('saveDefaultSigBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/account/signature', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, signature }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.signature) {
+      return showMsg($('defaultSigMsg'), 'err', body.error || 'Could not save default signature.');
+    }
+    savedDefaultSignature = body.signature;
+    defaultSigPad?.clear();
+    renderDefaultSignatureSection(savedDefaultSignature, { editing: false });
+    showMsg($('defaultSigMsg'), 'ok', 'Default signature saved.');
+  } catch (err) {
+    if (!err.authRequired) showMsg($('defaultSigMsg'), 'err', err.message || 'Could not save default signature.');
+  } finally {
+    $('saveDefaultSigBtn').disabled = false;
+  }
+});
+
+$('clearDefaultSigBtn')?.addEventListener('click', async () => {
+  showMsg($('defaultSigMsg'), '', '');
+  $('clearDefaultSigBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/account/signature', { method: 'DELETE' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return showMsg($('defaultSigMsg'), 'err', body.error || 'Could not clear default signature.');
+    }
+    savedDefaultSignature = null;
+    defaultSigPad?.clear();
+    renderDefaultSignatureSection(null, { editing: true });
+    showMsg($('defaultSigMsg'), 'ok', 'Default signature cleared.');
+  } catch (err) {
+    if (!err.authRequired) showMsg($('defaultSigMsg'), 'err', err.message || 'Could not clear default signature.');
+  } finally {
+    $('clearDefaultSigBtn').disabled = false;
   }
 });
 

@@ -1,7 +1,9 @@
 import * as pdfjs from '/vendor/pdfjs/legacy/build/pdf.min.mjs';
 import { CSRF_HEADERS, redirectToLogin, renderNav, requireAuth } from '/auth.js';
-import { drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
+import { imageFileToSignaturePng, mountSignaturePad } from '/sig-image.js';
 import {
+  CURRENT_SIGNATURE_VALUE,
+  NEW_SIGNATURE_VALUE,
   dateOnPage,
   datePageOf,
   DEFAULT_PLACEMENT,
@@ -14,6 +16,7 @@ import {
   prevIndex,
   progressText,
   resizeBox,
+  resolveStep2SignatureSelection,
   sameBox,
   showDoneButton,
 } from '/batch/logic.js';
@@ -38,6 +41,8 @@ const state = {
   applyAll: true,
   pageIndex: 0,
   pageCount: 1,
+  savedSigners: [],
+  defaultSignerId: null,
   sigUrl: '',
   busy: false,
 };
@@ -183,11 +188,8 @@ async function showSetup(id) {
   updateSetupHeading(batch);
   renderFiles();
   await loadProfiles();
-  if (batch.signerName) $('signerName').value = batch.signerName;
-  $('sigState').textContent = batch.hasSignature ? `Using ${batch.signerName}'s signature for this batch.` : 'No signature yet.';
-  $('sigState').className = `hint${batch.hasSignature ? ' ok' : ''}`;
+  await renderStep2Signature({ autoApply: true });
   syncStart();
-  pad.resize();
   const zip = $('setupZip');
   zip.hidden = batch.counts.signed < 1;
   zip.href = `/api/batch/batches/${id}/download.zip`;
@@ -294,26 +296,102 @@ drop.addEventListener('drop', (e) => {
 });
 
 async function loadProfiles() {
-  const { signers } = await apiJson('GET', '/api/batch/signers');
-  const saved = signers.filter((s) => s.hasSignature);
-  $('profileField').hidden = saved.length === 0;
-  const select = $('profile');
-  select.replaceChildren();
-  for (const s of saved) select.append(new Option(s.name, String(s.id)));
+  const { signers, defaultSignerId } = await apiJson('GET', '/api/batch/signers');
+  state.savedSigners = (signers || []).filter((s) => s.hasSignature);
+  state.defaultSignerId = defaultSignerId ?? null;
 }
 
-$('useSaved').addEventListener('click', async () => {
-  try {
-    const id = Number($('profile').value);
-    const { batch } = await apiJson('PUT', `/api/batch/batches/${state.batch.id}/signature`, { json: { signerProfileId: id, useSaved: true } });
-    state.batch = batch;
-    $('signerName').value = batch.signerName;
-    $('sigState').textContent = `Using ${batch.signerName}'s saved signature.`;
+function updateSavedSigPreview(mode, selectedValue) {
+  const preview = $('savedSigPreview');
+  const meta = $('savedSigMeta');
+  if (!preview || !meta) return;
+  if (mode === 'current') {
+    const tag = encodeURIComponent(state.batch?.signatureSha256 || Date.now());
+    preview.src = `/api/batch/batches/${state.batch.id}/signature.png?v=${tag}`;
+    meta.textContent = state.batch?.signerName ? `Signer: ${state.batch.signerName}` : 'Current batch signature';
+    return;
+  }
+  const prof = state.savedSigners.find((s) => String(s.id) === String(selectedValue));
+  if (prof) {
+    const tag = encodeURIComponent(prof.signatureSha256 || Date.now());
+    preview.src = `/api/batch/signers/${prof.id}/signature.png?v=${tag}`;
+    meta.textContent = prof.isDefault ? `Signer: ${prof.name} (Default)` : `Signer: ${prof.name}`;
+  } else {
+    preview.removeAttribute('src');
+    meta.textContent = '';
+  }
+}
+
+function applyStep2PanelMode(mode, selectedValue) {
+  const isNew = mode === 'new';
+  $('savedSigPanel').hidden = isNew;
+  $('newSigPanel').hidden = !isNew;
+  if (isNew) {
+    if (!$('signerName').value.trim() && state.user?.displayName) {
+      $('signerName').value = state.user.displayName;
+    }
+    pad.resize();
+  } else {
+    updateSavedSigPreview(mode, selectedValue);
+  }
+  if (state.batch?.hasSignature) {
+    $('sigState').textContent = `Using ${state.batch.signerName}'s signature for this batch.`;
     $('sigState').className = 'hint ok';
+  } else {
+    $('sigState').textContent = 'No signature yet.';
+    $('sigState').className = 'hint';
+  }
+}
+
+async function applySavedSignatureProfile(profileId, { isDefaultAuto = false } = {}) {
+  $('profile').disabled = true;
+  try {
+    const { batch } = await apiJson('PUT', `/api/batch/batches/${state.batch.id}/signature`, {
+      json: { signerProfileId: Number(profileId), useSaved: true },
+    });
+    state.batch = batch;
+    applyStep2PanelMode('saved', String(profileId));
+    $('sigState').textContent = isDefaultAuto
+      ? `Using ${batch.signerName}'s default saved signature for this batch.`
+      : `Using ${batch.signerName}'s saved signature for this batch.`;
+    $('sigState').className = 'hint ok';
+    msg($('setupMsg'), '');
     syncStart();
   } catch (err) {
-    msg($('setupMsg'), err.message);
+    if (!err.locked) msg($('setupMsg'), err.message);
+  } finally {
+    $('profile').disabled = Boolean(state.batch?.completedAt);
   }
+}
+
+async function renderStep2Signature({ autoApply = false } = {}) {
+  const sel = resolveStep2SignatureSelection({
+    batch: state.batch,
+    savedSigners: state.savedSigners,
+    defaultSignerId: state.defaultSignerId,
+  });
+  const select = $('profile');
+  select.replaceChildren();
+  for (const opt of sel.options) select.append(new Option(opt.label, opt.value));
+  select.value = sel.selectedValue;
+  applyStep2PanelMode(sel.mode, sel.selectedValue);
+  if (autoApply && sel.autoApplyProfileId != null && !state.batch?.completedAt) {
+    await applySavedSignatureProfile(sel.autoApplyProfileId, { isDefaultAuto: true });
+  }
+}
+
+$('profile').addEventListener('change', async () => {
+  const val = $('profile').value;
+  if (val === NEW_SIGNATURE_VALUE) {
+    msg($('setupMsg'), '');
+    applyStep2PanelMode('new', val);
+    return;
+  }
+  if (val === CURRENT_SIGNATURE_VALUE) {
+    applyStep2PanelMode('current', val);
+    return;
+  }
+  await applySavedSignatureProfile(Number(val));
 });
 
 $('saveSig').addEventListener('click', async () => {
@@ -327,15 +405,15 @@ $('saveSig').addEventListener('click', async () => {
       json: { signerName, signature, saveToProfile: $('saveProfile').checked },
     });
     state.batch = batch;
-    $('sigState').textContent = `Using ${batch.signerName}'s signature for this batch.`;
-    $('sigState').className = 'hint ok';
+    pad.clear();
     msg($('setupMsg'), '');
     await loadProfiles();
+    await renderStep2Signature({ autoApply: false });
     syncStart();
   } catch (err) {
     msg($('setupMsg'), err.message);
   } finally {
-    $('saveSig').disabled = false;
+    $('saveSig').disabled = Boolean(state.batch?.completedAt);
   }
 });
 
@@ -347,8 +425,9 @@ function syncStart() {
   $('start').textContent = state.batch?.placement ? 'Continue signing' : 'Place and sign';
   $('drop').hidden = completed;
   $('file').disabled = completed;
+  $('profile').disabled = completed;
   $('saveSig').disabled = completed;
-  $('useSaved').disabled = completed;
+  if (completed) $('newSigPanel').hidden = true;
   $('batchCompletedBadge').hidden = !completed;
   $('completeBatchBtn').hidden = completed || !(state.batch?.counts?.signed >= 1 && state.batch?.counts?.signing === 0);
   $('redeliverBatchBtn').hidden = !completed;
@@ -399,69 +478,7 @@ $('setupZip').addEventListener('click', (e) => {
 
 // ---------- Signature pad ----------
 
-function mountPad(canvas) {
-  const ctx = canvas.getContext('2d');
-  let drawing = false;
-  let dirty = false;
-  let uploadedPng = '';
-  const paint = () => {
-    const ratio = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const snapshot = !uploadedPng && dirty ? canvas.toDataURL('image/png') : '';
-    canvas.width = Math.max(1, Math.round(rect.width * ratio));
-    canvas.height = Math.max(1, Math.round(rect.height * ratio));
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#0b1a5c';
-    if (uploadedPng) {
-      const img = new Image();
-      img.onload = () => drawFittedImage(ctx, img, rect.width, rect.height);
-      img.src = uploadedPng;
-    } else if (snapshot) {
-      const img = new Image();
-      img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height);
-      img.src = snapshot;
-    }
-  };
-  const pos = (e) => {
-    const r = canvas.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top];
-  };
-  canvas.addEventListener('pointerdown', (e) => {
-    if (uploadedPng) uploadedPng = '';
-    drawing = true;
-    canvas.setPointerCapture(e.pointerId);
-    ctx.beginPath();
-    ctx.moveTo(...pos(e));
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!drawing) return;
-    ctx.lineTo(...pos(e));
-    ctx.stroke();
-    dirty = true;
-  });
-  canvas.addEventListener('pointerup', () => (drawing = false));
-  canvas.addEventListener('pointercancel', () => (drawing = false));
-  requestAnimationFrame(paint);
-  window.addEventListener('orientationchange', () => setTimeout(paint, 300));
-  return {
-    png: () => uploadedPng || (dirty ? canvas.toDataURL('image/png') : ''),
-    loadDataUrl: (dataUrl) => {
-      uploadedPng = dataUrl;
-      dirty = true;
-      paint();
-    },
-    clear: () => {
-      uploadedPng = '';
-      dirty = false;
-      paint();
-    },
-    resize: () => requestAnimationFrame(paint),
-  };
-}
-const pad = mountPad($('pad'));
+const pad = mountSignaturePad($('pad'));
 $('clearPad').addEventListener('click', () => pad.clear());
 $('uploadSig').addEventListener('click', () => $('sigFile').click());
 $('sigFile').addEventListener('change', async () => {

@@ -133,3 +133,59 @@ export function obviousNonPdf(file) {
   if (name || type) return `"${name || 'This file'}" is not a PDF. Export it to PDF first (in Word: File > Save As > PDF), then upload the PDF.`;
   return '';
 }
+
+export const NEW_SIGNATURE_VALUE = '__new__';
+export const CURRENT_SIGNATURE_VALUE = '__current__';
+
+/**
+ * Resolve Batch Step 2 signature picker options, initial selection, panel mode, and whether
+ * the user's saved default signature should be auto-applied with zero extra clicks.
+ */
+export function resolveStep2SignatureSelection({ batch, savedSigners = [], defaultSignerId = null } = {}) {
+  const saved = Array.isArray(savedSigners) ? savedSigners.filter((s) => s && s.hasSignature !== false) : [];
+  const options = saved.map((s) => ({
+    value: String(s.id),
+    label: s.isDefault ? `${s.name} (Default)` : s.name,
+  }));
+
+  if (batch?.hasSignature) {
+    const matched = batch.signerProfileId != null && saved.some((s) => Number(s.id) === Number(batch.signerProfileId));
+    if (matched) {
+      return {
+        selectedValue: String(batch.signerProfileId),
+        mode: 'saved',
+        autoApplyProfileId: null,
+        options: [...options, { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' }],
+      };
+    }
+    const currentLabel = batch.signerName ? `${batch.signerName} (Current batch)` : 'Current batch signature';
+    return {
+      selectedValue: CURRENT_SIGNATURE_VALUE,
+      mode: 'current',
+      autoApplyProfileId: null,
+      options: [
+        { value: CURRENT_SIGNATURE_VALUE, label: currentLabel },
+        ...options,
+        { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' },
+      ],
+    };
+  }
+
+  const defaultProfile =
+    saved.find((s) => (defaultSignerId != null && Number(s.id) === Number(defaultSignerId)) || s.isDefault) || null;
+  if (defaultProfile && !batch?.completedAt) {
+    return {
+      selectedValue: String(defaultProfile.id),
+      mode: 'saved',
+      autoApplyProfileId: defaultProfile.id,
+      options: [...options, { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' }],
+    };
+  }
+
+  return {
+    selectedValue: NEW_SIGNATURE_VALUE,
+    mode: 'new',
+    autoApplyProfileId: null,
+    options: [...options, { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' }],
+  };
+}

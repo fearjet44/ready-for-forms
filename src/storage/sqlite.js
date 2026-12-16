@@ -2991,7 +2991,7 @@ export class SqliteRepository {
       mapSignerProfile(
         this.get(
           `INSERT INTO signer_profiles (name, user_id, signature_png, signature_sha256) VALUES (?, ?, ?, ?)
-           RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+           RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
           String(name ?? '').trim(),
           userId,
           png,
@@ -3005,8 +3005,14 @@ export class SqliteRepository {
     return mapSignerProfile(this.get(`${SIGNER_SELECT} WHERE id = ?`, id)) || null;
   }
 
-  async listSignerProfiles() {
-    return this.all(`${SIGNER_SELECT} ORDER BY updated_at DESC, id DESC`).map(mapSignerProfile);
+  async listSignerProfiles({ userId = null } = {}) {
+    if (userId != null) {
+      return this.all(
+        `${SIGNER_SELECT} WHERE user_id = ? OR user_id IS NULL ORDER BY is_default DESC, updated_at DESC, id DESC`,
+        Number(userId),
+      ).map(mapSignerProfile);
+    }
+    return this.all(`${SIGNER_SELECT} ORDER BY is_default DESC, updated_at DESC, id DESC`).map(mapSignerProfile);
   }
 
   async getSignerSignature(id) {
@@ -3018,7 +3024,7 @@ export class SqliteRepository {
     const row = this.wrap(() =>
       this.get(
         `UPDATE signer_profiles SET signature_png = ?, signature_sha256 = ?, updated_at = ${NOW} WHERE id = ?
-         RETURNING id, user_id, name, signature_sha256, created_at, updated_at`,
+         RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
         png,
         sha256(png),
         id,
@@ -3026,6 +3032,70 @@ export class SqliteRepository {
     );
     if (!row) throw notFound('Signer profile', id);
     return mapSignerProfile(row);
+  }
+
+  async getUserDefaultSignerProfile(userId) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) return null;
+    const row = this.get(
+      `${SIGNER_SELECT} WHERE user_id = ? AND is_default = 1 AND signature_png IS NOT NULL LIMIT 1`,
+      uid,
+    );
+    return mapSignerProfile(row) || null;
+  }
+
+  async setUserDefaultSignature({ userId, name, signaturePng }) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) {
+      throw new StorageError('Valid userId is required', { code: 'invalid_user' });
+    }
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName || cleanName.length > 80) {
+      throw new StorageError('Signer name must be 1–80 characters', { code: 'invalid_name' });
+    }
+    const png = Buffer.from(signaturePng);
+    const digest = sha256(png);
+    return this.tx(() => {
+      const existing = this.get('SELECT id FROM signer_profiles WHERE user_id = ? AND is_default = 1 LIMIT 1', uid);
+      if (existing) {
+        const row = this.get(
+          `UPDATE signer_profiles
+           SET name = ?, signature_png = ?, signature_sha256 = ?, updated_at = ${NOW}
+           WHERE id = ?
+           RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
+          cleanName,
+          png,
+          digest,
+          existing.id,
+        );
+        return { profile: mapSignerProfile(row), replaced: true };
+      }
+      const row = this.get(
+        `INSERT INTO signer_profiles (user_id, name, signature_png, signature_sha256, is_default)
+         VALUES (?, ?, ?, ?, 1)
+         RETURNING id, user_id, name, signature_sha256, is_default, created_at, updated_at`,
+        uid,
+        cleanName,
+        png,
+        digest,
+      );
+      return { profile: mapSignerProfile(row), replaced: false };
+    });
+  }
+
+  async clearUserDefaultSignature(userId) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) return { cleared: false };
+    return this.tx(() => {
+      const info = this.db
+        .prepare(
+          `UPDATE signer_profiles
+           SET is_default = 0, signature_png = NULL, signature_sha256 = NULL, updated_at = ${NOW}
+           WHERE user_id = ? AND is_default = 1`,
+        )
+        .run(uid);
+      return { cleared: Number(info.changes ?? 0) > 0 };
+    });
   }
 
   // Batch signing: batches

@@ -80,3 +80,69 @@ export async function imageFileToSignaturePng(file) {
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+/**
+ * Mount a pointer/touch drawing pad onto a `<canvas>` with image upload preview & clear helpers.
+ */
+export function mountSignaturePad(canvas) {
+  const ctx = canvas.getContext('2d');
+  let drawing = false;
+  let dirty = false;
+  let uploadedPng = '';
+  const paint = () => {
+    const ratio = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const snapshot = !uploadedPng && dirty && canvas.width > 0 && canvas.height > 0 ? canvas.toDataURL('image/png') : '';
+    canvas.width = Math.max(1, Math.round(rect.width * ratio));
+    canvas.height = Math.max(1, Math.round(rect.height * ratio));
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0b1a5c';
+    if (uploadedPng) {
+      const img = new Image();
+      img.onload = () => drawFittedImage(ctx, img, rect.width, rect.height);
+      img.src = uploadedPng;
+    } else if (snapshot && rect.width > 0 && rect.height > 0) {
+      const img = new Image();
+      img.onload = () => ctx.drawImage(img, 0, 0, rect.width, rect.height);
+      img.src = snapshot;
+    }
+  };
+  const pos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    if (uploadedPng) uploadedPng = '';
+    drawing = true;
+    canvas.setPointerCapture(e.pointerId);
+    ctx.beginPath();
+    ctx.moveTo(...pos(e));
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drawing) return;
+    ctx.lineTo(...pos(e));
+    ctx.stroke();
+    dirty = true;
+  });
+  canvas.addEventListener('pointerup', () => (drawing = false));
+  canvas.addEventListener('pointercancel', () => (drawing = false));
+  requestAnimationFrame(paint);
+  window.addEventListener('orientationchange', () => setTimeout(paint, 300));
+  return {
+    png: () => uploadedPng || (dirty ? canvas.toDataURL('image/png') : ''),
+    loadDataUrl: (dataUrl) => {
+      uploadedPng = dataUrl;
+      dirty = true;
+      paint();
+    },
+    clear: () => {
+      uploadedPng = '';
+      dirty = false;
+      paint();
+    },
+    resize: () => requestAnimationFrame(paint),
+  };
+}

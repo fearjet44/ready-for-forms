@@ -77,29 +77,35 @@
       <section class="card">
         <div class="micro">Step 2</div>
         <h2>2. Signature</h2>
-        <p class="hint">Draw once or upload a signature image for the whole batch. Each PDF is stamped with the signature image, date, and sequential serial, and your PIN check, intent, signer, and file SHA-256 are recorded in the audit log — it does not add a PDF digital certificate or Signature Certificate page. For records that need an embedded Signature Certificate, use a signed form on the <a href="/">Forms</a> page.</p>
-        <div class="field" style="margin-bottom: 12px">
-          <label for="signerName">Signer</label>
-          <input id="signerName" type="text" autocomplete="name" placeholder="Alex Morgan" />
+        <p class="hint">Choose a saved signature or create a new one for the whole batch. Each PDF is stamped with the signature image, date, and sequential serial, and your PIN check, intent, signer, and file SHA-256 are recorded in the audit log — it does not add a PDF digital certificate or Signature Certificate page. For records that need an embedded Signature Certificate, use a signed form on the <a href="/">Forms</a> page.</p>
+        <div class="field" id="profileField" style="margin-bottom: 12px">
+          <label for="profile">Signature</label>
+          <select id="profile"></select>
         </div>
-        <div class="field" id="profileField" style="margin-bottom: 12px" hidden>
-          <label for="profile">Saved signature</label>
-          <div class="profile-row">
-            <select id="profile"></select>
-            <button type="button" class="secondary" id="useSaved">Use saved</button>
+        <div id="savedSigPanel" hidden>
+          <div class="sig-preview-box">
+            <img id="savedSigPreview" class="sig-preview-img" alt="Selected signature preview" />
           </div>
+          <p id="savedSigMeta" class="hint" style="margin: 8px 0 0"></p>
+          <p class="hint" style="margin: 4px 0 0">Manage your default signature on <a href="/account.html#default-signature">Account</a>.</p>
         </div>
-        <canvas id="pad" class="sigpad"></canvas>
-        <input id="sigFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
-        <div class="sig-actions">
-          <span>Sign with a finger, Apple Pencil, or image file</span>
-          <span class="sig-btns">
-            <button type="button" class="link" id="uploadSig">Upload image</button>
-            <button type="button" class="link" id="clearPad">Clear</button>
-          </span>
+        <div id="newSigPanel" hidden>
+          <div class="field" style="margin-bottom: 12px">
+            <label for="signerName">Signer</label>
+            <input id="signerName" type="text" autocomplete="name" placeholder="Alex Morgan" />
+          </div>
+          <canvas id="pad" class="sigpad"></canvas>
+          <input id="sigFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+          <div class="sig-actions">
+            <span>Sign with a finger, Apple Pencil, or image file</span>
+            <span class="sig-btns">
+              <button type="button" class="link" id="uploadSig">Upload image</button>
+              <button type="button" class="link" id="clearPad">Clear</button>
+            </span>
+          </div>
+          <label class="check" style="margin-top: 10px"><input id="saveProfile" type="checkbox" checked /><span>Save this signature for next time</span></label>
+          <div class="actions" style="margin-top: 12px"><button type="button" id="saveSig">Use this signature</button></div>
         </div>
-        <label class="check" style="margin-top: 10px"><input id="saveProfile" type="checkbox" checked /><span>Save this signature for next time</span></label>
-        <div class="actions" style="margin-top: 12px"><button type="button" id="saveSig">Use this signature</button></div>
         <p id="sigState" class="hint"></p>
       </section>
 
