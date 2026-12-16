@@ -1,6 +1,13 @@
 import { parseCookies } from '../http.js';
 import { sendMail } from '../mail/deliver.js';
-import { SELF_REGISTRATION_ROLES, USER_ROLES } from '../storage/repository.js';
+import {
+  isSignCapableRole,
+  isValidRoleSlug,
+  normalizeRoleSlug,
+  selfRegistrationRoleSlugs,
+  slugifyRoleLabel,
+  validateRoleLabel,
+} from './roles.js';
 import {
   API_TOKEN_SCOPES,
   BOT_LISTENER_SCOPES,
@@ -53,7 +60,6 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BEARER_RE = /^Bearer\s+(\S+)$/i;
 const SESSION_TOUCH_MS = 300_000;
 const TOKEN_TOUCH_MS = 60_000;
-const isSigningRole = (role) => role === 'pilot' || role === 'mechanic' || role === 'admin';
 
 const httpError = (status, message, code, extra = {}) =>
   Object.assign(new Error(message), { status, expose: true, ...(code ? { code } : {}), ...extra });
@@ -62,6 +68,14 @@ const httpError = (status, message, code, extra = {}) =>
  * Core authentication, user lifecycle, session management, and scoped API token service.
  */
 export function createAuthService({ repo, config, clock = () => new Date() }) {
+  const isSoloPlan = () => config.auth?.plan === 'solo';
+  async function attachRoleMetadata(user) {
+    if (!user) return user;
+    if (isSoloPlan()) return { ...user, canSign: true };
+    const roleDef = await repo.getWorkspaceRole(user.role);
+    const canSign = isSignCapableRole(user.role, roleDef ? [roleDef] : []);
+    return { ...user, canSign, roleLabel: roleDef?.label || user.role };
+  }
   const sessionHours = () => config.auth?.sessionHours || 12;
   const mfaPendingMinutes = () => config.auth?.mfaPendingMinutes || 10;
   const passwordResetMinutes = () => config.auth?.passwordResetMinutes || 30;
@@ -110,7 +124,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       if (!token.lastUsedAt || now.getTime() - new Date(token.lastUsedAt).getTime() >= TOKEN_TOUCH_MS) {
         await repo.touchApiToken(token.id, now.toISOString());
       }
-      return { type: 'token', user, apiToken: token, scopes: token.scopes, mfaPending: false };
+      return { type: 'token', user: await attachRoleMetadata(user), apiToken: token, scopes: token.scopes, mfaPending: false };
     }
 
     const rawCookie = parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -128,7 +142,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     if (!session.lastSeenAt || now.getTime() - new Date(session.lastSeenAt).getTime() >= SESSION_TOUCH_MS) {
       await repo.touchSession(session.id, now.toISOString());
     }
-    return { type: 'session', user, session, mfaPending };
+    return { type: 'session', user: await attachRoleMetadata(user), session, mfaPending };
   }
 
   async function verifyBotToken(rawToken) {
@@ -143,7 +157,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     if (!token.lastUsedAt || now.getTime() - new Date(token.lastUsedAt).getTime() >= TOKEN_TOUCH_MS) {
       await repo.touchApiToken(token.id, now.toISOString());
     }
-    return { user, apiToken: token, scopes: token.scopes };
+    return { user: await attachRoleMetadata(user), apiToken: token, scopes: token.scopes };
   }
 
   async function login({ email, password, userAgent = null, ipAddress = null, send = null, logger = console } = {}) {
@@ -254,7 +268,14 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     });
   }
 
-  async function createUser({ email, displayName, role = 'pilot', password, pin, actorUserId = null } = {}) {
+  async function createUser({ email, displayName, role, password, pin, actorUserId = null } = {}) {
+    const workspaceRoles = await repo.listWorkspaceRoles();
+    const roleSlugs = workspaceRoles.map((r) => r.slug);
+    const defaultRole =
+      roleSlugs.includes('pilot')
+        ? 'pilot'
+        : workspaceRoles.find((r) => r.slug !== 'admin' && r.canSign)?.slug || 'viewer';
+    const cleanRole = role === undefined ? defaultRole : normalizeRoleSlug(role);
     const hasPinProvided = pin !== undefined && pin !== null && String(pin) !== '';
     const rejectCreate = async (err) => {
       if (actorUserId != null) {
@@ -267,7 +288,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
             details: {
               reason: err.code || 'unknown',
               status: err.status || 400,
-              role: USER_ROLES.includes(role) ? role : 'invalid',
+              role: roleSlugs.includes(cleanRole) ? cleanRole : 'invalid',
               hasPinProvided,
             },
           });
@@ -282,7 +303,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     if (!EMAIL_RE.test(cleanEmail)) return rejectCreate(httpError(400, 'Enter a valid email address', 'invalid_email'));
     const cleanName = String(displayName ?? '').trim();
     if (!cleanName || cleanName.length > 80) return rejectCreate(httpError(400, 'Display name must be 1–80 characters', 'invalid_name'));
-    if (!USER_ROLES.includes(role)) return rejectCreate(httpError(400, `Role must be one of: ${USER_ROLES.join(', ')}`, 'invalid_role'));
+    if (!roleSlugs.includes(cleanRole)) return rejectCreate(httpError(400, `Role must be one of: ${roleSlugs.join(', ')}`, 'invalid_role'));
     if (typeof password !== 'string' || password.length < PASSWORD_MIN_LENGTH) {
       return rejectCreate(httpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`, 'invalid_password'));
     }
@@ -294,7 +315,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     const passwordHash = await hashPassword(password);
     let user;
     try {
-      user = await repo.createUser({ email: cleanEmail, displayName: cleanName, role, passwordHash, pinHash });
+      user = await repo.createUser({ email: cleanEmail, displayName: cleanName, role: cleanRole, passwordHash, pinHash });
     } catch (err) {
       if (err?.code === 'unique_violation') {
         return rejectCreate(httpError(409, 'A user with that email already exists', 'unique_violation'));
@@ -332,8 +353,11 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       changed.push('displayName');
     }
     if (role !== undefined) {
-      if (!USER_ROLES.includes(role)) throw httpError(400, `Role must be one of: ${USER_ROLES.join(', ')}`, 'invalid_role');
-      patch.role = role;
+      const workspaceRoles = await repo.listWorkspaceRoles();
+      const roleSlugs = workspaceRoles.map((r) => r.slug);
+      const cleanRole = normalizeRoleSlug(role);
+      if (!roleSlugs.includes(cleanRole)) throw httpError(400, `Role must be one of: ${roleSlugs.join(', ')}`, 'invalid_role');
+      patch.role = cleanRole;
       changed.push('role');
     }
     if (active !== undefined) {
@@ -1555,21 +1579,109 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     });
   }
 
+  async function listWorkspaceRoles() {
+    return repo.listWorkspaceRoles();
+  }
+
+  async function createWorkspaceRole({ label, slug, canSign = true, sortOrder = 100, actorUserId = null } = {}) {
+    const labelCheck = validateRoleLabel(label);
+    if (!labelCheck.ok) {
+      throw httpError(400, labelCheck.error, 'invalid_role_label');
+    }
+    const cleanSlug =
+      slug !== undefined && slug !== null && String(slug).trim() !== ''
+        ? normalizeRoleSlug(slug)
+        : slugifyRoleLabel(labelCheck.value);
+    if (!isValidRoleSlug(cleanSlug)) {
+      throw httpError(400, 'Role slug must start with a lowercase letter and contain only a–z, 0–9, hyphens, or underscores (max 40 chars)', 'invalid_role_slug');
+    }
+    if (canSign !== undefined && typeof canSign !== 'boolean') {
+      throw httpError(400, 'canSign must be a boolean', 'invalid_role');
+    }
+    const role = await repo.createWorkspaceRole({
+      slug: cleanSlug,
+      label: labelCheck.value,
+      canSign: Boolean(canSign),
+      sortOrder,
+    });
+    await repo.appendAudit({
+      actorUserId,
+      action: 'role.create',
+      entityType: 'role',
+      entityId: role.slug,
+      details: { slug: role.slug, label: role.label, canSign: role.canSign },
+    });
+    return { role, roles: await repo.listWorkspaceRoles() };
+  }
+
+  async function updateWorkspaceRole(slug, { label, newSlug, canSign, sortOrder, actorUserId = null } = {}) {
+    if (label === undefined && newSlug === undefined && canSign === undefined && sortOrder === undefined) {
+      throw httpError(400, 'Provide label, newSlug, or canSign to update', 'invalid_role');
+    }
+    if (canSign !== undefined && typeof canSign !== 'boolean') {
+      throw httpError(400, 'canSign must be a boolean', 'invalid_role');
+    }
+    const result = await repo.updateWorkspaceRole(slug, { label, newSlug, canSign, sortOrder });
+    await repo.appendAudit({
+      actorUserId,
+      action: 'role.update',
+      entityType: 'role',
+      entityId: result.role.slug,
+      details: {
+        previousSlug: result.previous.slug,
+        slug: result.role.slug,
+        previousLabel: result.previous.label,
+        label: result.role.label,
+        previousCanSign: result.previous.canSign,
+        canSign: result.role.canSign,
+        migratedUsers: result.migratedUsers,
+      },
+    });
+    return { role: result.role, roles: await repo.listWorkspaceRoles() };
+  }
+
+  async function deleteWorkspaceRole(slug, { reassignTo = null, actorUserId = null } = {}) {
+    const result = await repo.deleteWorkspaceRole(slug, { reassignTo });
+    await repo.appendAudit({
+      actorUserId,
+      action: 'role.delete',
+      entityType: 'role',
+      entityId: result.deleted.slug,
+      details: {
+        slug: result.deleted.slug,
+        label: result.deleted.label,
+        reassignedUsers: result.reassignedUsers,
+        reassignTo: result.reassignTo,
+      },
+    });
+    return {
+      deleted: result.deleted,
+      reassignedUsers: result.reassignedUsers,
+      reassignTo: result.reassignTo,
+      roles: await repo.listWorkspaceRoles(),
+    };
+  }
+
   async function getSelfRegistrationSettings() {
-    const stored = await repo.getAppSetting(SELF_REG_SETTING_KEY);
+    const [stored, workspaceRoles] = await Promise.all([repo.getAppSetting(SELF_REG_SETTING_KEY), repo.listWorkspaceRoles()]);
+    const allowedRoles = selfRegistrationRoleSlugs(workspaceRoles);
+    const allowedRoleDetails = workspaceRoles
+      .filter((r) => r.slug !== 'admin')
+      .map(({ slug, label, canSign }) => ({ slug, label, canSign }));
     const envEnabled = Boolean(config.auth?.selfRegistrationEnabled);
-    const envDefaultRole = SELF_REGISTRATION_ROLES.includes(config.auth?.selfRegistrationDefaultRole)
+    const envDefaultRole = allowedRoles.includes(config.auth?.selfRegistrationDefaultRole)
       ? config.auth.selfRegistrationDefaultRole
       : 'viewer';
     const enabled = typeof stored?.value?.enabled === 'boolean' ? stored.value.enabled : envEnabled;
-    const defaultRole = SELF_REGISTRATION_ROLES.includes(stored?.value?.defaultRole)
+    const defaultRole = allowedRoles.includes(stored?.value?.defaultRole)
       ? stored.value.defaultRole
       : envDefaultRole;
     return {
       enabled,
       defaultRole,
-      canSign: isSigningRole(defaultRole),
-      allowedRoles: [...SELF_REGISTRATION_ROLES],
+      canSign: isSignCapableRole(defaultRole, workspaceRoles),
+      allowedRoles,
+      allowedRoleDetails,
       source: stored ? 'admin' : 'env',
       updatedAt: stored?.updatedAt ?? null,
       updatedBy: stored?.updatedBy ?? null,
@@ -1583,14 +1695,16 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     if (enabled !== undefined && typeof enabled !== 'boolean') {
       throw httpError(400, 'enabled must be a boolean', 'invalid_setting');
     }
+    const workspaceRoles = await repo.listWorkspaceRoles();
+    const allowedRoles = selfRegistrationRoleSlugs(workspaceRoles);
     let normalizedRole;
     if (defaultRole !== undefined) {
       normalizedRole = typeof defaultRole === 'string' ? defaultRole.trim().toLowerCase() : '';
       if (normalizedRole === 'admin') {
         throw httpError(400, 'Admin role cannot be assigned via self-registration', 'invalid_role');
       }
-      if (!SELF_REGISTRATION_ROLES.includes(normalizedRole)) {
-        throw httpError(400, `Default role must be one of: ${SELF_REGISTRATION_ROLES.join(', ')}`, 'invalid_role');
+      if (!allowedRoles.includes(normalizedRole)) {
+        throw httpError(400, `Default role must be one of: ${allowedRoles.join(', ')}`, 'invalid_role');
       }
     }
 
@@ -1627,7 +1741,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       throw httpError(403, 'Self-registration is disabled', 'self_registration_disabled');
     }
 
-    const role = SELF_REGISTRATION_ROLES.includes(settings.defaultRole) ? settings.defaultRole : 'viewer';
+    const role = settings.allowedRoles.includes(settings.defaultRole) ? settings.defaultRole : 'viewer';
     const cleanEmail = String(email ?? '').trim();
     if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
     const cleanName = String(displayName ?? '').trim();
@@ -1725,6 +1839,10 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     regenerateRecoveryCodes,
     disableMfa,
     adminResetUserMfa,
+    listWorkspaceRoles,
+    createWorkspaceRole,
+    updateWorkspaceRole,
+    deleteWorkspaceRole,
     getSelfRegistrationSettings,
     updateSelfRegistrationSettings,
     registerSelf,

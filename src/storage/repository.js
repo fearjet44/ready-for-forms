@@ -91,6 +91,11 @@ export const REPOSITORY_METHODS = [
   'getUser',
   'getUserByEmail',
   'listUsers',
+  'listWorkspaceRoles',
+  'getWorkspaceRole',
+  'createWorkspaceRole',
+  'updateWorkspaceRole',
+  'deleteWorkspaceRole',
   'upsertForm',
   'getForm',
   'listForms',
@@ -971,3 +976,53 @@ export const mapDeliveryDownloadToken = (r) =>
     lastDownloadedAt: toIso(r.last_downloaded_at),
     createdAt: toIso(r.created_at),
   };
+
+export const mapWorkspaceRole = (r) =>
+  r && {
+    slug: r.slug,
+    label: r.label,
+    canSign: Boolean(r.can_sign),
+    isSystem: Boolean(r.is_system),
+    sortOrder: Number(r.sort_order ?? 100),
+    userCount: Number(r.user_count ?? 0),
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+
+/** Rewrite stored `org.stage_roles` app setting value when a workspace role slug changes, loses canSign, or is deleted. */
+export function rewriteStageRoleOverridesSetting(value, { fromSlug, toSlug = null, remove = false, replacementSlug = null } = {}) {
+  const overrides = value?.overrides;
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) return null;
+  let changed = false;
+  const nextOverrides = {};
+  for (const [formId, stageMap] of Object.entries(overrides)) {
+    if (!stageMap || typeof stageMap !== 'object' || Array.isArray(stageMap)) continue;
+    const nextStageMap = {};
+    for (const [stageId, roles] of Object.entries(stageMap)) {
+      if (!Array.isArray(roles)) continue;
+      if (!roles.includes(fromSlug)) {
+        nextStageMap[stageId] = [...roles];
+        continue;
+      }
+      changed = true;
+      const seen = new Set();
+      const updated = [];
+      for (const r of roles) {
+        const mapped = r === fromSlug ? (remove ? replacementSlug : toSlug || fromSlug) : r;
+        if (!mapped || seen.has(mapped)) continue;
+        seen.add(mapped);
+        updated.push(mapped);
+      }
+      nextStageMap[stageId] = updated.length ? updated : ['admin'];
+    }
+    nextOverrides[formId] = nextStageMap;
+  }
+  return changed ? { ...value, overrides: nextOverrides } : null;
+}
+
+/** Rewrite stored `auth.self_registration` app setting value when a workspace role slug changes or is deleted. */
+export function rewriteSelfRegSetting(value, { fromSlug, toSlug } = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (value.defaultRole !== fromSlug || !toSlug || toSlug === fromSlug) return null;
+  return { ...value, defaultRole: toSlug };
+}

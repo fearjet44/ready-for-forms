@@ -242,14 +242,15 @@ export function validateMelCalendarInput({ melCalendarBasis, melTimeZone = '' } 
   return { ok: true, value: { melCalendarBasis: 'utc', melTimeZone: null } };
 }
 
-export function validateStageRolesInput(roles) {
+export function validateStageRolesInput(roles, allowedRoles = CONFIGURABLE_STAGE_ROLES) {
+  const allowed = Array.isArray(allowedRoles) && allowedRoles.length ? allowedRoles : CONFIGURABLE_STAGE_ROLES;
   if (!Array.isArray(roles) || !roles.length) {
     return {
       ok: false,
       message: 'Choose at least one role allowed to sign this stage.',
     };
   }
-  const invalid = roles.filter((r) => !CONFIGURABLE_STAGE_ROLES.includes(r));
+  const invalid = roles.filter((r) => !allowed.includes(r));
   if (invalid.length) {
     return {
       ok: false,
@@ -258,7 +259,7 @@ export function validateStageRolesInput(roles) {
   }
   return {
     ok: true,
-    value: CONFIGURABLE_STAGE_ROLES.filter((r) => roles.includes(r)),
+    value: allowed.filter((r) => roles.includes(r)),
   };
 }
 

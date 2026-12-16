@@ -27,7 +27,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
   const teamAdminOnly = (fn) => (ctx, params) =>
     isSolo ? json(404, { error: 'Not available on Solo workspaces', code: 'solo_plan_unavailable' }) : adminHuman(fn)(ctx, params);
   const authedHuman = (fn) => requireAuth({ allowToken: false })(fn);
-  const signCapableHuman = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
+  const signCapableHuman = (fn) => requireAuth({ signCapable: true, allowToken: false })(fn);
 
   const throttled = (msg = 'Too many attempts – try again in 10 minutes') =>
     json(429, { error: msg, throttled: true });
@@ -93,6 +93,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         if (repo && registry?.syncFromRepo) {
           await registry.syncFromRepo(repo);
         }
+        const workspaceRoles = !isSolo && repo ? await repo.listWorkspaceRoles() : null;
         const logbookEnabled = Boolean(registry && registry.has('tech-log-form1') && registry.isActive('tech-log-form1'));
         const hasAviationActive = registry
           ? AVIATION_FORM_IDS.some((id) => registry.has(id) && registry.isActive(id))
@@ -105,6 +106,17 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           authenticated: true,
           user: auth.user,
           authType: auth.type,
+          canSign: isSolo ? true : Boolean(auth.user.canSign),
+          ...(isSolo
+            ? {}
+            : {
+                roles: (workspaceRoles || []).map(({ slug, label, canSign, isSystem }) => ({
+                  slug,
+                  label,
+                  canSign,
+                  isSystem,
+                })),
+              }),
           mfaConfigured,
           email2faAvailable,
           mfaVerified,
@@ -863,7 +875,32 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         return json(200, { selfRegistration });
       }),
     ],
-    ['GET', /^\/api\/admin\/users$/, teamAdminOnly(async () => json(200, { users: await repo.listUsers() }))],
+    [
+      'GET',
+      /^\/api\/admin\/roles$/,
+      teamAdminOnly(async () => json(200, { roles: await authService.listWorkspaceRoles() })),
+    ],
+    [
+      'POST',
+      /^\/api\/admin\/roles$/,
+      teamAdminOnly(async ({ auth, body }) => json(201, await authService.createWorkspaceRole({ ...body, actorUserId: auth.user.id }))),
+    ],
+    [
+      'PATCH',
+      /^\/api\/admin\/roles\/([a-zA-Z0-9_-]+)$/,
+      teamAdminOnly(async ({ auth, body }, [slug]) =>
+        json(200, await authService.updateWorkspaceRole(slug, { ...body, actorUserId: auth.user.id })),
+      ),
+    ],
+    [
+      'DELETE',
+      /^\/api\/admin\/roles\/([a-zA-Z0-9_-]+)$/,
+      teamAdminOnly(async ({ auth, body, url }, [slug]) => {
+        const reassignTo = body?.reassignTo ?? url.searchParams.get('reassignTo') ?? null;
+        return json(200, await authService.deleteWorkspaceRole(slug, { reassignTo, actorUserId: auth.user.id }));
+      }),
+    ],
+    ['GET', /^\/api\/admin\/users$/, teamAdminOnly(async () => json(200, { users: await repo.listUsers(), roles: await repo.listWorkspaceRoles() }))],
     [
       'POST',
       /^\/api\/admin\/users$/,

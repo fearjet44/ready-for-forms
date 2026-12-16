@@ -3,6 +3,12 @@ import path from 'node:path';
 import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
 import { verifyAllStageChains } from './stage-chain.js';
 import {
+  isValidRoleSlug,
+  MAX_WORKSPACE_ROLES,
+  normalizeRoleSlug,
+  validateRoleLabel,
+} from '../auth/roles.js';
+import {
   AGENT_INVITE_SELECT,
   BATCH_SELECT,
   checkBatchLimits,
@@ -51,11 +57,14 @@ import {
   mapUser,
   mapUserAuth,
   mapVaultForm,
+  mapWorkspaceRole,
   MAX_VOID_REASON_LENGTH,
   normalizeVoidReason,
   notFound,
   OPEN_SUBMISSION_STATUSES,
   PASSWORD_RESET_JOIN_SELECT,
+  rewriteSelfRegSetting,
+  rewriteStageRoleOverridesSetting,
   SERIAL_LEDGER_SELECT,
   SERIAL_SCOPE_SUMMARY_SELECT,
   SERIAL_STATUSES,
@@ -175,17 +184,267 @@ export class SqliteRepository {
     if (this.db.isOpen) this.db.close();
   }
 
-  // Users, sessions & API tokens
+  // Workspace roles & users, sessions & API tokens
 
-  async createUser({ email, displayName, role = 'pilot', passwordHash = null, pinHash = null, active = true }) {
-    if (!USER_ROLES.includes(role)) throw new StorageError(`Invalid role "${role}"`, { code: 'invalid_role' });
+  defaultUserRoleSync() {
+    const pilot = this.get("SELECT slug FROM workspace_roles WHERE slug = 'pilot'");
+    if (pilot) return pilot.slug;
+    const signer = this.get("SELECT slug FROM workspace_roles WHERE slug <> 'admin' AND can_sign = 1 ORDER BY sort_order ASC, lower(label) ASC LIMIT 1");
+    if (signer) return signer.slug;
+    const fallback = this.get("SELECT slug FROM workspace_roles WHERE slug <> 'admin' ORDER BY sort_order ASC, lower(label) ASC LIMIT 1");
+    return fallback ? fallback.slug : 'viewer';
+  }
+
+  roleExistsSync(slug) {
+    return Boolean(this.get('SELECT 1 AS ok FROM workspace_roles WHERE slug = ?', slug));
+  }
+
+  async listWorkspaceRoles() {
+    return this.all(
+      `SELECT r.*, (SELECT count(*) FROM users u WHERE u.role = r.slug) AS user_count
+       FROM workspace_roles r
+       ORDER BY r.sort_order ASC, lower(r.label) ASC, r.slug ASC`,
+    ).map(mapWorkspaceRole);
+  }
+
+  async getWorkspaceRole(slug) {
+    const clean = normalizeRoleSlug(slug);
+    if (!clean) return null;
+    const row = this.get(
+      `SELECT r.*, (SELECT count(*) FROM users u WHERE u.role = r.slug) AS user_count
+       FROM workspace_roles r
+       WHERE r.slug = ?`,
+      clean,
+    );
+    return mapWorkspaceRole(row) || null;
+  }
+
+  async createWorkspaceRole({ slug, label, canSign = true, sortOrder = 100 } = {}) {
+    const cleanSlug = normalizeRoleSlug(slug);
+    if (!isValidRoleSlug(cleanSlug)) {
+      throw new StorageError('Role slug must start with a lowercase letter and contain only a–z, 0–9, hyphens, or underscores (max 40 chars)', {
+        code: 'invalid_role_slug',
+      });
+    }
+    const labelCheck = validateRoleLabel(label);
+    if (!labelCheck.ok) {
+      throw new StorageError(labelCheck.error, { code: 'invalid_role_label' });
+    }
+    const cleanSort = Number.isInteger(Number(sortOrder)) ? Number(sortOrder) : 100;
+    return this.tx(() => {
+      const count = Number(this.get('SELECT count(*) AS n FROM workspace_roles').n);
+      if (count >= MAX_WORKSPACE_ROLES) {
+        throw new StorageError(`Workspace role limit of ${MAX_WORKSPACE_ROLES} reached`, { code: 'too_many_roles' });
+      }
+      const row = this.get(
+        `INSERT INTO workspace_roles (slug, label, can_sign, is_system, sort_order)
+         VALUES (?, ?, ?, 0, ?)
+         RETURNING *, 0 AS user_count`,
+        cleanSlug,
+        labelCheck.value,
+        canSign ? 1 : 0,
+        cleanSort,
+      );
+      return mapWorkspaceRole(row);
+    });
+  }
+
+  async updateWorkspaceRole(slug, { newSlug, label, canSign, sortOrder } = {}) {
+    const currentSlug = normalizeRoleSlug(slug);
+    return this.tx(() => {
+      const existingRow = this.get(
+        `SELECT r.*, (SELECT count(*) FROM users u WHERE u.role = r.slug) AS user_count
+         FROM workspace_roles r WHERE r.slug = ?`,
+        currentSlug,
+      );
+      if (!existingRow) throw notFound('Role', slug);
+      const existing = mapWorkspaceRole(existingRow);
+      if (existing.isSystem) {
+        throw new StorageError(`System role "${existing.slug}" cannot be modified`, { code: 'system_role_immutable' });
+      }
+
+      const targetSlug = newSlug !== undefined && newSlug !== null ? normalizeRoleSlug(newSlug) : existing.slug;
+      if (!isValidRoleSlug(targetSlug)) {
+        throw new StorageError('Role slug must start with a lowercase letter and contain only a–z, 0–9, hyphens, or underscores (max 40 chars)', {
+          code: 'invalid_role_slug',
+        });
+      }
+      if (targetSlug !== existing.slug && this.roleExistsSync(targetSlug)) {
+        throw new StorageError(`Role "${targetSlug}" already exists`, { code: 'unique_violation', status: 409 });
+      }
+
+      let nextLabel = existing.label;
+      if (label !== undefined) {
+        const labelCheck = validateRoleLabel(label);
+        if (!labelCheck.ok) throw new StorageError(labelCheck.error, { code: 'invalid_role_label' });
+        nextLabel = labelCheck.value;
+      }
+      const nextCanSign = canSign !== undefined ? Boolean(canSign) : existing.canSign;
+      const nextSortOrder = sortOrder !== undefined && Number.isInteger(Number(sortOrder)) ? Number(sortOrder) : existing.sortOrder;
+
+      this.db
+        .prepare(
+          `UPDATE workspace_roles
+           SET slug = ?, label = ?, can_sign = ?, sort_order = ?, updated_at = ${NOW}
+           WHERE slug = ?`,
+        )
+        .run(targetSlug, nextLabel, nextCanSign ? 1 : 0, nextSortOrder, existing.slug);
+
+      let migratedUsers = 0;
+      if (targetSlug !== existing.slug) {
+        const info = this.db
+          .prepare(`UPDATE users SET role = ?, updated_at = ${NOW} WHERE role = ?`)
+          .run(targetSlug, existing.slug);
+        migratedUsers = Number(info.changes ?? 0);
+
+        const selfRegRow = this.get("SELECT value FROM app_settings WHERE key = 'auth.self_registration'");
+        if (selfRegRow) {
+          const updatedSelfReg = rewriteSelfRegSetting(JSON.parse(selfRegRow.value), {
+            fromSlug: existing.slug,
+            toSlug: targetSlug,
+          });
+          if (updatedSelfReg) {
+            this.db
+              .prepare(`UPDATE app_settings SET value = ?, updated_at = ${NOW} WHERE key = 'auth.self_registration'`)
+              .run(JSON.stringify(updatedSelfReg));
+          }
+        }
+
+        const stageRow = this.get("SELECT value FROM app_settings WHERE key = 'org.stage_roles'");
+        if (stageRow) {
+          const updatedStage = rewriteStageRoleOverridesSetting(JSON.parse(stageRow.value), {
+            fromSlug: existing.slug,
+            toSlug: targetSlug,
+          });
+          if (updatedStage) {
+            this.db
+              .prepare(`UPDATE app_settings SET value = ?, updated_at = ${NOW} WHERE key = 'org.stage_roles'`)
+              .run(JSON.stringify(updatedStage));
+          }
+        }
+      }
+
+      if (!nextCanSign && existing.canSign) {
+        const stageRow = this.get("SELECT value FROM app_settings WHERE key = 'org.stage_roles'");
+        if (stageRow) {
+          const updatedStage = rewriteStageRoleOverridesSetting(JSON.parse(stageRow.value), {
+            fromSlug: targetSlug,
+            remove: true,
+          });
+          if (updatedStage) {
+            this.db
+              .prepare(`UPDATE app_settings SET value = ?, updated_at = ${NOW} WHERE key = 'org.stage_roles'`)
+              .run(JSON.stringify(updatedStage));
+          }
+        }
+      }
+
+      const updatedRow = this.get(
+        `SELECT r.*, (SELECT count(*) FROM users u WHERE u.role = r.slug) AS user_count
+         FROM workspace_roles r WHERE r.slug = ?`,
+        targetSlug,
+      );
+      return {
+        role: mapWorkspaceRole(updatedRow),
+        previous: existing,
+        migratedUsers,
+      };
+    });
+  }
+
+  async deleteWorkspaceRole(slug, { reassignTo = null } = {}) {
+    const cleanSlug = normalizeRoleSlug(slug);
+    return this.tx(() => {
+      const existingRow = this.get(
+        `SELECT r.*, (SELECT count(*) FROM users u WHERE u.role = r.slug) AS user_count
+         FROM workspace_roles r WHERE r.slug = ?`,
+        cleanSlug,
+      );
+      if (!existingRow) throw notFound('Role', slug);
+      const existing = mapWorkspaceRole(existingRow);
+      if (existing.isSystem) {
+        throw new StorageError(`System role "${existing.slug}" cannot be deleted`, { code: 'system_role_immutable' });
+      }
+
+      const userCount = existing.userCount;
+      const cleanReassign = reassignTo ? normalizeRoleSlug(reassignTo) : null;
+      let targetRole = null;
+      if (cleanReassign) {
+        if (cleanReassign === existing.slug) {
+          throw new StorageError('Replacement role must differ from the deleted role', { code: 'invalid_role' });
+        }
+        if (cleanReassign === 'admin') {
+          throw new StorageError('Users cannot be bulk-reassigned to admin during role deletion', { code: 'invalid_role' });
+        }
+        const targetRow = this.get('SELECT * FROM workspace_roles WHERE slug = ?', cleanReassign);
+        if (!targetRow) {
+          throw new StorageError(`Replacement role "${cleanReassign}" not found`, { code: 'invalid_role' });
+        }
+        targetRole = mapWorkspaceRole(targetRow);
+      }
+
+      if (userCount > 0 && !targetRole) {
+        throw Object.assign(
+          new StorageError(`Role "${existing.label}" is assigned to ${userCount} user(s); choose a replacement role`, {
+            code: 'role_in_use',
+            status: 409,
+          }),
+          { userCount },
+        );
+      }
+
+      if (userCount > 0 && targetRole) {
+        this.db
+          .prepare(`UPDATE users SET role = ?, updated_at = ${NOW} WHERE role = ?`)
+          .run(targetRole.slug, existing.slug);
+      }
+
+      const selfRegRow = this.get("SELECT value FROM app_settings WHERE key = 'auth.self_registration'");
+      if (selfRegRow) {
+        const updatedSelfReg = rewriteSelfRegSetting(JSON.parse(selfRegRow.value), {
+          fromSlug: existing.slug,
+          toSlug: targetRole ? targetRole.slug : 'viewer',
+        });
+        if (updatedSelfReg) {
+          this.db
+            .prepare(`UPDATE app_settings SET value = ?, updated_at = ${NOW} WHERE key = 'auth.self_registration'`)
+            .run(JSON.stringify(updatedSelfReg));
+        }
+      }
+
+      const stageRow = this.get("SELECT value FROM app_settings WHERE key = 'org.stage_roles'");
+      if (stageRow) {
+        const updatedStage = rewriteStageRoleOverridesSetting(JSON.parse(stageRow.value), {
+          fromSlug: existing.slug,
+          remove: true,
+          replacementSlug: targetRole && targetRole.canSign ? targetRole.slug : null,
+        });
+        if (updatedStage) {
+          this.db
+            .prepare(`UPDATE app_settings SET value = ?, updated_at = ${NOW} WHERE key = 'org.stage_roles'`)
+            .run(JSON.stringify(updatedStage));
+        }
+      }
+
+      this.db.prepare('DELETE FROM workspace_roles WHERE slug = ?').run(existing.slug);
+      return {
+        deleted: existing,
+        reassignedUsers: userCount,
+        reassignTo: userCount > 0 && targetRole ? targetRole.slug : null,
+      };
+    });
+  }
+
+  async createUser({ email, displayName, role, passwordHash = null, pinHash = null, active = true }) {
+    const cleanRole = role === undefined ? this.defaultUserRoleSync() : normalizeRoleSlug(role);
+    if (!this.roleExistsSync(cleanRole)) throw new StorageError(`Invalid role "${role}"`, { code: 'invalid_role' });
     return this.wrap(() =>
       mapUser(
         this.get(
           'INSERT INTO users (email, display_name, role, password_hash, pin_hash, active) VALUES (?, ?, ?, ?, ?, ?) RETURNING *',
           String(email).trim(),
           displayName,
-          role,
+          cleanRole,
           passwordHash,
           pinHash,
           active ? 1 : 0,
@@ -235,11 +494,15 @@ export class SqliteRepository {
     const params = [];
     for (const [k, col] of Object.entries(map)) {
       if (fields[k] === undefined) continue;
-      if (k === 'role' && !USER_ROLES.includes(fields[k])) {
-        throw new StorageError(`Invalid role "${fields[k]}"`, { code: 'invalid_role' });
+      let val = fields[k];
+      if (k === 'role') {
+        val = normalizeRoleSlug(val);
+        if (!this.roleExistsSync(val)) {
+          throw new StorageError(`Invalid role "${fields[k]}"`, { code: 'invalid_role' });
+        }
       }
       sets.push(`${col} = ?`);
-      params.push(k === 'active' ? (fields[k] ? 1 : 0) : fields[k]);
+      params.push(k === 'active' ? (val ? 1 : 0) : val);
     }
     sets.push(`updated_at = ${NOW}`);
     params.push(id);
@@ -709,14 +972,15 @@ export class SqliteRepository {
     });
   }
 
-  async operatorResetMfa({ userId, reason, demoteRole = 'pilot', revokedAt = new Date().toISOString() }) {
-    if (!USER_ROLES.includes(demoteRole) || demoteRole === 'admin') {
+  async operatorResetMfa({ userId, reason, demoteRole = null, revokedAt = new Date().toISOString() }) {
+    const cleanDemote = demoteRole == null ? this.defaultUserRoleSync() : normalizeRoleSlug(demoteRole);
+    if (!this.roleExistsSync(cleanDemote) || cleanDemote === 'admin') {
       throw new StorageError(`Invalid demote role "${demoteRole}"`, { code: 'invalid_role' });
     }
     return this.tx(() => {
       const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
       if (!existing) throw notFound('User', userId);
-      const nextRole = existing.role === 'admin' ? demoteRole : existing.role;
+      const nextRole = existing.role === 'admin' ? cleanDemote : existing.role;
       const row = this.get(
         `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = 0, mfa_passkey_count = 0, role = ?, updated_at = ${NOW}
          WHERE id = ? RETURNING *`,
@@ -1144,8 +1408,9 @@ export class SqliteRepository {
     });
   }
 
-  async operatorDemoteAdmin({ userId, reason, demoteRole = 'pilot', revokedAt = new Date().toISOString() }) {
-    if (!USER_ROLES.includes(demoteRole) || demoteRole === 'admin') {
+  async operatorDemoteAdmin({ userId, reason, demoteRole = null, revokedAt = new Date().toISOString() }) {
+    const cleanDemote = demoteRole == null ? this.defaultUserRoleSync() : normalizeRoleSlug(demoteRole);
+    if (!this.roleExistsSync(cleanDemote) || cleanDemote === 'admin') {
       throw new StorageError(`Invalid demote role "${demoteRole}"`, { code: 'invalid_role' });
     }
     return this.tx(() => {
@@ -1156,7 +1421,7 @@ export class SqliteRepository {
       }
       const row = this.get(
         `UPDATE users SET role = ?, updated_at = ${NOW} WHERE id = ? RETURNING *`,
-        demoteRole,
+        cleanDemote,
         userId,
       );
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
@@ -1166,7 +1431,7 @@ export class SqliteRepository {
         action: 'operator.demote',
         entityType: 'user',
         entityId: String(userId),
-        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: demoteRole },
+        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: cleanDemote },
       });
       return mapUser(row);
     });

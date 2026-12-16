@@ -1,22 +1,31 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import {
+  ADMIN_USER_ROLES,
   formatAdminApiError,
   formatUserMfaBadges,
   parseApiResponse,
+  SELF_REGISTRATION_ROLES,
+  slugifyRoleLabel,
   validateAdminResetMfaInput,
+  validateCreateRoleInput,
   validateCreateUserInput,
   validateResetPasswordInput,
   validateResetPinInput,
   validateSelfRegistrationSettingsInput,
+  validateUpdateRoleInput,
 } from '/admin/admin-logic.js';
 import { getPasskeyAssertion, isWebAuthnSupported } from '/webauthn.js';
 
 const $ = (id) => document.getElementById(id);
 const CREATE_USER_FIELDS = ['uEmail', 'uName', 'uRole', 'uPassword', 'uPin'];
+const CREATE_ROLE_FIELDS = ['rLabel', 'rSlug'];
 
 let adminReady = false;
 let currentActorUser = null;
+let workspaceRoles = [];
+let roleSlugManuallyEdited = false;
 let modalState = null;
+let roleModalState = null;
 
 function setMsg(el, kind, text, { scroll = false } = {}) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
@@ -29,6 +38,8 @@ function setMsg(el, kind, text, { scroll = false } = {}) {
 }
 
 function setAdminControlsEnabled(enabled) {
+  $('rCanSign').disabled = !enabled;
+  $('createRoleBtn').disabled = !enabled;
   $('createUserBtn').disabled = !enabled;
   $('selfRegEnabled').disabled = !enabled;
   $('selfRegDefaultRole').disabled = !enabled;
@@ -136,16 +147,31 @@ function closeAdminModal({ restoreFocus = true } = {}) {
 
 async function refreshAll() {
   try {
-    const [uRes, sRes] = await Promise.all([
+    const [rRes, uRes, sRes] = await Promise.all([
+      authFetch('/api/admin/roles'),
       authFetch('/api/admin/users'),
       authFetch('/api/admin/settings'),
     ]);
-    const [uParsed, sParsed] = await Promise.all([
+    const [rParsed, uParsed, sParsed] = await Promise.all([
+      parseApiResponse(rRes),
       parseApiResponse(uRes),
       parseApiResponse(sRes),
     ]);
 
     const errors = [];
+    const rolesOk = rParsed.ok && rParsed.isJson && Array.isArray(rParsed.data?.roles);
+    if (rolesOk) {
+      workspaceRoles = rParsed.data.roles;
+      renderRoles(workspaceRoles);
+      renderRoleSelectOptions(workspaceRoles);
+    } else if (uParsed.ok && uParsed.isJson && Array.isArray(uParsed.data?.roles)) {
+      workspaceRoles = uParsed.data.roles;
+      renderRoles(workspaceRoles);
+      renderRoleSelectOptions(workspaceRoles);
+    } else {
+      errors.push(`Roles: ${formatAdminApiError(rParsed, 'Could not load workspace roles')}`);
+    }
+
     const usersOk = uParsed.ok && uParsed.isJson && Array.isArray(uParsed.data?.users);
     if (usersOk) {
       renderUsers(uParsed.data.users);
@@ -178,6 +204,152 @@ async function refreshAll() {
   }
 }
 
+function renderRoleSelectOptions(roles) {
+  const list = Array.isArray(roles) && roles.length ? roles : ADMIN_USER_ROLES.map((slug) => ({ slug, label: slug, canSign: slug !== 'viewer' }));
+  const uRoleEl = $('uRole');
+  if (uRoleEl) {
+    const prev = uRoleEl.value;
+    uRoleEl.replaceChildren();
+    for (const r of list) {
+      const opt = document.createElement('option');
+      opt.value = r.slug;
+      opt.textContent = r.label || r.slug;
+      uRoleEl.append(opt);
+    }
+    if (list.some((r) => r.slug === prev)) {
+      uRoleEl.value = prev;
+    } else if (list.some((r) => r.slug === 'pilot')) {
+      uRoleEl.value = 'pilot';
+    } else {
+      const nonAdmin = list.find((r) => r.slug !== 'admin');
+      if (nonAdmin) uRoleEl.value = nonAdmin.slug;
+    }
+    syncAdminRoleConfirm();
+  }
+
+  const srEl = $('selfRegDefaultRole');
+  if (srEl) {
+    const prevSr = srEl.value;
+    srEl.replaceChildren();
+    const nonAdmin = list.filter((r) => r.slug !== 'admin');
+    for (const r of nonAdmin) {
+      const opt = document.createElement('option');
+      opt.value = r.slug;
+      opt.textContent = `${r.label || r.slug} (${r.canSign ? 'fill & sign forms/batches' : 'read forms & records only'})`;
+      srEl.append(opt);
+    }
+    if (nonAdmin.some((r) => r.slug === prevSr)) {
+      srEl.value = prevSr;
+    } else if (nonAdmin.some((r) => r.slug === 'viewer')) {
+      srEl.value = 'viewer';
+    }
+  }
+}
+
+function renderRoles(roles) {
+  const body = $('rolesBody');
+  if (!body) return;
+  body.replaceChildren();
+  for (const r of roles) {
+    const tr = document.createElement('tr');
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    if (r.isSystem) {
+      const note = document.createElement('span');
+      note.className = 'hint';
+      note.textContent = 'System role';
+      actTd.append(note);
+    } else {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'secondary small';
+      editBtn.textContent = 'Edit';
+      editBtn.addEventListener('click', () => openRoleModal('edit', r, editBtn));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'secondary small';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', () => openRoleModal('delete', r, delBtn));
+
+      actTd.append(editBtn, delBtn);
+    }
+
+    tr.append(
+      cell(r.label),
+      cell(r.slug, 'mono'),
+      pillCell(r.canSign ? 'Fill & Sign' : 'Read Only', r.canSign ? 'green' : ''),
+      cell(String(r.userCount ?? 0), 'mono'),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+function openRoleModal(mode, role, triggerEl = null) {
+  roleModalState = { mode, role, triggerEl, busy: false };
+  $('roleModalForm').reset();
+  for (const id of ['modalRoleLabel', 'modalRoleSlug', 'modalRoleReassign']) clearFieldInvalid(id);
+  setMsg($('roleModalMsg'), '', '');
+
+  const isEdit = mode === 'edit';
+  $('modalRoleEditGroup').hidden = !isEdit;
+  $('roleModalSubmitBtn').disabled = false;
+
+  if (isEdit) {
+    $('roleModalMicro').textContent = 'Edit Workspace Role';
+    $('roleModalTitle').textContent = `Edit role "${role.label}"`;
+    $('roleModalDesc').textContent = 'Renaming the role identifier migrates existing users, self-registration defaults, and configurable stage signers atomically.';
+    $('modalRoleReassignWrap').hidden = true;
+    $('modalRoleLabel').value = role.label;
+    $('modalRoleSlug').value = role.slug;
+    $('modalRoleCanSign').checked = Boolean(role.canSign);
+    $('roleModalSubmitBtn').textContent = 'Save role';
+  } else {
+    const count = Number(role.userCount ?? 0);
+    const alternatives = workspaceRoles.filter((x) => x.slug !== role.slug && x.slug !== 'admin');
+    $('roleModalMicro').textContent = 'Delete Workspace Role';
+    $('roleModalTitle').textContent = `Delete role "${role.label}"`;
+    $('roleModalDesc').textContent =
+      count > 0
+        ? `${count} user${count === 1 ? ' is' : 's are'} currently assigned "${role.label}". Choose a replacement role before deleting.`
+        : `Delete the unused role "${role.label}" (${role.slug})? Any stage overrides referencing it will be cleaned up.`;
+    $('modalRoleReassignWrap').hidden = count <= 0;
+    const sel = $('modalRoleReassign');
+    sel.replaceChildren();
+    for (const alt of alternatives) {
+      const opt = document.createElement('option');
+      opt.value = alt.slug;
+      opt.textContent = `${alt.label} (${alt.slug})`;
+      sel.append(opt);
+    }
+    $('roleModalSubmitBtn').textContent = 'Delete role';
+  }
+
+  const dlg = $('roleModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  if (isEdit) $('modalRoleLabel').focus?.();
+}
+
+function closeRoleModal({ restoreFocus = true } = {}) {
+  const prev = roleModalState?.triggerEl;
+  roleModalState = null;
+  const dlg = $('roleModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+  $('roleModalForm').reset();
+  for (const id of ['modalRoleLabel', 'modalRoleSlug', 'modalRoleReassign']) clearFieldInvalid(id);
+  setMsg($('roleModalMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
 function renderSelfRegSettings(sr) {
   $('selfRegEnabled').checked = Boolean(sr.enabled);
   if (sr.defaultRole) $('selfRegDefaultRole').value = sr.defaultRole;
@@ -186,15 +358,25 @@ function renderSelfRegSettings(sr) {
 function renderUsers(users) {
   const body = $('usersBody');
   body.replaceChildren();
+  const roleChoices = workspaceRoles.length
+    ? workspaceRoles
+    : ADMIN_USER_ROLES.map((slug) => ({ slug, label: slug }));
   for (const u of users) {
     const tr = document.createElement('tr');
     const roleSelect = document.createElement('select');
     roleSelect.setAttribute('aria-label', `Role for ${u.displayName || u.email}`);
-    for (const r of ['pilot', 'mechanic', 'viewer', 'admin']) {
+    for (const r of roleChoices) {
       const opt = document.createElement('option');
-      opt.value = r;
-      opt.textContent = r;
-      opt.selected = u.role === r;
+      opt.value = r.slug;
+      opt.textContent = r.label || r.slug;
+      opt.selected = u.role === r.slug;
+      roleSelect.append(opt);
+    }
+    if (!roleChoices.some((r) => r.slug === u.role)) {
+      const opt = document.createElement('option');
+      opt.value = u.role;
+      opt.textContent = u.role;
+      opt.selected = true;
       roleSelect.append(opt);
     }
     roleSelect.addEventListener('change', () => patchUser(u.id, { role: roleSelect.value }));
@@ -411,11 +593,159 @@ function pillCell(text, kind = '') {
 
 // Register all event listeners immediately on module load (before any async init completes)
 // so submitting forms early or during proxy errors never falls back to a native GET reload.
-for (const fieldId of [...CREATE_USER_FIELDS, 'modalPassword', 'modalPin', 'modalMfaReason', 'modalActorPassword', 'modalActorMfaCode']) {
+for (const fieldId of [
+  ...CREATE_ROLE_FIELDS,
+  ...CREATE_USER_FIELDS,
+  'modalPassword',
+  'modalPin',
+  'modalMfaReason',
+  'modalActorPassword',
+  'modalActorMfaCode',
+  'modalRoleLabel',
+  'modalRoleSlug',
+  'modalRoleReassign',
+]) {
   const el = $(fieldId);
-  el.addEventListener('input', () => clearFieldInvalid(fieldId));
-  el.addEventListener('change', () => clearFieldInvalid(fieldId));
+  el?.addEventListener('input', () => clearFieldInvalid(fieldId));
+  el?.addEventListener('change', () => clearFieldInvalid(fieldId));
 }
+
+$('rLabel')?.addEventListener('input', () => {
+  if (!roleSlugManuallyEdited && $('rSlug')) {
+    $('rSlug').value = slugifyRoleLabel($('rLabel').value);
+  }
+});
+
+$('rSlug')?.addEventListener('input', () => {
+  roleSlugManuallyEdited = Boolean($('rSlug').value.trim());
+});
+
+$('createRoleForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('roleMsg'), '', '');
+  for (const fieldId of CREATE_ROLE_FIELDS) clearFieldInvalid(fieldId);
+  if (!adminReady) {
+    setMsg($('roleMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+
+  const check = validateCreateRoleInput(
+    {
+      label: $('rLabel').value,
+      slug: $('rSlug').value,
+      canSign: Boolean($('rCanSign')?.checked),
+    },
+    workspaceRoles.map((r) => r.slug),
+  );
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('roleMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+
+  $('createRoleBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/admin/roles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.role) {
+      setMsg($('roleMsg'), 'err', formatAdminApiError(parsed, 'Could not create role'), { scroll: true });
+      return;
+    }
+    $('createRoleForm').reset();
+    if ($('rCanSign')) $('rCanSign').checked = true;
+    roleSlugManuallyEdited = false;
+    setMsg($('roleMsg'), 'ok', `Created role "${parsed.data.role.label}" (${parsed.data.role.slug}).`, { scroll: true });
+    await refreshAll();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('roleMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (adminReady) $('createRoleBtn').disabled = false;
+  }
+});
+
+$('roleModalForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!roleModalState || roleModalState.busy) return;
+  setMsg($('roleModalMsg'), '', '');
+  for (const id of ['modalRoleLabel', 'modalRoleSlug', 'modalRoleReassign']) clearFieldInvalid(id);
+
+  const { mode, role } = roleModalState;
+  let method;
+  let url;
+  let payload = null;
+  let okMessage = '';
+
+  if (mode === 'edit') {
+    const check = validateUpdateRoleInput(
+      {
+        label: $('modalRoleLabel').value,
+        newSlug: $('modalRoleSlug').value,
+        canSign: Boolean($('modalRoleCanSign').checked),
+        currentSlug: role.slug,
+      },
+      workspaceRoles.map((r) => r.slug),
+    );
+    if (!check.ok) {
+      markFieldInvalid(check.field);
+      setMsg($('roleModalMsg'), 'err', check.message);
+      return;
+    }
+    method = 'PATCH';
+    url = `/api/admin/roles/${encodeURIComponent(role.slug)}`;
+    payload = check.value;
+    okMessage = `Updated role "${check.value.label}" (${check.value.newSlug}).`;
+  } else {
+    const count = Number(role.userCount ?? 0);
+    const reassignTo = count > 0 ? $('modalRoleReassign').value : null;
+    if (count > 0 && !reassignTo) {
+      markFieldInvalid('modalRoleReassign');
+      setMsg($('roleModalMsg'), 'err', 'Select a replacement role for assigned users.');
+      return;
+    }
+    method = 'DELETE';
+    url = `/api/admin/roles/${encodeURIComponent(role.slug)}`;
+    payload = reassignTo ? { reassignTo } : {};
+    okMessage = `Deleted role "${role.label}".`;
+  }
+
+  roleModalState.busy = true;
+  $('roleModalSubmitBtn').disabled = true;
+  try {
+    const res = await authFetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson) {
+      setMsg($('roleModalMsg'), 'err', formatAdminApiError(parsed, 'Role action failed'));
+      return;
+    }
+    closeRoleModal();
+    setMsg($('roleMsg'), 'ok', okMessage, { scroll: true });
+    await refreshAll();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('roleModalMsg'), 'err', err.message || 'Role action failed');
+  } finally {
+    if (roleModalState) {
+      roleModalState.busy = false;
+      $('roleModalSubmitBtn').disabled = false;
+    }
+  }
+});
+
+$('roleModalCancelBtn').addEventListener('click', () => closeRoleModal());
+$('roleModal').addEventListener('click', (e) => {
+  if (e.target === $('roleModal') && !roleModalState?.busy) closeRoleModal();
+});
+$('roleModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (roleModalState && !roleModalState.busy) closeRoleModal();
+});
 
 function syncAdminRoleConfirm() {
   const isAdmin = $('uRole')?.value === 'admin';
@@ -441,13 +771,17 @@ $('createUserForm').addEventListener('submit', async (e) => {
     return;
   }
 
-  const check = validateCreateUserInput({
-    email: $('uEmail').value,
-    displayName: $('uName').value,
-    role: $('uRole').value,
-    password: $('uPassword').value,
-    pin: $('uPin').value,
-  });
+  const allowedUserRoles = workspaceRoles.length ? workspaceRoles.map((r) => r.slug) : ADMIN_USER_ROLES;
+  const check = validateCreateUserInput(
+    {
+      email: $('uEmail').value,
+      displayName: $('uName').value,
+      role: $('uRole').value,
+      password: $('uPassword').value,
+      pin: $('uPin').value,
+    },
+    allowedUserRoles,
+  );
   if (!check.ok) {
     markFieldInvalid(check.field);
     setMsg($('userMsg'), 'err', check.message, { scroll: true });
@@ -497,10 +831,16 @@ $('selfRegForm').addEventListener('submit', async (e) => {
     return;
   }
 
-  const check = validateSelfRegistrationSettingsInput({
-    enabled: Boolean($('selfRegEnabled').checked),
-    defaultRole: $('selfRegDefaultRole').value,
-  });
+  const allowedSelfRegRoles = workspaceRoles.length
+    ? workspaceRoles.filter((r) => r.slug !== 'admin').map((r) => r.slug)
+    : SELF_REGISTRATION_ROLES;
+  const check = validateSelfRegistrationSettingsInput(
+    {
+      enabled: Boolean($('selfRegEnabled').checked),
+      defaultRole: $('selfRegDefaultRole').value,
+    },
+    allowedSelfRegRoles,
+  );
   if (!check.ok) {
     markFieldInvalid(check.field);
     setMsg($('selfRegMsg'), 'err', check.message, { scroll: true });

@@ -11,6 +11,7 @@
  * either named in `fields` or through a `sections` shorthand (field.section matches).
  */
 
+import { isValidRoleSlug } from '../auth/roles.js';
 import { resolveEffectiveSigning } from './signing.js';
 
 export const STAGE_ROLES = Object.freeze(['admin', 'pilot', 'mechanic']);
@@ -73,7 +74,7 @@ export function resolveStages(def) {
       signature: s?.signature,
       intent: s?.intent || null,
       requirePin: s?.requirePin === true,
-      roles: Array.isArray(s?.roles) ? s.roles : [...STAGE_ROLES],
+      roles: Array.isArray(s?.roles) ? [...s.roles] : null,
       rolesConfigurable: s?.rolesConfigurable === true,
       allowSameSigner: s?.allowSameSigner !== false,
       deliver: s?.deliver === true,
@@ -115,8 +116,8 @@ export function stageConfigErrors(def) {
       if (s[key] !== undefined && typeof s[key] !== 'boolean') errors.push(`${where}: ${key} must be a boolean`);
     }
     if (s.roles !== undefined) {
-      if (!Array.isArray(s.roles) || !s.roles.length || s.roles.some((r) => !STAGE_ROLES.includes(r))) {
-        errors.push(`${where}: roles must be a non-empty subset of ${STAGE_ROLES.join(', ')}`);
+      if (!Array.isArray(s.roles) || !s.roles.length || s.roles.some((r) => !isValidRoleSlug(r) || r === 'viewer')) {
+        errors.push(`${where}: roles must be a non-empty list of valid non-viewer role slugs`);
       }
     }
     if (s.skipIf !== undefined) {
@@ -202,7 +203,7 @@ export function resolveInstanceStages(def) {
       signature: signing?.field || null,
       intent: signing?.intent || null,
       requirePin: signing?.requirePin === true,
-      roles: Array.isArray(signing?.roles) ? signing.roles : [...STAGE_ROLES],
+      roles: Array.isArray(signing?.roles) ? [...signing.roles] : null,
       rolesConfigurable: false,
       allowSameSigner: true,
       deliver: true,

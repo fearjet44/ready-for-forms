@@ -475,8 +475,8 @@ async function init() {
       return;
     }
     renderNav(authState.user);
-    if (authState.plan !== 'solo' && !['admin', 'pilot', 'mechanic'].includes(authState.user.role)) {
-      setMsg($('guestPageErr'), 'err', 'Operator access (admin, pilot, or mechanic) is required to manage guest signing links.');
+    if (authState.plan !== 'solo' && !(typeof authState.user.canSign === 'boolean' ? authState.user.canSign : authState.user.role !== 'viewer')) {
+      setMsg($('guestPageErr'), 'err', 'A signing-capable role is required to manage guest signing links.');
       return;
     }
     pageReady = true;

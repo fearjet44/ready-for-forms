@@ -1,5 +1,5 @@
-import { authFetch, renderNav, requireAuth } from '/auth.js';
-import { statusPillKind } from '/logic.js';
+import { authFetch, getLatestPlan, renderNav, requireAuth } from '/auth.js';
+import { canContinueInstance, statusPillKind } from '/logic.js';
 import {
   buildExportQuery,
   buildHistoryQuery,
@@ -223,7 +223,7 @@ function renderHistory(data) {
     return;
   }
 
-  const canContinue = ['admin', 'pilot', 'mechanic'].includes(currentUser?.role);
+  const canContinue = canContinueInstance(currentUser, { soloNoRoles: getLatestPlan() === 'solo' });
   for (const p of pages) {
     const tr = document.createElement('tr');
     const serialText = p.serial ? (p.serialStatus === 'void' ? `${p.serial} (void)` : p.serial) : `Draft #${p.id}`;

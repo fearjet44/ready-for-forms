@@ -1,6 +1,6 @@
 // Audited out-of-band operator CLI (never exposed over HTTP):
-//   npm run operator -- reset-mfa   <email> <reason (>= 10 chars)> [--role pilot]
-//   npm run operator -- demote      <email> <reason (>= 10 chars)> [--role pilot]
+//   npm run operator -- reset-mfa   <email> <reason (>= 10 chars)> [--role <role-slug>]
+//   npm run operator -- demote      <email> <reason (>= 10 chars)> [--role <role-slug>]
 //   npm run operator -- promote     <email> <reason (>= 10 chars)>
 //   npm run operator -- resend-welcome [--email <email>] [--name <name>] [--reason <text>]
 //   npm run operator -- import-form --def <form.json> --pdf <template.pdf> [--id <slug>] [--category <name>] [--replace] [--activate] [--reason <text>]
@@ -48,8 +48,8 @@ function usage(msg) {
   if (msg) console.error(`error: ${msg}`);
   console.error(
     'usage:\n' +
-      '  npm run operator -- reset-mfa      <email> <reason (>= 10 chars)> [--role pilot|mechanic|viewer]\n' +
-      '  npm run operator -- demote         <email> <reason (>= 10 chars)> [--role pilot|mechanic|viewer]\n' +
+      '  npm run operator -- reset-mfa      <email> <reason (>= 10 chars)> [--role <role-slug>]\n' +
+      '  npm run operator -- demote         <email> <reason (>= 10 chars)> [--role <role-slug>]\n' +
       '  npm run operator -- promote        <email> <reason (>= 10 chars)>\n' +
       '  npm run operator -- resend-welcome [--email <email>] [--name <name>] [--reason <text>]\n' +
       '  npm run operator -- import-form --def <form.json> --pdf <template.pdf> [--id <slug>] [--category <name>] [--replace] [--activate] [--reason <text>]\n' +
@@ -62,7 +62,7 @@ const { values: opts, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     reason: { type: 'string' },
-    role: { type: 'string', default: 'pilot' },
+    role: { type: 'string' },
     email: { type: 'string' },
     name: { type: 'string' },
     def: { type: 'string' },

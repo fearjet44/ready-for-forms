@@ -8,7 +8,6 @@ const BATCH_LIMIT = 50; // the same cap the iPad batch list uses
 const OPEN = ['pending', 'signing', 'skipped'];
 const BEARER = /^Bearer\s+(\S+)$/i;
 const MAX_CREATES = 10; // empty batches a caller may create per window
-const PREPARE_ROLES = ['admin', 'pilot', 'mechanic']; // same users who may upload from the signed-in app
 const READ = ['bot:read', 'batch:read'];
 const ID = '(\\d{1,12})';
 
@@ -165,7 +164,7 @@ export function createBotApp({ config, repo, actions = null, version = 'unknown'
         });
         return json(201, { batch: batchSummary(batch) });
       },
-      { roles: PREPARE_ROLES },
+      { requireSignCapable: true },
     ],
     [
       'POST',
@@ -196,7 +195,7 @@ export function createBotApp({ config, repo, actions = null, version = 'unknown'
         const doc = await actions.uploadDocument(Number(id), { filename, bytes, actorUserId: principal.user.id });
         return json(201, { document: { batchId: doc.batchId, ...queueDocument(doc) } });
       },
-      { roles: PREPARE_ROLES },
+      { requireSignCapable: true },
     ],
     [
       'GET',
@@ -247,8 +246,14 @@ export function createBotApp({ config, repo, actions = null, version = 'unknown'
       if (!needs.some((s) => principal.scopes.includes(s))) {
         return respond(res, req, json(403, { error: `This token lacks the required scope (${needs.join(' or ')}).`, code: 'insufficient_scope' }, { Connection: 'close' }));
       }
-      if (opts?.roles && !opts.roles.includes(principal.user?.role)) {
-        return respond(res, req, json(403, { error: 'This token\'s user may not upload batches.', code: 'forbidden_role' }, { Connection: 'close' }));
+      if (opts?.requireSignCapable) {
+        const canPrepare =
+          typeof principal.user?.canSign === 'boolean'
+            ? principal.user.canSign
+            : Boolean(principal.user?.role) && principal.user.role !== 'viewer';
+        if (!canPrepare) {
+          return respond(res, req, json(403, { error: 'This token\'s user may not upload batches.', code: 'forbidden_role' }, { Connection: 'close' }));
+        }
       }
       return respond(res, req, await run({ ip, req, url: new URL(req.url, 'http://localhost') }, re.exec(pathname).slice(1), principal));
     } catch (err) {

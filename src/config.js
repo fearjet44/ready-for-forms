@@ -1,3 +1,4 @@
+import { isValidRoleSlug } from './auth/roles.js';
 import { parseMfaKey } from './auth/mfa.js';
 import { SELF_REGISTRATION_ROLES } from './storage/repository.js';
 import { validateScopeSettings } from './storage/serials.js';
@@ -30,7 +31,7 @@ export function loadAuthConfig(env = process.env) {
   const rawMfaKey = String(env.MFA_KEY ?? '').trim();
   const mfaKey = parseMfaKey(rawMfaKey);
   const rawSelfRegRole = String(env.SELF_REGISTRATION_DEFAULT_ROLE ?? '').trim().toLowerCase();
-  const selfRegRoleValid = SELF_REGISTRATION_ROLES.includes(rawSelfRegRole);
+  const selfRegRoleValid = isValidRoleSlug(rawSelfRegRole) && rawSelfRegRole !== 'admin';
   return {
     sessionHours: positive(env.SESSION_HOURS || env.BATCH_SESSION_HOURS, 12),
     cookieSecure: cookieSecure ? parseBool(cookieSecure, null) : null,

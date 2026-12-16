@@ -20,6 +20,49 @@
       <h1>Administration</h1>
       <div id="adminErr" class="status err" role="alert" aria-live="assertive"></div>
 
+      <section class="card" id="rolesCard">
+        <div class="micro">Roles &amp; Capabilities</div>
+        <h2>Workspace Roles</h2>
+        <p class="hint">Define the custom roles for this Team workspace (for example: Technician, Inspector, Project Manager, Attorney, Clerk). Built-in <code>admin</code> and <code>viewer</code> roles cannot be renamed or deleted.</p>
+        <div class="table-wrap">
+          <table class="admin-table" id="rolesTable">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Slug</th>
+                <th>Capabilities</th>
+                <th>Users</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="rolesBody"></tbody>
+          </table>
+        </div>
+        <h3 style="margin-top: 18px; margin-bottom: 10px">Create role</h3>
+        <form id="createRoleForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="rLabel">Role name</label>
+              <input id="rLabel" name="new-role-label" type="text" autocomplete="off" maxlength="60" placeholder="e.g. Field Technician" required />
+            </div>
+            <div class="field">
+              <label for="rSlug">Role identifier (slug)</label>
+              <input id="rSlug" name="new-role-slug" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="40" placeholder="e.g. field-technician" />
+            </div>
+            <div class="field" style="display: flex; align-items: flex-end; padding-bottom: 4px">
+              <label class="check" for="rCanSign">
+                <input id="rCanSign" type="checkbox" checked disabled />
+                <span>Can fill, sign forms/batches, and manage guest links</span>
+              </label>
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="createRoleBtn" disabled>Create role</button>
+          </div>
+          <div id="roleMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
       <section class="card">
         <div class="micro">Users &amp; Access Control</div>
         <h2>Users</h2>
@@ -54,10 +97,10 @@
             <div class="field">
               <label for="uRole">Role</label>
               <select id="uRole" name="new-user-role">
-                <option value="pilot">pilot</option>
-                <option value="mechanic">mechanic</option>
-                <option value="viewer">viewer</option>
-                <option value="admin">admin</option>
+                <option value="pilot">Pilot</option>
+                <option value="mechanic">Mechanic</option>
+                <option value="viewer">Viewer</option>
+                <option value="admin">Admin</option>
               </select>
             </div>
             <div class="field">
@@ -98,9 +141,9 @@
             <div class="field">
               <label for="selfRegDefaultRole">Default role for self-registered users</label>
               <select id="selfRegDefaultRole" disabled>
-                <option value="viewer">viewer (read forms &amp; records only)</option>
-                <option value="pilot">pilot (fill &amp; sign forms/batches)</option>
-                <option value="mechanic">mechanic (fill &amp; sign forms/batches)</option>
+                <option value="viewer">Viewer (read forms &amp; records only)</option>
+                <option value="pilot">Pilot (fill &amp; sign forms/batches)</option>
+                <option value="mechanic">Mechanic (fill &amp; sign forms/batches)</option>
               </select>
             </div>
           </div>
@@ -165,6 +208,43 @@
             <button type="submit" id="adminModalSubmitBtn">Save</button>
             <button type="button" class="secondary" id="adminModalClearPinBtn" hidden>Clear PIN</button>
             <button type="button" class="secondary" id="adminModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog class="gate" id="roleModal" aria-labelledby="roleModalTitle">
+      <div class="card">
+        <div class="micro" id="roleModalMicro">Workspace Role</div>
+        <h2 id="roleModalTitle"></h2>
+        <p class="hint" id="roleModalDesc"></p>
+        <form id="roleModalForm" autocomplete="off" novalidate>
+          <div class="fields single-col">
+            <div id="modalRoleEditGroup" hidden>
+              <div class="field">
+                <label for="modalRoleLabel">Role name</label>
+                <input id="modalRoleLabel" name="edit-role-label" type="text" maxlength="60" autocomplete="off" />
+              </div>
+              <div class="field" style="margin-top: 10px">
+                <label for="modalRoleSlug">Role identifier (slug)</label>
+                <input id="modalRoleSlug" name="edit-role-slug" type="text" maxlength="40" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+              </div>
+              <div class="field" style="margin-top: 10px">
+                <label class="check" for="modalRoleCanSign">
+                  <input id="modalRoleCanSign" type="checkbox" />
+                  <span>Can fill, sign forms/batches, and manage guest links</span>
+                </label>
+              </div>
+            </div>
+            <div class="field" id="modalRoleReassignWrap" hidden>
+              <label for="modalRoleReassign">Reassign existing users to</label>
+              <select id="modalRoleReassign"></select>
+            </div>
+          </div>
+          <div id="roleModalMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="roleModalSubmitBtn">Save role</button>
+            <button type="button" class="secondary" id="roleModalCancelBtn">Cancel</button>
           </div>
         </form>
       </div>

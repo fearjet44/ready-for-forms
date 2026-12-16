@@ -10,7 +10,7 @@ const FORM = '([a-z0-9-]+)';
 /** Multi-stage form instance routes (drafts, stage signing, discard) plus admin submission void. */
 export function stageRoutes({ config, repo, registry, deliveryService = null, requireAuth, send, auth, limitSubmit, logger = console }) {
   const formRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read'] })(fn);
-  const formEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
+  const formEdit = (fn) => requireAuth({ signCapable: true, allowToken: false })(fn);
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
 
   const needRepo = () => {

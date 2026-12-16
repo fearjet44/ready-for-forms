@@ -3,14 +3,88 @@
 export const ADMIN_USER_ROLES = Object.freeze(['pilot', 'mechanic', 'viewer', 'admin']);
 export const SELF_REGISTRATION_ROLES = Object.freeze(['viewer', 'pilot', 'mechanic']);
 export const ADMIN_PASSWORD_MIN_LENGTH = 10;
+export const ROLE_SLUG_RE = /^[a-z][a-z0-9_-]{0,39}$/;
+export const MAX_ROLE_LABEL_LENGTH = 60;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PIN_RE = /^\d{4,8}$/;
 
+export function slugifyRoleLabel(label) {
+  const cleaned = String(label ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
+  if (!cleaned) return '';
+  const prefixed = /^[a-z]/.test(cleaned) ? cleaned : `r-${cleaned}`;
+  return prefixed.slice(0, 40).replace(/[-_]+$/g, '');
+}
+
+function validateRoleLabelInput(label, field) {
+  const clean = typeof label === 'string' ? label.trim() : '';
+  if (!clean || clean.length > MAX_ROLE_LABEL_LENGTH) {
+    return { ok: false, field, message: `Role name must be 1–${MAX_ROLE_LABEL_LENGTH} characters.` };
+  }
+  if (/[\x00-\x1f\x7f]/.test(clean)) {
+    return { ok: false, field, message: 'Role name cannot contain control characters.' };
+  }
+  return { ok: true, value: clean };
+}
+
+export function validateCreateRoleInput({ label, slug, canSign = true } = {}, existingSlugs = []) {
+  const labelCheck = validateRoleLabelInput(label, 'rLabel');
+  if (!labelCheck.ok) return labelCheck;
+  const rawSlug = typeof slug === 'string' ? slug.trim().toLowerCase() : '';
+  const cleanSlug = rawSlug || slugifyRoleLabel(labelCheck.value);
+  if (!ROLE_SLUG_RE.test(cleanSlug)) {
+    return {
+      ok: false,
+      field: 'rSlug',
+      message: 'Role slug must start with a–z and contain only a–z, 0–9, hyphens, or underscores (max 40 chars).',
+    };
+  }
+  if (Array.isArray(existingSlugs) && existingSlugs.includes(cleanSlug)) {
+    return { ok: false, field: 'rSlug', message: `Role "${cleanSlug}" already exists.` };
+  }
+  return {
+    ok: true,
+    value: { label: labelCheck.value, slug: cleanSlug, canSign: Boolean(canSign) },
+  };
+}
+
+export function validateUpdateRoleInput({ label, newSlug, canSign = true, currentSlug = '' } = {}, existingSlugs = []) {
+  const labelCheck = validateRoleLabelInput(label, 'modalRoleLabel');
+  if (!labelCheck.ok) return labelCheck;
+  const cleanSlug = typeof newSlug === 'string' ? newSlug.trim().toLowerCase() : '';
+  if (!ROLE_SLUG_RE.test(cleanSlug)) {
+    return {
+      ok: false,
+      field: 'modalRoleSlug',
+      message: 'Role slug must start with a–z and contain only a–z, 0–9, hyphens, or underscores (max 40 chars).',
+    };
+  }
+  if (cleanSlug !== currentSlug && Array.isArray(existingSlugs) && existingSlugs.includes(cleanSlug)) {
+    return { ok: false, field: 'modalRoleSlug', message: `Role "${cleanSlug}" already exists.` };
+  }
+  return {
+    ok: true,
+    value: { label: labelCheck.value, newSlug: cleanSlug, canSign: Boolean(canSign) },
+  };
+}
+
 /**
  * Validate and normalize the Create User form payload before submitting to POST /api/admin/users.
  */
-export function validateCreateUserInput({ email, displayName, role = 'pilot', password, pin } = {}) {
+export function validateCreateUserInput({ email, displayName, role, password, pin } = {}, allowedRoles = ADMIN_USER_ROLES) {
+  const allowed = Array.isArray(allowedRoles) && allowedRoles.length ? allowedRoles : ADMIN_USER_ROLES;
+  const resolvedRole =
+    role === undefined
+      ? allowed.includes('pilot')
+        ? 'pilot'
+        : allowed[0]
+      : typeof role === 'string'
+        ? role.trim().toLowerCase()
+        : '';
   const cleanEmail = String(email ?? '').trim();
   if (!EMAIL_RE.test(cleanEmail)) {
     return { ok: false, field: 'uEmail', message: 'Enter a valid email address.' };
@@ -21,8 +95,8 @@ export function validateCreateUserInput({ email, displayName, role = 'pilot', pa
     return { ok: false, field: 'uName', message: 'Display name must be 1–80 characters.' };
   }
 
-  if (!ADMIN_USER_ROLES.includes(role)) {
-    return { ok: false, field: 'uRole', message: `Role must be one of: ${ADMIN_USER_ROLES.join(', ')}.` };
+  if (!allowed.includes(resolvedRole)) {
+    return { ok: false, field: 'uRole', message: `Role must be one of: ${allowed.join(', ')}.` };
   }
 
   const rawPassword = typeof password === 'string' ? password : '';
@@ -48,7 +122,7 @@ export function validateCreateUserInput({ email, displayName, role = 'pilot', pa
     value: {
       email: cleanEmail,
       displayName: cleanName,
-      role,
+      role: resolvedRole,
       password: rawPassword,
       ...(cleanPin ? { pin: cleanPin } : {}),
     },
@@ -84,7 +158,10 @@ export function validateResetPinInput(pin) {
 /**
  * Validate admin self-registration settings before PATCH /api/admin/settings.
  */
-export function validateSelfRegistrationSettingsInput({ enabled, defaultRole } = {}) {
+export function validateSelfRegistrationSettingsInput({ enabled, defaultRole } = {}, allowedRoles = SELF_REGISTRATION_ROLES) {
+  const allowed = (Array.isArray(allowedRoles) && allowedRoles.length ? allowedRoles : SELF_REGISTRATION_ROLES).filter(
+    (r) => r !== 'admin',
+  );
   if (typeof enabled !== 'boolean') {
     return { ok: false, field: 'selfRegEnabled', message: 'Self-registration toggle must be a boolean.' };
   }
@@ -92,11 +169,11 @@ export function validateSelfRegistrationSettingsInput({ enabled, defaultRole } =
   if (cleanRole === 'admin') {
     return { ok: false, field: 'selfRegDefaultRole', message: 'Admin role cannot be assigned via self-registration.' };
   }
-  if (!SELF_REGISTRATION_ROLES.includes(cleanRole)) {
+  if (!allowed.includes(cleanRole)) {
     return {
       ok: false,
       field: 'selfRegDefaultRole',
-      message: `Default role must be one of: ${SELF_REGISTRATION_ROLES.join(', ')}.`,
+      message: `Default role must be one of: ${allowed.join(', ')}.`,
     };
   }
   return { ok: true, value: { enabled, defaultRole: cleanRole } };

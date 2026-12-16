@@ -6,6 +6,8 @@ let latestFeatures = null;
 let latestBranding = null;
 let latestPlan = null;
 let latestLabels = null;
+let latestRoles = null;
+let latestCanSign = null;
 
 export function getLatestBranding() {
   return latestBranding;
@@ -17,6 +19,14 @@ export function getLatestPlan() {
 
 export function getLatestLabels() {
   return latestLabels;
+}
+
+export function getLatestRoles() {
+  return latestRoles;
+}
+
+export function getLatestCanSign() {
+  return latestCanSign;
 }
 
 export { applyHeaderBranding };
@@ -48,6 +58,8 @@ export async function fetchAuthState() {
     if (data && data.labels && typeof data.labels === 'object') {
       latestLabels = data.labels;
     }
+    latestRoles = Array.isArray(data?.roles) ? data.roles : null;
+    latestCanSign = typeof data?.canSign === 'boolean' ? data.canSign : null;
     return data;
   } catch {
     return null;

@@ -1,4 +1,4 @@
-import { authFetch, getLatestPlan, renderNav, requireAuth } from '/auth.js';
+import { authFetch, getLatestPlan, getLatestRoles, renderNav, requireAuth } from '/auth.js';
 import { evaluateFormFormulas } from '/formulas.js';
 import { SIGNATURE_IMAGE_ACCEPT, drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
@@ -17,6 +17,7 @@ import {
   linkedRecordSummary,
   stageFieldMap,
   stageSignerHint,
+  canContinueInstance,
   isElectiveSkipActive,
   evaluateFormRules,
   evaluateStageFormRules,
@@ -160,7 +161,7 @@ async function init() {
     showSerial(null);
   }
   const guestBtn = $('sendGuestLinkBtn');
-  if (guestBtn && def.guestSigningEnabled && def.active !== false && (getLatestPlan() === 'solo' || user.role !== 'viewer')) {
+  if (guestBtn && def.guestSigningEnabled && def.active !== false && canContinueInstance(user, { soloNoRoles: getLatestPlan() === 'solo' })) {
     guestBtn.href = `/guest-links/?form=${encodeURIComponent(formId)}`;
     guestBtn.hidden = false;
   }
@@ -344,7 +345,7 @@ function buildFreshSingleState(def) {
         title: s.title || 'Sign-off',
         state: 'active',
         signature: s.field || null,
-        roles: s.roles || ['admin', 'pilot', 'mechanic'],
+        roles: s.roles || null,
         deliver: true,
         requirePin: s.requirePin === true,
         intent: s.intent || null,
@@ -369,7 +370,7 @@ function buildFreshStageState(def) {
       title: s.title || s.id,
       state: idx === 0 ? 'active' : 'upcoming',
       signature: s.signature,
-      roles: s.roles || ['admin', 'pilot', 'mechanic'],
+      roles: s.roles || null,
       deliver: s.deliver === true || idx === def.stages.length - 1,
       requirePin: s.requirePin === true,
       intent: s.intent || null,
@@ -784,7 +785,9 @@ function updateStageActionBar() {
   $('pinRow').hidden = !active.requirePin;
   $('pinMissingHint').hidden = !active.requirePin || Boolean(currentUser?.hasPin);
 
-  const hint = stageSignerHint(active, currentUser, stages, { soloNoRoles });
+  const rolesList = getLatestRoles();
+  const roleLabels = Array.isArray(rolesList) ? Object.fromEntries(rolesList.map((r) => [r.slug, r.label])) : null;
+  const hint = stageSignerHint(active, currentUser, stages, { soloNoRoles, roleLabels });
   $('signHint').hidden = hint.canSign;
   $('signHint').textContent = hint.reason;
   $('send').hidden = false;

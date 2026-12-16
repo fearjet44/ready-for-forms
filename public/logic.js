@@ -155,10 +155,19 @@ export function displayRecordStatus(recordOrStatus) {
   return String(status || '—');
 }
 
-export function stageSignerHint(stage, user, allStages = [], { soloNoRoles = false } = {}) {
+export function stageSignerHint(stage, user, allStages = [], { soloNoRoles = false, roleLabels = null } = {}) {
   if (!stage) return { canSign: false, reason: 'No active stage.' };
-  if (!soloNoRoles && Array.isArray(stage.roles) && user?.role && !stage.roles.includes(user.role)) {
-    return { canSign: false, reason: `Your role (${user.role}) cannot sign this stage. Required: ${stage.roles.join(', ')}.` };
+  if (!soloNoRoles) {
+    if (Array.isArray(stage.roles)) {
+      if (user?.role && !stage.roles.includes(user.role)) {
+        const userLabel = roleLabels?.[user.role] || user.role;
+        const requiredLabels = stage.roles.map((r) => roleLabels?.[r] || r);
+        return { canSign: false, reason: `Your role (${userLabel}) cannot sign this stage. Required: ${requiredLabels.join(', ')}.` };
+      }
+    } else if (stage.roles === null && !canContinueInstance(user, { soloNoRoles })) {
+      const userLabel = roleLabels?.[user?.role] || user?.role || 'viewer';
+      return { canSign: false, reason: `Your role (${userLabel}) cannot sign this stage.` };
+    }
   }
   if (stage.allowSameSigner === false && user?.id != null) {
     const priorSame = allStages.some((s) => s.index < stage.index && s.signed && s.signed.signerUserId === user.id);
@@ -180,7 +189,8 @@ export function instanceProgressText(inst) {
 
 export function canContinueInstance(user, { soloNoRoles = false } = {}) {
   if (soloNoRoles) return Boolean(user);
-  return ['admin', 'pilot', 'mechanic'].includes(user?.role);
+  if (typeof user?.canSign === 'boolean') return user.canSign;
+  return Boolean(user?.role && user.role !== 'viewer');
 }
 
 export function isUnserializedVoidable(record, { canVoid } = {}) {

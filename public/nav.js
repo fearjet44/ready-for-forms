@@ -73,7 +73,7 @@ export function buildNavSections(user, features = null, plan = null) {
   if (features?.logbook !== false) {
     workspaceItems.push({ id: 'logbook', label: 'Logbook', href: '/logbook/', icon: 'logbook' });
   }
-  if (isSolo || user.role !== 'viewer') {
+  if (isSolo || (typeof user.canSign === 'boolean' ? user.canSign : user.role !== 'viewer')) {
     workspaceItems.push({ id: 'guest-links', label: 'Guest Links', href: '/guest-links/', icon: 'guest-links' });
   }
 

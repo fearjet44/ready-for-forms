@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { signCapableRoleSlugs } from '../auth/roles.js';
 import { deliver, validateRecipients } from '../mail/deliver.js';
 import { appendSignatureCertificate } from '../pdf/evidence.js';
 import { stampSerial } from '../pdf/stamp.js';
@@ -10,7 +11,7 @@ import { runComputeStage, runValidateStage } from './hooks/index.js';
 import { effectiveStageRoles, getHookSettings, getOrgStageRoleOverrides } from './org-settings.js';
 import { evaluateFormFormulas } from './formulas.js';
 import { evaluateStageRules } from './rules.js';
-import { matchesSkipIf, resolveInstanceStages, supportsInstances } from './stages.js';
+import { matchesSkipIf, resolveInstanceStages, STAGE_ROLES, supportsInstances } from './stages.js';
 import { resolveCarryForward } from './tech-log-service.js';
 import { decodePngDataUrl, normalizeValues } from './values.js';
 
@@ -418,8 +419,10 @@ export async function signStage({
   const idx = instance.currentStageIndex;
   const stage = stages[idx];
   if (!stage || stage.id !== stageId) throw fail(409, 'That stage is not the active stage', 'stage_out_of_order');
-  const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
-  const effectiveRoles = effectiveStageRoles(def.id, stage, overrides);
+  const workspaceRoles = repo?.listWorkspaceRoles ? await repo.listWorkspaceRoles() : null;
+  const signRoles = workspaceRoles ? signCapableRoleSlugs(workspaceRoles) : [...STAGE_ROLES];
+  const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: signRoles });
+  const effectiveRoles = effectiveStageRoles(def.id, stage, overrides, signRoles);
   if (!soloNoRoles && !effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot sign the ${stage.title} stage`, 'stage_role_forbidden');
   if (!stage.allowSameSigner && signatures.some((s) => s.signerUserId != null && s.signerUserId === actorUserId)) {
     throw fail(403, `${stage.title} must be signed by a different person than the earlier stages`, 'same_signer_forbidden');
@@ -742,8 +745,10 @@ export async function skipStage({
   if (!stage.skipIf || stage.skipMode !== 'elective') {
     throw fail(400, `Stage ${stage.title} cannot be skipped manually`, 'stage_not_skippable');
   }
-  const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
-  const effectiveRoles = effectiveStageRoles(def.id, stage, overrides);
+  const workspaceRoles = repo?.listWorkspaceRoles ? await repo.listWorkspaceRoles() : null;
+  const signRoles = workspaceRoles ? signCapableRoleSlugs(workspaceRoles) : [...STAGE_ROLES];
+  const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: signRoles });
+  const effectiveRoles = effectiveStageRoles(def.id, stage, overrides, signRoles);
   if (!soloNoRoles && !effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot skip the ${stage.title} stage`, 'stage_role_forbidden');
   if (!stage.allowSameSigner && signatures.some((s) => s.signerUserId != null && s.signerUserId === actorUserId)) {
     throw fail(403, `${stage.title} must be completed by a different person than the earlier stages`, 'same_signer_forbidden');
@@ -1043,8 +1048,10 @@ async function voidUnlinked(repo, serial, actorUserId, reason) {
 export async function instanceDetail({ form, instanceId, repo, registry = null, logger = null }) {
   const { stages } = requireStaged(form);
   const { instance, signatures } = await loadInstance(repo, form, instanceId);
+  const workspaceRoles = repo?.listWorkspaceRoles ? await repo.listWorkspaceRoles() : null;
+  const signRoles = workspaceRoles ? signCapableRoleSlugs(workspaceRoles) : [...STAGE_ROLES];
   const [{ overrides }, hookSettings] = await Promise.all([
-    getOrgStageRoleOverrides(repo, { registry, logger }),
+    getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: signRoles }),
     getHookSettings(repo),
   ]);
   const views = [];
@@ -1065,8 +1072,8 @@ export async function instanceDetail({ form, instanceId, repo, registry = null, 
       title: s.title,
       state,
       signature: s.signature,
-      roles: effectiveStageRoles(form.def.id, s, overrides),
-      defaultRoles: s.roles,
+      roles: effectiveStageRoles(form.def.id, s, overrides, signRoles),
+      defaultRoles: Array.isArray(s.roles) && s.roles.length ? [...s.roles] : [...signRoles],
       rolesConfigurable: s.rolesConfigurable,
       deliver: s.deliver,
       requirePin: s.requirePin,

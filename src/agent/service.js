@@ -1,3 +1,4 @@
+import { isSignCapableRole } from '../auth/roles.js';
 import {
   agentInvitePrefix,
   API_TOKEN_SCOPES,
@@ -8,8 +9,6 @@ import {
   hashToken,
 } from '../auth/crypto.js';
 import { buildAgentCurlExample, buildAgentSetupPrompt, PROMPT_TEMPLATE_VERSION } from './prompt.js';
-
-const PREPARE_ROLES = ['admin', 'pilot', 'mechanic'];
 
 const httpError = (status, message, code, extra = {}) =>
   Object.assign(new Error(message), { status, expose: true, ...(code ? { code } : {}), ...extra });
@@ -62,7 +61,9 @@ export function createAgentService({ repo, clock = () => new Date() }) {
     if (!targetUser) throw httpError(404, 'User not found', 'not_found');
     if (!targetUser.active) throw httpError(409, 'Cannot create an invite for an inactive user', 'inactive_user');
 
-    const defaultForUser = PREPARE_ROLES.includes(targetUser.role)
+    const workspaceRoles = repo.listWorkspaceRoles ? await repo.listWorkspaceRoles() : null;
+    const canPrepare = isSignCapableRole(targetUser.role, workspaceRoles);
+    const defaultForUser = canPrepare
       ? [...DEFAULT_AGENT_SCOPES]
       : DEFAULT_AGENT_SCOPES.filter((s) => s !== 'batch:prepare');
     const chosenScopes = scopes == null ? defaultForUser : scopes;
@@ -76,8 +77,8 @@ export function createAgentService({ repo, clock = () => new Date() }) {
         throw httpError(400, `Invalid token scope "${s}"`, 'invalid_scopes');
       }
     }
-    if (uniqueScopes.includes('batch:prepare') && !PREPARE_ROLES.includes(targetUser.role)) {
-      throw httpError(400, 'batch:prepare invites require an admin, pilot, or mechanic user', 'invalid_target_role');
+    if (uniqueScopes.includes('batch:prepare') && !canPrepare) {
+      throw httpError(400, 'batch:prepare invites require a user with a signing-capable role', 'invalid_target_role');
     }
 
     const ttl = Number(ttlMinutes);

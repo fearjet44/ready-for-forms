@@ -81,7 +81,7 @@ function renderProfile(state) {
   const items = [
     ['Name', u.displayName],
     ['Email', u.email],
-    ...(isSolo ? [] : [['Role', u.role]]),
+    ...(isSolo ? [] : [['Role', u.roleLabel || u.role]]),
     ['Two-Factor Auth', formatMfaSummary(state)],
     ['Signing PIN', formatPinStatus(u, state)],
     ['Last sign-in', u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Current session'],

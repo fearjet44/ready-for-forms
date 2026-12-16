@@ -17,7 +17,7 @@ const MAX_GUEST_SUBMIT_TOKEN = 10;
 const MAX_GUEST_PREVIEW_IP = 20;
 
 /**
- * Operator guest-invite CRUD routes (human session only; admin/pilot/mechanic; Bearer tokens blocked)
+ * Operator guest-invite CRUD routes (human session only; signing-capable roles; Bearer tokens blocked)
  * plus the strictly isolated unauthenticated /guest/:token and /api/guest/:token* endpoints.
  */
 export function guestRoutes({
@@ -30,7 +30,7 @@ export function guestRoutes({
   recentCount,
   send = null,
 }) {
-  const operatorHuman = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
+  const operatorHuman = (fn) => requireAuth({ signCapable: true, allowToken: false })(fn);
   const needDb = () => {
     if (!repo || !guestService) {
       throw Object.assign(new Error('Guest signing links require a database'), { status: 503, expose: true });

@@ -17,12 +17,12 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
   const limits = { maxFiles: b.maxFiles, maxFileBytes: b.maxFileBytes, maxTotalBytes: b.maxTotalBytes };
 
   const humanRead = (fn) => requireAuth({ allowToken: false })(fn);
-  const humanEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false, allowLegacyBatch: true })(fn);
+  const humanEdit = (fn) => requireAuth({ signCapable: true, allowToken: false, allowLegacyBatch: true })(fn);
   const batchRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:read', 'bot:read'] })(fn);
   const batchPdfRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:read', 'bot:read', 'batch:prepare'] })(fn);
   const batchDownload = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:download', 'batch:read', 'bot:read'] })(fn);
   const batchPrepare = (fn) =>
-    requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: true, tokenScopes: ['batch:prepare'], allowLegacyBatch: true })(fn);
+    requireAuth({ signCapable: true, allowToken: true, tokenScopes: ['batch:prepare'], allowLegacyBatch: true })(fn);
 
   const ok = (data) => json(200, data);
   const viaOf = (auth) => (auth?.type === 'token' ? 'api-token' : null);

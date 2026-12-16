@@ -1,3 +1,4 @@
+import { signCapableRoleSlugs } from '../auth/roles.js';
 import { json } from '../http.js';
 import {
   getOrgBrandingSettings,
@@ -24,22 +25,28 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
 
   async function loadPayload() {
+    const workspaceRoles = repo?.listWorkspaceRoles ? await repo.listWorkspaceRoles() : null;
+    const signRoles = workspaceRoles ? signCapableRoleSlugs(workspaceRoles) : [...STAGE_ROLES];
     const [maintenance, stageRoles, crewSettings, effectiveCrew, branding, labels] = await Promise.all([
       getOrgMaintenanceSettings(repo),
-      getOrgStageRoleOverrides(repo, { registry, logger }),
+      getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: signRoles }),
       getOrgCrewSettings(repo),
       resolveCrewPickList(repo),
       getOrgBrandingSettings(repo),
       getOrgLabelSettings(repo),
     ]);
+    const roleLabels = workspaceRoles
+      ? Object.fromEntries(workspaceRoles.map((r) => [r.slug, r.label]))
+      : Object.fromEntries(STAGE_ROLES.map((r) => [r, r]));
     return {
       maintenance,
       stageRoles: {
         overrides: stageRoles.overrides,
         updatedAt: stageRoles.updatedAt,
         updatedBy: stageRoles.updatedBy,
-        allowedRoles: [...STAGE_ROLES],
-        configurableStages: listConfigurableStages(registry, stageRoles.overrides),
+        allowedRoles: signRoles,
+        roleLabels,
+        configurableStages: listConfigurableStages(registry, stageRoles.overrides, signRoles),
       },
       crew: {
         ...crewSettings,

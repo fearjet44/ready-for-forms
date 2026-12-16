@@ -303,6 +303,12 @@ function renderOrgSettings(data) {
 
   const body = $('stageRolesBody');
   body.replaceChildren();
+  const allowedRoles =
+    Array.isArray(data?.stageRoles?.allowedRoles) && data.stageRoles.allowedRoles.length
+      ? data.stageRoles.allowedRoles
+      : CONFIGURABLE_STAGE_ROLES;
+  const roleLabels = data?.stageRoles?.roleLabels || {};
+  const labelFor = (r) => roleLabels[r] || r;
   const list = data?.stageRoles?.configurableStages || [];
   if (!list.length) {
     const tr = document.createElement('tr');
@@ -321,7 +327,7 @@ function renderOrgSettings(data) {
     const rolesWrap = document.createElement('div');
     rolesWrap.className = 'scope-list';
     const boxes = new Map();
-    for (const role of CONFIGURABLE_STAGE_ROLES) {
+    for (const role of allowedRoles) {
       const lbl = document.createElement('label');
       lbl.className = 'check';
       const box = document.createElement('input');
@@ -331,15 +337,15 @@ function renderOrgSettings(data) {
       box.disabled = !cfgReady;
       boxes.set(role, box);
       const span = document.createElement('span');
-      span.textContent = role;
+      span.textContent = labelFor(role);
       lbl.append(box, span);
       rolesWrap.append(lbl);
     }
     rolesTd.append(rolesWrap);
 
     const policyText = item.hasOverride
-      ? `Override (default: ${item.defaultRoles.join(', ')})`
-      : `Default (${item.defaultRoles.join(', ')})`;
+      ? `Override (default: ${item.defaultRoles.map(labelFor).join(', ')})`
+      : `Default (${item.defaultRoles.map(labelFor).join(', ')})`;
 
     const actTd = document.createElement('td');
     actTd.className = 'row-actions';
@@ -355,11 +361,23 @@ function renderOrgSettings(data) {
     resetBtn.disabled = !cfgReady || !item.hasOverride;
 
     saveBtn.addEventListener('click', () => {
-      const picked = CONFIGURABLE_STAGE_ROLES.filter((r) => boxes.get(r)?.checked);
-      void saveStageRoleOverride({ formId: item.formId, stageId: item.stageId, roles: picked, buttons: [saveBtn, resetBtn] });
+      const picked = allowedRoles.filter((r) => boxes.get(r)?.checked);
+      void saveStageRoleOverride({
+        formId: item.formId,
+        stageId: item.stageId,
+        roles: picked,
+        allowedRoles,
+        buttons: [saveBtn, resetBtn],
+      });
     });
     resetBtn.addEventListener('click', () => {
-      void saveStageRoleOverride({ formId: item.formId, stageId: item.stageId, roles: null, buttons: [saveBtn, resetBtn] });
+      void saveStageRoleOverride({
+        formId: item.formId,
+        stageId: item.stageId,
+        roles: null,
+        allowedRoles,
+        buttons: [saveBtn, resetBtn],
+      });
     });
 
     actTd.append(saveBtn, resetBtn);
@@ -374,14 +392,14 @@ function renderOrgSettings(data) {
   }
 }
 
-async function saveStageRoleOverride({ formId, stageId, roles, buttons = [] }) {
+async function saveStageRoleOverride({ formId, stageId, roles, allowedRoles = CONFIGURABLE_STAGE_ROLES, buttons = [] }) {
   setMsg($('stageRolesMsg'), '', '');
   if (!cfgReady) return;
   let payload;
   if (roles === null) {
     payload = { formId, stageId, roles: null };
   } else {
-    const check = validateStageRolesInput(roles);
+    const check = validateStageRolesInput(roles, allowedRoles);
     if (!check.ok) {
       setMsg($('stageRolesMsg'), 'err', check.message, { scroll: true });
       return;

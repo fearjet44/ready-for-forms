@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isSignCapableRole, signCapableRoleSlugs } from '../auth/roles.js';
 import { GLOBAL_SCOPE, isDocumentScope, StorageError } from '../storage/serials.js';
 import { hasStages, resolveStages, STAGE_ROLES } from './stages.js';
 
@@ -93,12 +94,25 @@ export async function updateOrgMaintenanceSettings(repo, { melCalendarBasis, mel
   return getOrgMaintenanceSettings(repo);
 }
 
+async function resolveAllowedStageRoles(repo = null, allowedRoles = null) {
+  if (Array.isArray(allowedRoles) && allowedRoles.length) return allowedRoles;
+  if (repo?.listWorkspaceRoles) {
+    const roles = await repo.listWorkspaceRoles();
+    const signable = signCapableRoleSlugs(roles);
+    if (signable.length) return signable;
+  }
+  return [...STAGE_ROLES];
+}
+
 /**
  * Read stored `stageRoleOverrides` (`{ [formId]: { [stageId]: roles[] } }`).
  * Unknown forms or stages (or stages not marked `rolesConfigurable`) are ignored with a warning.
  */
-export async function getOrgStageRoleOverrides(repo = null, { registry = null, logger = null } = {}) {
-  const stored = repo ? await repo.getAppSetting(ORG_STAGE_ROLES_SETTING_KEY) : null;
+export async function getOrgStageRoleOverrides(repo = null, { registry = null, logger = null, allowedRoles = null } = {}) {
+  const [stored, validAllowed] = await Promise.all([
+    repo ? repo.getAppSetting(ORG_STAGE_ROLES_SETTING_KEY) : null,
+    resolveAllowedStageRoles(repo, allowedRoles),
+  ]);
   const rawOverrides = stored?.value?.overrides;
   const overrides = {};
   if (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) {
@@ -126,7 +140,7 @@ export async function getOrgStageRoleOverrides(repo = null, { registry = null, l
           }
         }
         if (!Array.isArray(roles)) continue;
-        const validRoles = STAGE_ROLES.filter((r) => roles.includes(r));
+        const validRoles = validAllowed.filter((r) => roles.includes(r));
         if (!validRoles.length) continue;
         if (!overrides[formId]) overrides[formId] = {};
         overrides[formId][stageId] = validRoles;
@@ -143,8 +157,9 @@ export async function getOrgStageRoleOverrides(repo = null, { registry = null, l
 /**
  * List all stages across the registry marked `"rolesConfigurable": true` with default and effective roles.
  */
-export function listConfigurableStages(registry, overrides = {}) {
+export function listConfigurableStages(registry, overrides = {}, allowedRoles = STAGE_ROLES) {
   if (!registry) return [];
+  const fallback = Array.isArray(allowedRoles) && allowedRoles.length ? allowedRoles : STAGE_ROLES;
   const list = [];
   for (const summary of registry.list()) {
     const def = registry.get(summary.id).def;
@@ -152,13 +167,14 @@ export function listConfigurableStages(registry, overrides = {}) {
     for (const s of resolveStages(def).stages) {
       if (!s.rolesConfigurable) continue;
       const override = overrides?.[def.id]?.[s.id] || null;
+      const defaultRoles = Array.isArray(s.roles) && s.roles.length ? [...s.roles] : [...fallback];
       list.push({
         formId: def.id,
         formTitle: def.title,
         stageId: s.id,
         stageTitle: s.title,
-        defaultRoles: [...s.roles],
-        effectiveRoles: override ? [...override] : [...s.roles],
+        defaultRoles,
+        effectiveRoles: override ? [...override] : [...defaultRoles],
         hasOverride: Boolean(override),
       });
     }
@@ -166,22 +182,23 @@ export function listConfigurableStages(registry, overrides = {}) {
   return list;
 }
 
-function validateOverrideRoles(roles, where) {
+function validateOverrideRoles(roles, where, allowedRoles = STAGE_ROLES) {
+  const allowed = Array.isArray(allowedRoles) && allowedRoles.length ? allowedRoles : STAGE_ROLES;
   if (!Array.isArray(roles) || !roles.length) {
-    throw new StorageError(`${where}: roles must be a non-empty subset of ${STAGE_ROLES.join(', ')}`, {
+    throw new StorageError(`${where}: roles must be a non-empty subset of ${allowed.join(', ')}`, {
       code: 'invalid_stage_roles',
       status: 400,
     });
   }
   for (const r of roles) {
-    if (typeof r !== 'string' || !STAGE_ROLES.includes(r)) {
-      throw new StorageError(`${where}: invalid role "${r}" (allowed: ${STAGE_ROLES.join(', ')})`, {
+    if (typeof r !== 'string' || !allowed.includes(r)) {
+      throw new StorageError(`${where}: invalid role "${r}" (allowed: ${allowed.join(', ')})`, {
         code: 'invalid_stage_roles',
         status: 400,
       });
     }
   }
-  return STAGE_ROLES.filter((r) => roles.includes(r));
+  return allowed.filter((r) => roles.includes(r));
 }
 
 function assertStageConfigurable(registry, formId, stageId) {
@@ -207,8 +224,14 @@ function assertStageConfigurable(registry, formId, stageId) {
  * one stage's override) or `{ overrides: { [formId]: { [stageId]: roles[] } } }` for bulk replacement.
  * Appends `settings.stage_roles` to `audit_log`.
  */
-export async function updateOrgStageRoleOverrides(repo, registry, payload = {}, { actorUserId = null, logger = null } = {}) {
-  const current = await getOrgStageRoleOverrides(repo, { registry, logger });
+export async function updateOrgStageRoleOverrides(
+  repo,
+  registry,
+  payload = {},
+  { actorUserId = null, logger = null, allowedRoles = null } = {},
+) {
+  const validAllowed = await resolveAllowedStageRoles(repo, allowedRoles);
+  const current = await getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: validAllowed });
   let next = structuredClone(current.overrides);
 
   if (payload && 'overrides' in payload) {
@@ -227,7 +250,7 @@ export async function updateOrgStageRoleOverrides(repo, registry, payload = {}, 
       for (const [stageId, roles] of Object.entries(stagesMap)) {
         assertStageConfigurable(registry, formId, stageId);
         if (roles === null) continue;
-        const cleanRoles = validateOverrideRoles(roles, `${formId}.${stageId}`);
+        const cleanRoles = validateOverrideRoles(roles, `${formId}.${stageId}`, validAllowed);
         if (!next[formId]) next[formId] = {};
         next[formId][stageId] = cleanRoles;
       }
@@ -245,7 +268,7 @@ export async function updateOrgStageRoleOverrides(repo, registry, payload = {}, 
         if (!Object.keys(next[formId]).length) delete next[formId];
       }
     } else {
-      const cleanRoles = validateOverrideRoles(payload?.roles, `${formId}.${stageId}`);
+      const cleanRoles = validateOverrideRoles(payload?.roles, `${formId}.${stageId}`, validAllowed);
       if (!next[formId]) next[formId] = {};
       next[formId][stageId] = cleanRoles;
     }
@@ -262,16 +285,17 @@ export async function updateOrgStageRoleOverrides(repo, registry, payload = {}, 
       previousOverrides: current.overrides,
     },
   });
-  return getOrgStageRoleOverrides(repo, { registry, logger });
+  return getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: validAllowed });
 }
 
 /** Resolve the effective roles for one stage given stored overrides. */
-export function effectiveStageRoles(formId, stage, overrides = null) {
+export function effectiveStageRoles(formId, stage, overrides = null, allowedRoles = STAGE_ROLES) {
+  const fallback = Array.isArray(allowedRoles) && allowedRoles.length ? allowedRoles : STAGE_ROLES;
   if (stage?.rolesConfigurable) {
     const override = overrides?.[formId]?.[stage.id];
     if (Array.isArray(override) && override.length) return [...override];
   }
-  return [...(stage?.roles || STAGE_ROLES)];
+  return Array.isArray(stage?.roles) && stage.roles.length ? [...stage.roles] : [...fallback];
 }
 
 /** Snapshot of org settings injected into pure form hooks (`computeStage` / `validateStage`). */
@@ -367,16 +391,19 @@ export async function updateOrgCrewSettings(repo, { entries, includeActiveUsers 
   return getOrgCrewSettings(repo);
 }
 
-/** Combine configured crew entries + active pilot/admin display names (deduped case-insensitively). */
+/** Combine configured crew entries + active signing-capable non-mechanic user display names (deduped case-insensitively). */
 export async function resolveCrewPickList(repo = null) {
   if (!repo) return [];
-  const settings = await getOrgCrewSettings(repo);
+  const [settings, workspaceRoles] = await Promise.all([
+    getOrgCrewSettings(repo),
+    repo.listWorkspaceRoles ? repo.listWorkspaceRoles() : Promise.resolve(null),
+  ]);
   const userNames = [];
   if (settings.includeActiveUsers !== false) {
     const users = await repo.listUsers();
     for (const u of users) {
       if (u.active === false) continue;
-      if (u.role !== 'pilot' && u.role !== 'admin') continue;
+      if (u.role === 'mechanic' || !isSignCapableRole(u.role, workspaceRoles)) continue;
       const name = String(u.displayName || '').trim();
       if (name) userNames.push(name);
     }

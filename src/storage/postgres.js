@@ -3,6 +3,12 @@ import pg from 'pg';
 import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
 import { verifyAllStageChains } from './stage-chain.js';
 import {
+  isValidRoleSlug,
+  MAX_WORKSPACE_ROLES,
+  normalizeRoleSlug,
+  validateRoleLabel,
+} from '../auth/roles.js';
+import {
   AGENT_INVITE_SELECT,
   BATCH_SELECT,
   checkBatchLimits,
@@ -51,11 +57,14 @@ import {
   mapUser,
   mapUserAuth,
   mapVaultForm,
+  mapWorkspaceRole,
   MAX_VOID_REASON_LENGTH,
   normalizeVoidReason,
   notFound,
   OPEN_SUBMISSION_STATUSES,
   PASSWORD_RESET_JOIN_SELECT,
+  rewriteSelfRegSetting,
+  rewriteStageRoleOverridesSetting,
   SERIAL_LEDGER_SELECT,
   SERIAL_SCOPE_SUMMARY_SELECT,
   SERIAL_STATUSES,
@@ -169,13 +178,255 @@ export class PostgresRepository {
     await this.pool.end();
   }
 
-  // Users, sessions & API tokens
+  // Workspace roles & users, sessions & API tokens
 
-  async createUser({ email, displayName, role = 'pilot', passwordHash = null, pinHash = null, active = true }) {
-    if (!USER_ROLES.includes(role)) throw new StorageError(`Invalid role "${role}"`, { code: 'invalid_role' });
+  async defaultUserRole(db = null) {
+    const query = db ? (sql, p = []) => db.query(sql, p) : (sql, p = []) => this.run(sql, p);
+    const pilot = await query("SELECT slug FROM workspace_roles WHERE slug = 'pilot'");
+    if (pilot.rows.length) return pilot.rows[0].slug;
+    const signer = await query("SELECT slug FROM workspace_roles WHERE slug <> 'admin' AND can_sign = TRUE ORDER BY sort_order ASC, lower(label) ASC LIMIT 1");
+    if (signer.rows.length) return signer.rows[0].slug;
+    const fallback = await query("SELECT slug FROM workspace_roles WHERE slug <> 'admin' ORDER BY sort_order ASC, lower(label) ASC LIMIT 1");
+    return fallback.rows.length ? fallback.rows[0].slug : 'viewer';
+  }
+
+  async roleExists(slug, db = null) {
+    const query = db ? (sql, p = []) => db.query(sql, p) : (sql, p = []) => this.run(sql, p);
+    const { rows } = await query('SELECT 1 FROM workspace_roles WHERE slug = $1', [slug]);
+    return rows.length > 0;
+  }
+
+  async listWorkspaceRoles() {
+    const { rows } = await this.run(
+      `SELECT r.*, (SELECT count(*)::int FROM users u WHERE u.role = r.slug) AS user_count
+       FROM workspace_roles r
+       ORDER BY r.sort_order ASC, lower(r.label) ASC, r.slug ASC`,
+    );
+    return rows.map(mapWorkspaceRole);
+  }
+
+  async getWorkspaceRole(slug) {
+    const clean = normalizeRoleSlug(slug);
+    if (!clean) return null;
+    const { rows } = await this.run(
+      `SELECT r.*, (SELECT count(*)::int FROM users u WHERE u.role = r.slug) AS user_count
+       FROM workspace_roles r
+       WHERE r.slug = $1`,
+      [clean],
+    );
+    return mapWorkspaceRole(rows[0]) || null;
+  }
+
+  async createWorkspaceRole({ slug, label, canSign = true, sortOrder = 100 } = {}) {
+    const cleanSlug = normalizeRoleSlug(slug);
+    if (!isValidRoleSlug(cleanSlug)) {
+      throw new StorageError('Role slug must start with a lowercase letter and contain only a–z, 0–9, hyphens, or underscores (max 40 chars)', {
+        code: 'invalid_role_slug',
+      });
+    }
+    const labelCheck = validateRoleLabel(label);
+    if (!labelCheck.ok) {
+      throw new StorageError(labelCheck.error, { code: 'invalid_role_label' });
+    }
+    const cleanSort = Number.isInteger(Number(sortOrder)) ? Number(sortOrder) : 100;
+    return this.tx(async (c) => {
+      const countRes = await c.query('SELECT count(*)::int AS n FROM workspace_roles');
+      if (Number(countRes.rows[0].n) >= MAX_WORKSPACE_ROLES) {
+        throw new StorageError(`Workspace role limit of ${MAX_WORKSPACE_ROLES} reached`, { code: 'too_many_roles' });
+      }
+      const { rows } = await c.query(
+        `INSERT INTO workspace_roles (slug, label, can_sign, is_system, sort_order)
+         VALUES ($1, $2, $3, FALSE, $4)
+         RETURNING *, 0 AS user_count`,
+        [cleanSlug, labelCheck.value, Boolean(canSign), cleanSort],
+      );
+      return mapWorkspaceRole(rows[0]);
+    });
+  }
+
+  async updateWorkspaceRole(slug, { newSlug, label, canSign, sortOrder } = {}) {
+    const currentSlug = normalizeRoleSlug(slug);
+    return this.tx(async (c) => {
+      const exRes = await c.query(
+        `SELECT r.*, (SELECT count(*)::int FROM users u WHERE u.role = r.slug) AS user_count
+         FROM workspace_roles r WHERE r.slug = $1 FOR UPDATE`,
+        [currentSlug],
+      );
+      if (!exRes.rows.length) throw notFound('Role', slug);
+      const existing = mapWorkspaceRole(exRes.rows[0]);
+      if (existing.isSystem) {
+        throw new StorageError(`System role "${existing.slug}" cannot be modified`, { code: 'system_role_immutable' });
+      }
+
+      const targetSlug = newSlug !== undefined && newSlug !== null ? normalizeRoleSlug(newSlug) : existing.slug;
+      if (!isValidRoleSlug(targetSlug)) {
+        throw new StorageError('Role slug must start with a lowercase letter and contain only a–z, 0–9, hyphens, or underscores (max 40 chars)', {
+          code: 'invalid_role_slug',
+        });
+      }
+      if (targetSlug !== existing.slug && (await this.roleExists(targetSlug, c))) {
+        throw new StorageError(`Role "${targetSlug}" already exists`, { code: 'unique_violation', status: 409 });
+      }
+
+      let nextLabel = existing.label;
+      if (label !== undefined) {
+        const labelCheck = validateRoleLabel(label);
+        if (!labelCheck.ok) throw new StorageError(labelCheck.error, { code: 'invalid_role_label' });
+        nextLabel = labelCheck.value;
+      }
+      const nextCanSign = canSign !== undefined ? Boolean(canSign) : existing.canSign;
+      const nextSortOrder = sortOrder !== undefined && Number.isInteger(Number(sortOrder)) ? Number(sortOrder) : existing.sortOrder;
+
+      await c.query(
+        `UPDATE workspace_roles
+         SET slug = $1, label = $2, can_sign = $3, sort_order = $4, updated_at = now()
+         WHERE slug = $5`,
+        [targetSlug, nextLabel, nextCanSign, nextSortOrder, existing.slug],
+      );
+
+      let migratedUsers = 0;
+      if (targetSlug !== existing.slug) {
+        const upd = await c.query('UPDATE users SET role = $1, updated_at = now() WHERE role = $2', [targetSlug, existing.slug]);
+        migratedUsers = Number(upd.rowCount ?? 0);
+
+        const selfRegRes = await c.query("SELECT value FROM app_settings WHERE key = 'auth.self_registration' FOR UPDATE");
+        if (selfRegRes.rows.length) {
+          const val = typeof selfRegRes.rows[0].value === 'string' ? JSON.parse(selfRegRes.rows[0].value) : selfRegRes.rows[0].value;
+          const updatedSelfReg = rewriteSelfRegSetting(val, { fromSlug: existing.slug, toSlug: targetSlug });
+          if (updatedSelfReg) {
+            await c.query("UPDATE app_settings SET value = $1::jsonb, updated_at = now() WHERE key = 'auth.self_registration'", [
+              JSON.stringify(updatedSelfReg),
+            ]);
+          }
+        }
+
+        const stageRes = await c.query("SELECT value FROM app_settings WHERE key = 'org.stage_roles' FOR UPDATE");
+        if (stageRes.rows.length) {
+          const val = typeof stageRes.rows[0].value === 'string' ? JSON.parse(stageRes.rows[0].value) : stageRes.rows[0].value;
+          const updatedStage = rewriteStageRoleOverridesSetting(val, { fromSlug: existing.slug, toSlug: targetSlug });
+          if (updatedStage) {
+            await c.query("UPDATE app_settings SET value = $1::jsonb, updated_at = now() WHERE key = 'org.stage_roles'", [
+              JSON.stringify(updatedStage),
+            ]);
+          }
+        }
+      }
+
+      if (!nextCanSign && existing.canSign) {
+        const stageRes = await c.query("SELECT value FROM app_settings WHERE key = 'org.stage_roles' FOR UPDATE");
+        if (stageRes.rows.length) {
+          const val = typeof stageRes.rows[0].value === 'string' ? JSON.parse(stageRes.rows[0].value) : stageRes.rows[0].value;
+          const updatedStage = rewriteStageRoleOverridesSetting(val, { fromSlug: targetSlug, remove: true });
+          if (updatedStage) {
+            await c.query("UPDATE app_settings SET value = $1::jsonb, updated_at = now() WHERE key = 'org.stage_roles'", [
+              JSON.stringify(updatedStage),
+            ]);
+          }
+        }
+      }
+
+      const { rows } = await c.query(
+        `SELECT r.*, (SELECT count(*)::int FROM users u WHERE u.role = r.slug) AS user_count
+         FROM workspace_roles r WHERE r.slug = $1`,
+        [targetSlug],
+      );
+      return {
+        role: mapWorkspaceRole(rows[0]),
+        previous: existing,
+        migratedUsers,
+      };
+    });
+  }
+
+  async deleteWorkspaceRole(slug, { reassignTo = null } = {}) {
+    const cleanSlug = normalizeRoleSlug(slug);
+    return this.tx(async (c) => {
+      const exRes = await c.query(
+        `SELECT r.*, (SELECT count(*)::int FROM users u WHERE u.role = r.slug) AS user_count
+         FROM workspace_roles r WHERE r.slug = $1 FOR UPDATE`,
+        [cleanSlug],
+      );
+      if (!exRes.rows.length) throw notFound('Role', slug);
+      const existing = mapWorkspaceRole(exRes.rows[0]);
+      if (existing.isSystem) {
+        throw new StorageError(`System role "${existing.slug}" cannot be deleted`, { code: 'system_role_immutable' });
+      }
+
+      const userCount = existing.userCount;
+      const cleanReassign = reassignTo ? normalizeRoleSlug(reassignTo) : null;
+      let targetRole = null;
+      if (cleanReassign) {
+        if (cleanReassign === existing.slug) {
+          throw new StorageError('Replacement role must differ from the deleted role', { code: 'invalid_role' });
+        }
+        if (cleanReassign === 'admin') {
+          throw new StorageError('Users cannot be bulk-reassigned to admin during role deletion', { code: 'invalid_role' });
+        }
+        const targetRes = await c.query('SELECT * FROM workspace_roles WHERE slug = $1', [cleanReassign]);
+        if (!targetRes.rows.length) {
+          throw new StorageError(`Replacement role "${cleanReassign}" not found`, { code: 'invalid_role' });
+        }
+        targetRole = mapWorkspaceRole(targetRes.rows[0]);
+      }
+
+      if (userCount > 0 && !targetRole) {
+        throw Object.assign(
+          new StorageError(`Role "${existing.label}" is assigned to ${userCount} user(s); choose a replacement role`, {
+            code: 'role_in_use',
+            status: 409,
+          }),
+          { userCount },
+        );
+      }
+
+      if (userCount > 0 && targetRole) {
+        await c.query('UPDATE users SET role = $1, updated_at = now() WHERE role = $2', [targetRole.slug, existing.slug]);
+      }
+
+      const selfRegRes = await c.query("SELECT value FROM app_settings WHERE key = 'auth.self_registration' FOR UPDATE");
+      if (selfRegRes.rows.length) {
+        const val = typeof selfRegRes.rows[0].value === 'string' ? JSON.parse(selfRegRes.rows[0].value) : selfRegRes.rows[0].value;
+        const updatedSelfReg = rewriteSelfRegSetting(val, {
+          fromSlug: existing.slug,
+          toSlug: targetRole ? targetRole.slug : 'viewer',
+        });
+        if (updatedSelfReg) {
+          await c.query("UPDATE app_settings SET value = $1::jsonb, updated_at = now() WHERE key = 'auth.self_registration'", [
+            JSON.stringify(updatedSelfReg),
+          ]);
+        }
+      }
+
+      const stageRes = await c.query("SELECT value FROM app_settings WHERE key = 'org.stage_roles' FOR UPDATE");
+      if (stageRes.rows.length) {
+        const val = typeof stageRes.rows[0].value === 'string' ? JSON.parse(stageRes.rows[0].value) : stageRes.rows[0].value;
+        const updatedStage = rewriteStageRoleOverridesSetting(val, {
+          fromSlug: existing.slug,
+          remove: true,
+          replacementSlug: targetRole && targetRole.canSign ? targetRole.slug : null,
+        });
+        if (updatedStage) {
+          await c.query("UPDATE app_settings SET value = $1::jsonb, updated_at = now() WHERE key = 'org.stage_roles'", [
+            JSON.stringify(updatedStage),
+          ]);
+        }
+      }
+
+      await c.query('DELETE FROM workspace_roles WHERE slug = $1', [existing.slug]);
+      return {
+        deleted: existing,
+        reassignedUsers: userCount,
+        reassignTo: userCount > 0 && targetRole ? targetRole.slug : null,
+      };
+    });
+  }
+
+  async createUser({ email, displayName, role, passwordHash = null, pinHash = null, active = true }) {
+    const cleanRole = role === undefined ? await this.defaultUserRole() : normalizeRoleSlug(role);
+    if (!(await this.roleExists(cleanRole))) throw new StorageError(`Invalid role "${role}"`, { code: 'invalid_role' });
     const { rows } = await this.run(
       'INSERT INTO users (email, display_name, role, password_hash, pin_hash, active) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-      [String(email).trim(), displayName, role, passwordHash, pinHash, Boolean(active)],
+      [String(email).trim(), displayName, cleanRole, passwordHash, pinHash, Boolean(active)],
     );
     return mapUser(rows[0]);
   }
@@ -227,10 +478,14 @@ export class PostgresRepository {
     const params = [id];
     for (const [k, col] of Object.entries(map)) {
       if (fields[k] === undefined) continue;
-      if (k === 'role' && !USER_ROLES.includes(fields[k])) {
-        throw new StorageError(`Invalid role "${fields[k]}"`, { code: 'invalid_role' });
+      let val = fields[k];
+      if (k === 'role') {
+        val = normalizeRoleSlug(val);
+        if (!(await this.roleExists(val))) {
+          throw new StorageError(`Invalid role "${fields[k]}"`, { code: 'invalid_role' });
+        }
       }
-      params.push(k === 'active' ? Boolean(fields[k]) : fields[k]);
+      params.push(k === 'active' ? Boolean(val) : val);
       sets.push(`${col} = $${params.length}`);
     }
     sets.push('updated_at = now()');
@@ -683,15 +938,16 @@ export class PostgresRepository {
     });
   }
 
-  async operatorResetMfa({ userId, reason, demoteRole = 'pilot', revokedAt = new Date().toISOString() }) {
-    if (!USER_ROLES.includes(demoteRole) || demoteRole === 'admin') {
+  async operatorResetMfa({ userId, reason, demoteRole = null, revokedAt = new Date().toISOString() }) {
+    const cleanDemote = demoteRole == null ? await this.defaultUserRole() : normalizeRoleSlug(demoteRole);
+    if (!(await this.roleExists(cleanDemote)) || cleanDemote === 'admin') {
       throw new StorageError(`Invalid demote role "${demoteRole}"`, { code: 'invalid_role' });
     }
     return this.tx(async (c) => {
       const exRes = await c.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId]);
       if (!exRes.rows.length) throw notFound('User', userId);
       const existing = exRes.rows[0];
-      const nextRole = existing.role === 'admin' ? demoteRole : existing.role;
+      const nextRole = existing.role === 'admin' ? cleanDemote : existing.role;
       const { rows } = await c.query(
         'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = FALSE, mfa_passkey_count = 0, role = $2, updated_at = now() WHERE id = $1 RETURNING *',
         [userId, nextRole],
@@ -1094,8 +1350,9 @@ export class PostgresRepository {
     });
   }
 
-  async operatorDemoteAdmin({ userId, reason, demoteRole = 'pilot', revokedAt = new Date().toISOString() }) {
-    if (!USER_ROLES.includes(demoteRole) || demoteRole === 'admin') {
+  async operatorDemoteAdmin({ userId, reason, demoteRole = null, revokedAt = new Date().toISOString() }) {
+    const cleanDemote = demoteRole == null ? await this.defaultUserRole() : normalizeRoleSlug(demoteRole);
+    if (!(await this.roleExists(cleanDemote)) || cleanDemote === 'admin') {
       throw new StorageError(`Invalid demote role "${demoteRole}"`, { code: 'invalid_role' });
     }
     return this.tx(async (c) => {
@@ -1107,7 +1364,7 @@ export class PostgresRepository {
       }
       const { rows } = await c.query(
         'UPDATE users SET role = $2, updated_at = now() WHERE id = $1 RETURNING *',
-        [userId, demoteRole],
+        [userId, cleanDemote],
       );
       await c.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
       await c.query('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1', [userId, revokedAt]);
@@ -1116,7 +1373,7 @@ export class PostgresRepository {
         action: 'operator.demote',
         entityType: 'user',
         entityId: String(userId),
-        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: demoteRole },
+        details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: cleanDemote },
       });
       return mapUser(rows[0]);
     });

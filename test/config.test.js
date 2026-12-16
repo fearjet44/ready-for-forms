@@ -95,10 +95,11 @@ describe('config', () => {
 
     for (const [env, expectedRole, expectedInvalid] of [
       [{ SELF_REGISTRATION_ENABLED: '1', SELF_REGISTRATION_DEFAULT_ROLE: 'mechanic' }, 'mechanic', false],
+      [{ SELF_REGISTRATION_ENABLED: '1', SELF_REGISTRATION_DEFAULT_ROLE: 'technician' }, 'technician', false],
       [{ SELF_REGISTRATION_ENABLED: '0', SELF_REGISTRATION_DEFAULT_ROLE: 'viewer' }, 'viewer', false],
       [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: 'admin' }, 'viewer', true],
       [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: 'ADMIN' }, 'viewer', true],
-      [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: 'superuser' }, 'viewer', true],
+      [{ SELF_REGISTRATION_ENABLED: 'true', SELF_REGISTRATION_DEFAULT_ROLE: '123 bad!' }, 'viewer', true],
     ]) {
       const cfg = loadAuthConfig(env);
       assert.equal(cfg.selfRegistrationDefaultRole, expectedRole);

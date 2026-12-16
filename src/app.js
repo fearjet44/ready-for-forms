@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { agentRoutes } from './agent/routes.js';
 import { createAgentService } from './agent/service.js';
 import { authRoutes, hasCsrfHeader } from './auth/routes.js';
+import { signCapableRoleSlugs } from './auth/roles.js';
 import { createAuthService } from './auth/service.js';
 import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
@@ -18,7 +19,7 @@ import { builderRoutes } from './forms/builder-routes.js';
 import { resolveSerialOwner, resolveSerialScheme } from './forms/serial.js';
 import { resolveEffectiveSigning } from './forms/signing.js';
 import { serialRoutes } from './forms/serial-routes.js';
-import { hasStages } from './forms/stages.js';
+import { hasStages, STAGE_ROLES } from './forms/stages.js';
 import { stageRoutes } from './forms/stage-routes.js';
 import { getFormSerialControlState, getOrgSerialSettings } from './forms/serial-settings.js';
 import { techLogRoutes } from './forms/tech-log-routes.js';
@@ -119,7 +120,7 @@ export function createApp({
   };
 
   const requireAuth =
-    ({ roles = null, tokenScopes = null, allowToken = false, allowLegacyBatch = false, requireAdminMfa = false } = {}) =>
+    ({ roles = null, signCapable = false, tokenScopes = null, allowToken = false, allowLegacyBatch = false, requireAdminMfa = false } = {}) =>
     (fn) =>
     async (ctx, params) => {
       const deny = async (status, code, payload, actorUserId = null) => {
@@ -173,6 +174,9 @@ export function createApp({
       if (roles && !(config.auth?.plan === 'solo' && sessionAuth.type === 'session') && !roles.includes(sessionAuth.user.role)) {
         return deny(403, 'forbidden', { error: 'Forbidden' }, actorId);
       }
+      if (signCapable && !(config.auth?.plan === 'solo' && sessionAuth.type === 'session') && !sessionAuth.user.canSign) {
+        return deny(403, 'forbidden', { error: 'Forbidden' }, actorId);
+      }
       if (requireAdminMfa) {
         // Solo plan (#72, #80): 2FA is optional for the single user when not enrolled.
         // If 2FA is enrolled, they must still verify it for this session.
@@ -203,7 +207,7 @@ export function createApp({
     };
 
   const formRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read'] })(fn);
-  const formEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
+  const formEdit = (fn) => requireAuth({ signCapable: true, allowToken: false })(fn);
 
   const routes = [
     ['GET', /^\/healthz$/, async () => json(200, { ok: true, dryRun: config.dryRun, db: repo ? repo.dialect : 'none' })],
@@ -255,10 +259,16 @@ export function createApp({
         const { def, templateSha256 } = form;
         let stages = def.stages;
         if (repo && hasStages(def)) {
-          const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
+          const workspaceRoles = await repo.listWorkspaceRoles();
+          const signRoles = signCapableRoleSlugs(workspaceRoles);
+          const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: signRoles });
           stages = def.stages.map((s) =>
-            s.rolesConfigurable ? { ...s, defaultRoles: s.roles, roles: effectiveStageRoles(def.id, s, overrides) } : s,
+            s.rolesConfigurable
+              ? { ...s, defaultRoles: s.roles ? [...s.roles] : [...signRoles], roles: effectiveStageRoles(def.id, s, overrides, signRoles) }
+              : { ...s, roles: effectiveStageRoles(def.id, s, overrides, signRoles) },
           );
+        } else if (hasStages(def)) {
+          stages = def.stages.map((s) => ({ ...s, roles: effectiveStageRoles(def.id, s, null, STAGE_ROLES) }));
         }
         const linkedForms = registry.linkedChildren(id);
         const active = registry.isActive(id);
@@ -373,7 +383,10 @@ export function createApp({
       for (const [method, re, fn, opts = {}] of routes) {
         const m = re.exec(url.pathname);
         if (!m || req.method !== method) continue;
-        const body = (method === 'POST' || method === 'PUT' || method === 'PATCH') && !opts.raw ? await readJson(req) : null;
+        const body =
+          (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') && !opts.raw
+            ? await readJson(req)
+            : null;
         const out = await fn({ body, ip, req, url, setActorUserId: (id) => { actorUserId = id; } }, m.slice(1));
         if (out) return await respond(res, out);
       }
@@ -409,6 +422,7 @@ export function createApp({
         ...(err.lockedUntil !== undefined ? { lockedUntil: err.lockedUntil } : {}),
         ...(err.attemptsRemaining !== undefined ? { attemptsRemaining: err.attemptsRemaining } : {}),
         ...(err.completedAt !== undefined ? { completedAt: err.completedAt } : {}),
+        ...(err.userCount !== undefined ? { userCount: err.userCount } : {}),
       });
       // The unread remainder of an oversize body would poison a kept-alive connection.
       if (status === 413) out.headers.Connection = 'close';
