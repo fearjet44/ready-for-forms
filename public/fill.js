@@ -122,9 +122,20 @@ async function init() {
   applyConfig(config);
 
   if (!formId) return showStatus('err', 'No form selected.');
-  const def = await authFetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
+  let def = await authFetch(`/api/forms/${encodeURIComponent(formId)}`).then((r) =>
     r.ok ? r.json() : Promise.reject(new Error('Form not found')),
   );
+  if (instanceId) {
+    const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Instance not found');
+    instanceState = await res.json();
+    const pinnedVer = instanceState?.instance?.formVersion;
+    if (pinnedVer && pinnedVer !== (def.version || 1)) {
+      def = await authFetch(
+        `/api/forms/${encodeURIComponent(formId)}?version=${encodeURIComponent(pinnedVer)}`,
+      ).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Form v${pinnedVer} not found`))));
+    }
+  }
   formDef = def;
   if ((def.fields || []).some((f) => f.pickList)) {
     try {
@@ -164,14 +175,16 @@ async function init() {
     }
     $('send').disabled = true;
     $('saveDraft').disabled = true;
+  } else if (instanceState?.versionSuperseded) {
+    const ib = $('inactiveBanner');
+    if (ib) {
+      ib.hidden = false;
+      ib.textContent = `Started on v${instanceState.instance.formVersion} · v${instanceState.activeFormVersion} is now active. Finish this draft on v${instanceState.instance.formVersion}; new submissions use v${instanceState.activeFormVersion}.`;
+    }
   }
 
   if (isDraftableForm(def)) {
-    if (instanceId) {
-      const res = await authFetch(`/api/forms/${encodeURIComponent(formId)}/instances/${encodeURIComponent(instanceId)}`);
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Instance not found');
-      instanceState = await res.json();
-    } else {
+    if (!instanceId) {
       instanceState = hasFormStages(def) ? buildFreshStageState(def) : buildFreshSingleState(def);
       if (isLinkedChildForm(def)) {
         if (selectedParentId) {

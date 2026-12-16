@@ -1,5 +1,7 @@
-import { json, readRaw } from '../http.js';
-import { createMcpServer, MCP_READ_SCOPES, MCP_SUPPORTED_PROTOCOL_VERSIONS } from './server.js';
+import { hashToken } from '../auth/crypto.js';
+import { MAX_AGENT_FORM_JSON_BYTES } from '../forms/agent-forms-service.js';
+import { eq, json, readRaw } from '../http.js';
+import { createMcpServer, MCP_ALLOWED_SCOPES, MCP_SUPPORTED_PROTOCOL_VERSIONS } from './server.js';
 
 const MAX_MCP_BODY_BYTES = 262_144; // 256 KB
 const MAX_BAD_MCP_ATTEMPTS = 10;
@@ -31,23 +33,39 @@ export function mcpRoutes({ repo, registry, authService, config, version = 'unkn
         }
 
         const header = String(req.headers.authorization || '');
-        const hasBearer = BEARER_RE.test(header);
-        const principal = hasBearer ? await authService.authenticateRequest(req) : null;
-        if (!principal || principal.type !== 'token') {
+        const bearer = BEARER_RE.exec(header)?.[1] || '';
+        let principal = null;
+        if (bearer && config?.formsAgent?.tokenSha256 && eq(hashToken(bearer), config.formsAgent.tokenSha256)) {
+          principal = {
+            type: 'forms_agent_token',
+            user: null,
+            scopes: ['forms:read', 'forms:write'],
+            apiToken: null,
+          };
+        } else if (bearer) {
+          principal = await authService.authenticateRequest(req);
+        }
+
+        if (!principal || (principal.type !== 'token' && principal.type !== 'forms_agent_token')) {
           limited(rlKey, MAX_BAD_MCP_ATTEMPTS);
           return json(401, { error: 'Bearer API token required' }, { 'WWW-Authenticate': 'Bearer' });
         }
 
-        if (!MCP_READ_SCOPES.some((s) => principal.scopes.includes(s))) {
+        if (!MCP_ALLOWED_SCOPES.some((s) => principal.scopes.includes(s))) {
           return json(403, {
-            error: 'This token lacks a read-only MCP scope (records:read, forms:read, batch:read, or bot:read).',
+            error: 'This token lacks an MCP scope (records:read, forms:read, forms:write, batch:read, or bot:read).',
             code: 'insufficient_scope',
           });
         }
 
+        const canWriteForms =
+          principal.type === 'forms_agent_token' ||
+          (principal.scopes.includes('forms:write') && principal.user?.role === 'admin');
+        const maxBodyBytes = canWriteForms ? MAX_AGENT_FORM_JSON_BYTES : MAX_MCP_BODY_BYTES;
+
         let rawBytes;
         try {
-          rawBytes = await readRaw(req, MAX_MCP_BODY_BYTES);
+          rawBytes = await readRaw(req, maxBodyBytes);
         } catch (err) {
           if (err.status === 413) {
             return json(413, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'MCP request body too large' } });

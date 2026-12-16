@@ -298,7 +298,8 @@ for (const backend of batchBackends()) {
           { name: 'member_name', label: 'Member Name', type: 'input', widget: 'text', source: 'overlay', page: 0, rect: [60, 680, 220, 20], required: true },
           { name: 'member_sig', label: 'Signature', type: 'input', widget: 'signature', source: 'overlay', page: 0, rect: [60, 120, 200, 50] },
         );
-        assert.equal((await adminC.put('/api/admin/forms/llc-oa', { def: oaDef, activate: true })).status, 200);
+        assert.equal((await adminC.put('/api/admin/forms/llc-oa', { def: oaDef })).status, 200);
+        assert.equal((await adminC.post('/api/admin/vault/forms/llc-oa/publish', { mode: 'new' })).status, 200);
 
         // Preview (/render) does NOT retain "anonymous" as Author
         const prevRes = await adminC.post('/api/forms/llc-oa/render', { values: { member_name: 'Justin' } });
@@ -444,7 +445,8 @@ for (const backend of batchBackends()) {
         assert.equal(up.status, 201);
         const def = (await up.json()).def;
         def.fields.push({ name: 'full_name', label: 'Full Name', type: 'input', widget: 'text', source: 'overlay', page: 0, rect: [60, 680, 200, 20] });
-        assert.equal((await adminC.put('/api/admin/forms/generic-intake', { def, activate: true })).status, 200);
+        assert.equal((await adminC.put('/api/admin/forms/generic-intake', { def })).status, 200);
+        assert.equal((await adminC.post('/api/admin/vault/forms/generic-intake/publish', { mode: 'new' })).status, 200);
         const meCustom = await (await pilotC.get('/api/auth/me')).json();
         assert.deepEqual(meCustom.features, { logbook: false, batch: false });
 

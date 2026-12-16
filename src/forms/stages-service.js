@@ -1081,8 +1081,13 @@ export async function instanceDetail({ form, instanceId, repo, registry = null, 
     instance.parentSubmissionId != null ? repo.getSubmission(instance.parentSubmissionId) : null,
     repo.listLinkedSubmissions(instance.id),
   ]);
+  const activeFormVersion = registry?.has?.(form.def.id)
+    ? Number(registry.get(form.def.id).def.version || 1)
+    : Number(form.def.version || 1);
   return {
     instance,
+    activeFormVersion,
+    versionSuperseded: Number(instance.formVersion || 1) !== activeFormVersion,
     stages: views,
     settings: hookSettings,
     stageVerification: verifySubmissionStageChain(instance, signatures),

@@ -41,10 +41,41 @@
         <div id="formOverviewTech" class="hint mono" style="margin-bottom: 12px"></div>
         <div class="actions">
           <button type="button" id="toggleFormActiveBtn" disabled>Toggle Active</button>
+          <button type="button" class="secondary" id="copyFormBtn" disabled hidden>Make a Copy to Edit</button>
           <a id="openFormLink" href="/"><button type="button" class="secondary">Open Form</button></a>
           <a id="openGuestLinksBtn" href="/guest-links/" hidden><button type="button" class="secondary">Send Guest Link</button></a>
           <a id="openBuilderLink" href="/builder/"><button type="button" class="secondary">Edit in Builder</button></a>
           <a id="openRecordsLink" href="/records/"><button type="button" class="secondary">View Records</button></a>
+        </div>
+      </section>
+
+      <section class="card" id="versionHistoryCard">
+        <div class="card-head-row">
+          <div>
+            <div class="micro">Immutable Snapshots</div>
+            <h2>Version History</h2>
+          </div>
+          <span id="versionCountBadge" class="pill">Loading</span>
+        </div>
+        <p class="hint">
+          Published versions are read-only snapshots. Existing records remain tied to the version they were filled on. To reuse a retired version, copy it into a new draft.
+        </p>
+        <div id="versionHistoryMsg" class="status" role="status" aria-live="assertive"></div>
+        <div class="table-wrap" style="margin-top: 12px">
+          <table class="admin-table" id="versionHistoryTable">
+            <thead>
+              <tr>
+                <th>Version</th>
+                <th>Status</th>
+                <th>Title</th>
+                <th>Fields</th>
+                <th>Records</th>
+                <th>Published / Retired</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="versionHistoryBody"></tbody>
+          </table>
         </div>
       </section>
 
@@ -398,6 +429,42 @@
           <div class="actions" style="margin-top: 14px">
             <button type="submit" id="voidModalSubmitBtn" class="danger">Void serial permanently</button>
             <button type="button" class="secondary" id="voidModalCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog class="gate" id="vaultPublishModal" aria-labelledby="vaultPublishTitle">
+      <div class="card">
+        <div class="micro">Publish Form</div>
+        <h2 id="vaultPublishTitle">Publish Form</h2>
+        <p class="hint" id="vaultPublishDesc"></p>
+        <form id="vaultPublishForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div class="scheme-options" role="radiogroup" aria-label="Publish mode">
+            <label class="scheme-option" for="vaultPublishModeNew">
+              <input id="vaultPublishModeNew" type="radio" name="vaultPublishMode" value="new" checked />
+              <div>
+                <strong>Publish as a new active form</strong>
+                <div class="hint">Adds this form independently to Active Forms.</div>
+              </div>
+            </label>
+            <label class="scheme-option" for="vaultPublishModeReplace" id="vaultPublishReplaceOption">
+              <input id="vaultPublishModeReplace" type="radio" name="vaultPublishMode" value="replace" />
+              <div>
+                <strong>Replace an existing active form</strong>
+                <div class="hint">Publishes this draft as the next version of the selected form and retires its current version to version history.</div>
+              </div>
+            </label>
+          </div>
+          <div class="field" id="vaultPublishTargetWrap" hidden style="margin-top: 12px">
+            <label for="vaultPublishTarget">Form to replace</label>
+            <select id="vaultPublishTarget"></select>
+          </div>
+          <p class="hint" id="vaultPublishImpact" style="margin-top: 10px"></p>
+          <div id="vaultPublishMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="vaultPublishSubmitBtn">Publish Form</button>
+            <button type="button" class="secondary" id="vaultPublishCancelBtn">Cancel</button>
           </div>
         </form>
       </div>

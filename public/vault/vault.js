@@ -9,6 +9,7 @@ const CONTROLS = ['vaultQuery', 'vaultStatusFilter', 'vaultOriginFilter'];
 let vaultReady = false;
 let currentVault = null;
 let confirmModalState = null;
+let publishModalState = null;
 
 function setMsg(el, kind, text, { scroll = false } = {}) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
@@ -103,6 +104,9 @@ function buildFormCard(item, { mode }) {
   badges.style.flexWrap = 'wrap';
   badges.style.alignItems = 'center';
   badges.append(badge);
+  if (!item.active && item.copiedFromFormId) {
+    badges.append(makeBadge(`Copy of ${item.copiedFromFormId}${item.copiedFromVersion ? ` v${item.copiedFromVersion}` : ''}`));
+  }
   if (item.guestSigningEnabled) {
     badges.append(makeBadge('Guest Links', 'amber'));
   }
@@ -134,16 +138,36 @@ function buildFormCard(item, { mode }) {
     if (item.active && item.ui) {
       actions.append(makeLinkBtn('Open Form', item.ui, 'secondary small'));
     }
-    actions.append(makeLinkBtn('Edit in Builder', `/builder/?form=${encodeURIComponent(item.id)}`, 'secondary small'));
+    actions.append(makeLinkBtn(item.active ? 'View in Builder' : 'Edit in Builder', `/builder/?form=${encodeURIComponent(item.id)}`, 'secondary small'));
 
-    const toggleBtn = document.createElement('button');
-    toggleBtn.type = 'button';
-    toggleBtn.className = item.active ? 'secondary small' : 'small';
-    toggleBtn.textContent = item.active ? (mode === 'active' ? 'Remove from Active' : 'Deactivate') : 'Add to Active Forms';
-    toggleBtn.addEventListener('click', () => {
-      void toggleFormActive(item, !item.active, toggleBtn);
-    });
-    actions.append(toggleBtn);
+    if (item.active) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'secondary small';
+      copyBtn.textContent = 'Make a Copy';
+      copyBtn.addEventListener('click', () => {
+        void copyFormToDraft(item, copyBtn);
+      });
+      actions.append(copyBtn);
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'secondary small';
+      toggleBtn.textContent = mode === 'active' ? 'Remove from Active' : 'Deactivate';
+      toggleBtn.addEventListener('click', () => {
+        void toggleFormActive(item, false, toggleBtn);
+      });
+      actions.append(toggleBtn);
+    } else {
+      const pubBtn = document.createElement('button');
+      pubBtn.type = 'button';
+      pubBtn.className = 'small';
+      pubBtn.textContent = 'Publish…';
+      pubBtn.addEventListener('click', () => {
+        openPublishModal(item, pubBtn);
+      });
+      actions.append(pubBtn);
+    }
   }
 
   card.append(head, desc, meta, actions);
@@ -279,6 +303,126 @@ async function toggleFormActive(item, active, triggerEl) {
   await performToggleActive(item, active, {}, triggerEl);
 }
 
+async function copyFormToDraft(item, triggerEl) {
+  if (!vaultReady) return;
+  setMsg($('vaultMsg'), '', '');
+  if (triggerEl) triggerEl.disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/vault/forms/${encodeURIComponent(item.id)}/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.draftId) {
+      setMsg($('vaultMsg'), 'err', formatAdminApiError(parsed, 'Could not create editable draft copy'), { scroll: true });
+      return;
+    }
+    location.assign(`/builder/?form=${encodeURIComponent(parsed.data.draftId)}`);
+  } catch (err) {
+    if (!err.authRequired) setMsg($('vaultMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (triggerEl && vaultReady) triggerEl.disabled = false;
+  }
+}
+
+function updatePublishImpact() {
+  if (!publishModalState) return;
+  const isReplace = $('vaultPublishModeReplace').checked;
+  $('vaultPublishTargetWrap').hidden = !isReplace;
+  const targetId = $('vaultPublishTarget').value;
+  const target = (currentVault?.activeForms || []).find((f) => f.id === targetId);
+  if (isReplace && target) {
+    const nextVer = Number(target.version || 1) + 1;
+    $('vaultPublishImpact').textContent = `Publishes "${publishModalState.item.title}" as v${nextVer} of "${target.title}". v${target.version || 1} is retired to version history; existing records keep v${target.version || 1}.`;
+  } else {
+    $('vaultPublishImpact').textContent = `Activates "${publishModalState.item.title}" as a standalone form on the Forms page.`;
+  }
+}
+
+function openPublishModal(item, triggerEl = null) {
+  publishModalState = { item, triggerEl, busy: false };
+  const activeTargets = (currentVault?.activeForms || []).filter((f) => f.id !== item.id);
+  const targetSel = $('vaultPublishTarget');
+  targetSel.replaceChildren();
+  for (const t of activeTargets) {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = `${t.title} (${t.id} · v${t.version || 1})`;
+    targetSel.append(opt);
+  }
+  const hasTargets = activeTargets.length > 0;
+  $('vaultPublishModeReplace').disabled = !hasTargets;
+  $('vaultPublishReplaceOption').hidden = !hasTargets;
+  const matchedParent = item.copiedFromFormId && activeTargets.some((t) => t.id === item.copiedFromFormId);
+  if (matchedParent) {
+    targetSel.value = item.copiedFromFormId;
+    $('vaultPublishModeReplace').checked = true;
+    $('vaultPublishModeNew').checked = false;
+  } else {
+    $('vaultPublishModeNew').checked = true;
+    $('vaultPublishModeReplace').checked = false;
+  }
+  $('vaultPublishTitle').textContent = `Publish "${item.title}"`;
+  $('vaultPublishDesc').textContent = item.copiedFromFormId
+    ? `This draft was copied from ${item.copiedFromFormId}${item.copiedFromVersion ? ` v${item.copiedFromVersion}` : ''}. Choose whether to publish it as a new form or replace the existing version.`
+    : `Choose whether "${item.title}" becomes a new active form or replaces an existing active form.`;
+  setMsg($('vaultPublishMsg'), '', '');
+  $('vaultPublishSubmitBtn').disabled = false;
+  $('vaultPublishCancelBtn').disabled = false;
+  updatePublishImpact();
+  const dlg = $('vaultPublishModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  $('vaultPublishSubmitBtn').focus?.();
+}
+
+function closePublishModal({ restoreFocus = true } = {}) {
+  const prev = publishModalState?.triggerEl;
+  publishModalState = null;
+  const dlg = $('vaultPublishModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+  setMsg($('vaultPublishMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
+async function performPublishForm(item, payload) {
+  const res = await authFetch(`/api/admin/vault/forms/${encodeURIComponent(item.id)}/publish`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const parsed = await parseApiResponse(res);
+  if (res.status === 409 && parsed.isJson && parsed.data?.code === 'parent_form_inactive') {
+    const parentName = parsed.data.parentFormTitle || parsed.data.parentFormId;
+    setMsg(
+      $('vaultPublishMsg'),
+      'err',
+      `"${item.title}" links to inactive parent "${parentName}". Activate "${parentName}" first, or confirm linking.`,
+    );
+    return false;
+  }
+  if (!parsed.ok || !parsed.isJson || !parsed.data?.vault) {
+    setMsg($('vaultPublishMsg'), 'err', formatAdminApiError(parsed, 'Could not publish form'));
+    return false;
+  }
+  currentVault = parsed.data.vault;
+  renderVault();
+  const msgText =
+    parsed.data.mode === 'replace'
+      ? `Published "${parsed.data.form?.title || item.title}" v${parsed.data.version} (retired v${parsed.data.previousVersion}).`
+      : `Published "${parsed.data.form?.title || item.title}" to Active Forms.`;
+  setMsg($('vaultMsg'), 'ok', msgText, { scroll: true });
+  return true;
+}
+
 // Synchronous listener bindings before async init().
 $('vaultFilterForm').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -313,6 +457,44 @@ $('vaultConfirmModal').addEventListener('click', (e) => {
 $('vaultConfirmModal').addEventListener('cancel', (e) => {
   e.preventDefault();
   if (confirmModalState && !confirmModalState.busy) closeConfirmModal();
+});
+
+$('vaultPublishModeNew').addEventListener('change', () => updatePublishImpact());
+$('vaultPublishModeReplace').addEventListener('change', () => updatePublishImpact());
+$('vaultPublishTarget').addEventListener('change', () => updatePublishImpact());
+$('vaultPublishForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!publishModalState || publishModalState.busy) return;
+  const mode = $('vaultPublishModeReplace').checked ? 'replace' : 'new';
+  const replaceFormId = mode === 'replace' ? $('vaultPublishTarget').value : null;
+  if (mode === 'replace' && !replaceFormId) {
+    setMsg($('vaultPublishMsg'), 'err', 'Select the active form to replace.');
+    return;
+  }
+  publishModalState.busy = true;
+  $('vaultPublishSubmitBtn').disabled = true;
+  $('vaultPublishCancelBtn').disabled = true;
+  setMsg($('vaultPublishMsg'), '', '');
+  try {
+    const ok = await performPublishForm(publishModalState.item, { mode, replaceFormId });
+    if (ok) closePublishModal({ restoreFocus: false });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('vaultPublishMsg'), 'err', err.message);
+  } finally {
+    if (publishModalState) {
+      publishModalState.busy = false;
+      $('vaultPublishSubmitBtn').disabled = false;
+      $('vaultPublishCancelBtn').disabled = false;
+    }
+  }
+});
+$('vaultPublishCancelBtn').addEventListener('click', () => closePublishModal());
+$('vaultPublishModal').addEventListener('click', (e) => {
+  if (e.target === $('vaultPublishModal') && !publishModalState?.busy) closePublishModal();
+});
+$('vaultPublishModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (publishModalState && !publishModalState.busy) closePublishModal();
 });
 
 async function init() {

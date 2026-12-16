@@ -57,17 +57,18 @@ describe('Wave B pure helpers & Builder UI contracts (#49)', () => {
     assert.equal(isGenericFieldName('leg1_dep'), false);
   });
 
-  it('Builder HTML and JS expose New Blank Form, label focus/auto-slug, and Save & Publish', async () => {
+  it('Builder HTML and JS expose New Blank Form, label focus/auto-slug, single Save, and moved Export JSON (#49, #65)', async () => {
     const html = await readFile(new URL('../public/builder/index.html', import.meta.url), 'utf8');
     const js = await readFile(new URL('../public/builder/builder.js', import.meta.url), 'utf8');
     assert.match(html, /id="newBlankFormBtn"/);
     assert.match(html, /<dialog[^>]*id="blankFormModal"[^>]*aria-labelledby="blankModalTitle"/);
     assert.doesNotMatch(html, /<dialog[^>]*id="blankFormModal"[^>]*\bopen\b/);
-    assert.match(html, /id="savePublishFormBtn"/);
+    assert.doesNotMatch(html, /id="savePublishFormBtn"/);
+    assert.match(html, /id="saveFormBtn"[^>]*>Save</);
     assert.match(js, /focusInspectorLabel\(\)/);
     assert.match(js, /isGenericFieldName\(/);
     assert.match(js, /\/api\/admin\/forms\/blank/);
-    assert.match(js, /saveCurrentForm\(\{\s*activate:\s*true\s*\}\)/);
+    assert.match(js, /saveCurrentForm\(\)/);
   });
 });
 
@@ -273,7 +274,7 @@ for (const backend of batchBackends()) {
       }
     });
 
-    it('creates a blank PDF form from scratch and publishes in one click via Save & Publish (#49)', async () => {
+    it('creates a blank PDF form from scratch, saves as inactive draft, and publishes from Vault (#49, #66)', async () => {
       const tmpFormsDir = mkdtempSync(path.join(tmpdir(), 'r4f-waveb-blank-'));
       const store = backend.create();
       const repo = await store.open();
@@ -310,18 +311,23 @@ for (const backend of batchBackends()) {
         assert.equal(staged.def.title, 'Equipment Sign-Off');
         assert.equal(staged.status, 'staged');
 
-        // Place fields and Save & Publish (activate: true) in a single PUT
+        // Place fields and Save (inactive draft) then publish from Vault
         const def = structuredClone(staged.def);
         def.fields.push(
           { name: 'equipment_id', label: 'Equipment ID', type: 'input', widget: 'text', source: 'overlay', page: 0, rect: [60, 680, 220, 20], required: true },
           { name: 'inspector_sig', label: 'Inspector Signature', type: 'input', widget: 'signature', source: 'overlay', page: 1, rect: [60, 120, 200, 50] },
         );
-        const pubRes = await adminC.put('/api/admin/forms/equipment-signoff', { def, activate: true });
+        const saveRes = await adminC.put('/api/admin/forms/equipment-signoff', { def });
+        assert.equal(saveRes.status, 200);
+        const saveJson = await saveRes.json();
+        assert.equal(saveJson.saved, true);
+        assert.equal(saveJson.active, false);
+        assert.equal(saveJson.def.signing?.field, 'inspector_sig');
+
+        const pubRes = await adminC.post('/api/admin/vault/forms/equipment-signoff/publish', { mode: 'new' });
         assert.equal(pubRes.status, 200);
         const pubJson = await pubRes.json();
-        assert.equal(pubJson.saved, true);
-        assert.equal(pubJson.active, true);
-        assert.equal(pubJson.def.signing?.field, 'inspector_sig');
+        assert.equal(pubJson.form.active, true);
 
         // Immediately live for pilots on /api/forms and signable with PIN
         const formsRes = await (await pilotC.get('/api/forms')).json();

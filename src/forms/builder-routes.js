@@ -4,6 +4,7 @@ import {
   createBlankStagedForm,
   createStagedForm,
   getBuilderForm,
+  getBuilderFormVersion,
   getBuilderTemplatePdf,
   listBuilderForms,
   MAX_TEMPLATE_BYTES,
@@ -135,6 +136,41 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
     ],
     [
       'GET',
+      /^\/api\/admin\/forms\/([^/]+)\/versions\/(\d+)\/template\.pdf$/,
+      adminHuman(async (_ctx, [rawId, rawVer]) => {
+        const snap = await getBuilderFormVersion({
+          formsDir: formsDir(),
+          id: decodeURIComponent(rawId),
+          version: Number(rawVer),
+          repo,
+        });
+        return pdf(snap.templateBytes, `${snap.id}-v${snap.version}.pdf`);
+      }),
+    ],
+    [
+      'GET',
+      /^\/api\/admin\/forms\/([^/]+)\/versions\/(\d+)$/,
+      adminHuman(async (_ctx, [rawId, rawVer]) => {
+        const snap = await getBuilderFormVersion({
+          formsDir: formsDir(),
+          id: decodeURIComponent(rawId),
+          version: Number(rawVer),
+          repo,
+        });
+        return json(200, {
+          id: snap.id,
+          version: snap.version,
+          status: snap.status,
+          origin: snap.origin,
+          active: snap.active,
+          readOnly: true,
+          def: snap.def,
+          templateInfo: snap.templateInfo,
+        });
+      }),
+    ],
+    [
+      'GET',
       /^\/api\/admin\/forms\/([^/]+)$/,
       adminHuman(async (_ctx, [rawId]) =>
         json(200, await getBuilderForm({ formsDir: formsDir(), id: decodeURIComponent(rawId), repo })),
@@ -151,7 +187,6 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
             registry,
             id: decodeURIComponent(rawId),
             def: body?.def ?? body,
-            activate: typeof body?.activate === 'boolean' ? body.activate : null,
             repo,
             actorUserId: auth.user.id,
           }),

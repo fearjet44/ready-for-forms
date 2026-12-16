@@ -2,8 +2,20 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { StorageError } from '../storage/serials.js';
+import {
+  inspectTemplatePdf,
+  mirrorDirAndWrite,
+  removeDraftDiskMirror,
+  safeFormDir,
+  safeTemplateFilename,
+  validateAndPinCandidate,
+  validateFormId,
+} from './builder-service.js';
+import { validateRegistryLinks } from './links.js';
+import { resolveFormVersion, verifyTemplate } from './registry.js';
 import { resolveFormSerialConfig, resolveSerialOwner } from './serial.js';
 import { getOrgSerialSettings } from './serial-settings.js';
+import { formatFormJson } from './xlsx-import.js';
 
 export const DEFAULT_FORM_CATEGORIES = Object.freeze({
   'tech-log-form1': 'Flight Operations',
@@ -178,6 +190,8 @@ export async function listVaultCatalog({ registry, repo = null, formsDir = null 
       serialSummary: describeSerialSummary(serialCfg, { lineCount, ownerTitle: owner?.def?.title || null }),
       lineCount,
       submissionCount: subCounts[entry.id] || 0,
+      copiedFromFormId: dbRow?.copiedFromFormId ?? entry.copiedFromFormId ?? null,
+      copiedFromVersion: dbRow?.copiedFromVersion ?? entry.copiedFromVersion ?? null,
       activatedAt: dbRow?.activatedAt || null,
       updatedAt: dbRow?.updatedAt || null,
     });
@@ -207,6 +221,8 @@ export async function listVaultCatalog({ registry, repo = null, formsDir = null 
         serialSummary: 'Staged PDF (setup needed)',
         lineCount: 0,
         submissionCount: subCounts[row.id] || 0,
+        copiedFromFormId: row.copiedFromFormId ?? null,
+        copiedFromVersion: row.copiedFromVersion ?? null,
         link: null,
         linkedForms: [],
         templateSha256: row.templateSha256,
@@ -262,6 +278,22 @@ async function ensureDbRowForRegistryForm(registry, repo, formId) {
   return repo.getVaultForm(formId);
 }
 
+async function ensureActiveVersionSnapshot({ registry, repo, formId, actorUserId = null }) {
+  if (!repo?.upsertFormVersion || !registry?.has(formId)) return;
+  const fObj = registry.get(formId);
+  await repo.upsertFormVersion({
+    formId: fObj.def.id,
+    version: fObj.def.version || 1,
+    title: fObj.def.title,
+    category: fObj.def.category || DEFAULT_FORM_CATEGORIES[fObj.def.id] || '',
+    templateSha256: fObj.templateSha256,
+    definition: fObj.def,
+    templatePdf: fObj.templateBytes,
+    status: 'active',
+    publishedBy: actorUserId,
+  });
+}
+
 /**
  * Activate or deactivate a form in the Vault with linked-form dependency guards.
  */
@@ -301,6 +333,7 @@ export async function setVaultFormActive({
       await ensureDbRowForRegistryForm(registry, repo, parentId);
       const updatedParent = await repo.setFormActive({ id: parentId, active: true, actorUserId });
       registry.setActiveState(parentId, true);
+      await ensureActiveVersionSnapshot({ registry, repo, formId: parentId, actorUserId });
       affectedForms.push(updatedParent);
     }
   } else {
@@ -325,11 +358,352 @@ export async function setVaultFormActive({
   await ensureDbRowForRegistryForm(registry, repo, cleanId);
   const updated = await repo.setFormActive({ id: cleanId, active: Boolean(active), actorUserId });
   registry.setActiveState(cleanId, Boolean(active));
+  if (active) {
+    await ensureActiveVersionSnapshot({ registry, repo, formId: cleanId, actorUserId });
+  }
   affectedForms.push(updated);
 
   return {
     form: updated,
     affectedForms,
     vault: await listVaultCatalog({ registry, repo }),
+  };
+}
+
+async function generateAvailableDraftId(sourceId, { registry, repo, formsDir }) {
+  const existingIds = new Set(registry?.ids?.() || []);
+  if (repo) {
+    for (const row of await repo.listForms()) existingIds.add(row.id);
+  }
+  const hasDir = async (id) => {
+    if (!formsDir) return false;
+    try {
+      await stat(path.join(path.resolve(formsDir), id));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const base = `${sourceId.slice(0, 56)}-draft`;
+  if (!existingIds.has(base) && !(await hasDir(base))) return base;
+  for (let n = 2; n <= 999; n++) {
+    const suffix = `-draft-${n}`;
+    const candidate = `${sourceId.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`;
+    if (!existingIds.has(candidate) && !(await hasDir(candidate))) return candidate;
+  }
+  throw conflict('Could not allocate an available draft form ID', 'draft_id_exhausted');
+}
+
+/**
+ * Create an editable inactive draft copy from an existing form or a retired version snapshot.
+ */
+export async function copyVaultFormToDraft({
+  formsDir = null,
+  registry,
+  repo,
+  sourceFormId,
+  sourceVersion = null,
+  draftId = null,
+  title = null,
+  actorUserId = null,
+  auditDetails = {},
+}) {
+  if (!repo) throw new StorageError('Forms Vault requires a database', { code: 'no_database', status: 503 });
+  const cleanSourceId = String(sourceFormId ?? '').trim().toLowerCase();
+  if (registry?.syncFromRepo && !registry.has(cleanSourceId)) await registry.syncFromRepo(repo);
+
+  const dbRow = await repo.getVaultForm(cleanSourceId);
+  if (dbRow?.status === 'staged' && !registry.has(cleanSourceId)) {
+    throw badRequest('Finish setting up this form in the Visual Field Builder before making a copy.', 'form_not_configured');
+  }
+
+  let resolvedVersion = sourceVersion != null && sourceVersion !== '' ? Number(sourceVersion) : null;
+  const source = await resolveFormVersion({
+    registry,
+    repo,
+    formId: cleanSourceId,
+    version: resolvedVersion,
+  });
+  if (resolvedVersion == null) resolvedVersion = source.def.version || 1;
+
+  const cleanDraftId = draftId
+    ? validateFormId(draftId)
+    : await generateAvailableDraftId(cleanSourceId, {
+        registry,
+        repo,
+        formsDir: formsDir || registry?.formsDir,
+      });
+
+  const cleanTitle = typeof title === 'string' && title.trim() ? title.trim().slice(0, 120) : source.def.title;
+  const clonedDef = structuredClone(source.def);
+  clonedDef.id = cleanDraftId;
+  clonedDef.version = 1;
+  clonedDef.title = cleanTitle;
+  clonedDef.template = safeTemplateFilename(source.def.template || 'template.pdf');
+  clonedDef.templateSha256 = source.templateSha256;
+  if (typeof clonedDef.ui === 'string' && clonedDef.ui.startsWith('/fill.html')) {
+    clonedDef.ui = `/fill.html?form=${encodeURIComponent(cleanDraftId)}`;
+  }
+
+  const templateInfo = await inspectTemplatePdf(source.templateBytes);
+  const validatedDef = validateAndPinCandidate({ id: cleanDraftId, candidate: clonedDef, templateInfo });
+  const category = dbRow?.category || validatedDef.category || DEFAULT_FORM_CATEGORIES[cleanSourceId] || 'Custom';
+  if (category) validatedDef.category = category;
+
+  const created = await repo.copyFormToDraft({
+    sourceFormId: cleanSourceId,
+    sourceVersion: resolvedVersion,
+    draftId: cleanDraftId,
+    draftTitle: validatedDef.title,
+    category,
+    templateSha256: source.templateSha256,
+    definition: validatedDef,
+    templatePdf: source.templateBytes,
+    actorUserId,
+    auditDetails,
+  });
+
+  const targetFormsDir = formsDir || registry?.formsDir;
+  if (targetFormsDir) {
+    const { dir } = safeFormDir(targetFormsDir, cleanDraftId);
+    await mirrorDirAndWrite(
+      dir,
+      [
+        [validatedDef.template, source.templateBytes],
+        ['form.json', formatFormJson(validatedDef)],
+      ],
+      { ignoreReadOnly: true },
+    );
+  }
+  if (registry?.reloadFromRepo) await registry.reloadFromRepo(repo);
+
+  return {
+    form: created,
+    draftId: cleanDraftId,
+    copiedFromFormId: cleanSourceId,
+    copiedFromVersion: resolvedVersion,
+    def: validatedDef,
+  };
+}
+
+/**
+ * Publish an inactive Vault form either as a new active form (`mode: 'new'`) or by
+ * replacing an existing form (`mode: 'replace'`), retiring the prior version cleanly.
+ */
+export async function publishVaultForm({
+  formsDir = null,
+  registry,
+  repo,
+  formId,
+  mode = 'new',
+  replaceFormId = null,
+  includeParent = false,
+  actorUserId = null,
+  auditDetails = {},
+}) {
+  if (!repo) throw new StorageError('Forms Vault requires a database', { code: 'no_database', status: 503 });
+  const cleanId = validateFormId(formId);
+  if (registry?.syncFromRepo) await registry.syncFromRepo(repo);
+
+  const cleanMode = String(mode || 'new').trim().toLowerCase();
+  if (cleanMode !== 'new' && cleanMode !== 'replace') {
+    throw badRequest('Publish mode must be "new" or "replace"', 'invalid_publish_mode');
+  }
+
+  if (cleanMode === 'new') {
+    const act = await setVaultFormActive({
+      registry,
+      repo,
+      formId: cleanId,
+      active: true,
+      includeParent,
+      actorUserId,
+    });
+    return {
+      mode: 'new',
+      form: act.form,
+      version: act.form?.version || 1,
+      affectedForms: act.affectedForms,
+      vault: act.vault,
+    };
+  }
+
+  const cleanTargetId = validateFormId(replaceFormId || '');
+  if (cleanTargetId === cleanId) {
+    throw badRequest('A draft cannot replace itself; choose an existing form to replace.', 'invalid_replace_target');
+  }
+
+  const draftRow = await repo.getVaultForm(cleanId);
+  if (draftRow?.status === 'staged' || !registry.has(cleanId)) {
+    throw badRequest('Finish setting up this form before publishing it.', 'form_not_configured');
+  }
+  if (draftRow?.active ?? registry.isActive(cleanId)) {
+    throw conflict('Only inactive draft forms can be published to replace another form.', 'draft_already_active');
+  }
+
+  if (!registry.has(cleanTargetId)) {
+    throw Object.assign(new Error(`Unknown target form "${cleanTargetId}"`), {
+      status: 404,
+      code: 'replace_target_not_found',
+      expose: true,
+    });
+  }
+  const targetRow = await repo.getVaultForm(cleanTargetId);
+  if (targetRow?.status === 'staged') {
+    throw badRequest(`Target form "${cleanTargetId}" is staged and cannot be replaced yet.`, 'target_not_configured');
+  }
+
+  const draftForm = registry.get(cleanId);
+  const targetForm = registry.get(cleanTargetId);
+  const existingVersions = await repo.listFormVersions(cleanTargetId);
+  const currentVersion = Number(targetForm.def.version || targetRow?.version || 1);
+  const maxVersion = existingVersions.reduce((max, v) => Math.max(max, Number(v.version) || 0), currentVersion);
+  const nextVersion = maxVersion + 1;
+
+  const nextDef = structuredClone(draftForm.def);
+  nextDef.id = cleanTargetId;
+  nextDef.version = nextVersion;
+  nextDef.template = safeTemplateFilename(draftForm.def.template || targetForm.def.template || 'template.pdf');
+  nextDef.templateSha256 = draftForm.templateSha256;
+  if (targetForm.def.ui && !targetForm.def.ui.startsWith('/fill.html')) {
+    nextDef.ui = targetForm.def.ui;
+  } else if (typeof nextDef.ui === 'string' && nextDef.ui.startsWith('/fill.html')) {
+    nextDef.ui = `/fill.html?form=${encodeURIComponent(cleanTargetId)}`;
+  }
+
+  const templateInfo = await inspectTemplatePdf(draftForm.templateBytes);
+  const validatedNextDef = validateAndPinCandidate({ id: cleanTargetId, candidate: nextDef, templateInfo });
+  try {
+    await verifyTemplate({ def: validatedNextDef, templateBytes: draftForm.templateBytes });
+  } catch (err) {
+    throw Object.assign(new Error(err.message), { status: 400, code: 'template_mismatch', expose: true });
+  }
+
+  const candidateMap = new Map();
+  for (const existingId of registry.ids()) {
+    if (existingId === cleanId) continue;
+    candidateMap.set(existingId, existingId === cleanTargetId ? { def: validatedNextDef } : registry.get(existingId));
+  }
+  candidateMap.set(cleanTargetId, { def: validatedNextDef });
+  try {
+    validateRegistryLinks(candidateMap);
+  } catch (err) {
+    throw Object.assign(new Error(err.message), { status: 400, code: 'invalid_links', expose: true });
+  }
+
+  const parentId = validatedNextDef.link?.parentForm;
+  if (parentId && registry.has(parentId) && !registry.isActive(parentId)) {
+    const parentTitle = registry.get(parentId).def.title;
+    if (!includeParent) {
+      throw conflict(
+        `"${validatedNextDef.title}" links to "${parentTitle}", which is currently inactive in the Vault.`,
+        'parent_form_inactive',
+        { parentFormId: parentId, parentFormTitle: parentTitle },
+      );
+    }
+    await ensureDbRowForRegistryForm(registry, repo, parentId);
+    await repo.setFormActive({ id: parentId, active: true, actorUserId });
+    registry.setActiveState(parentId, true);
+    await ensureActiveVersionSnapshot({ registry, repo, formId: parentId, actorUserId });
+  }
+
+  await ensureDbRowForRegistryForm(registry, repo, cleanTargetId);
+
+  const nextCategory = validatedNextDef.category || targetRow?.category || DEFAULT_FORM_CATEGORIES[cleanTargetId] || '';
+  const { form, draftDeleted } = await repo.publishReplaceForm({
+    draftFormId: cleanId,
+    targetFormId: cleanTargetId,
+    nextVersion,
+    targetPreviousSnapshot: {
+      version: currentVersion,
+      title: targetForm.def.title,
+      category: targetRow?.category || targetForm.def.category || DEFAULT_FORM_CATEGORIES[cleanTargetId] || '',
+      templateSha256: targetForm.templateSha256,
+      definition: targetForm.def,
+      templatePdf: targetForm.templateBytes,
+      publishedBy: targetRow?.activatedBy ?? null,
+    },
+    nextTitle: validatedNextDef.title,
+    nextCategory,
+    nextTemplateSha256: validatedNextDef.templateSha256,
+    nextDefinition: validatedNextDef,
+    nextTemplatePdf: draftForm.templateBytes,
+    actorUserId,
+    deleteDraft: true,
+    auditDetails,
+  });
+
+  const targetFormsDir = formsDir || registry?.formsDir;
+  if (targetFormsDir) {
+    const { dir } = safeFormDir(targetFormsDir, cleanTargetId);
+    await mirrorDirAndWrite(
+      dir,
+      [
+        [validatedNextDef.template, draftForm.templateBytes],
+        ['form.json', formatFormJson(validatedNextDef)],
+      ],
+      { ignoreReadOnly: true },
+    );
+    if (draftDeleted && !registry.isBundled?.(cleanId)) {
+      await removeDraftDiskMirror(targetFormsDir, cleanId);
+    }
+  }
+
+  if (registry?.reloadFromRepo) await registry.reloadFromRepo(repo);
+
+  return {
+    mode: 'replace',
+    form,
+    replacedFormId: cleanTargetId,
+    previousVersion: currentVersion,
+    version: nextVersion,
+    draftDeleted,
+    vault: await listVaultCatalog({ registry, repo, formsDir: targetFormsDir }),
+  };
+}
+
+/** List historical + current published versions of a form for Vault version history. */
+export async function listVaultFormVersions({ registry, repo, formId }) {
+  if (!repo) throw new StorageError('Forms Vault requires a database', { code: 'no_database', status: 503 });
+  const cleanId = validateFormId(formId);
+  if (registry?.syncFromRepo && !registry.has(cleanId)) await registry.syncFromRepo(repo);
+
+  const dbRow = await repo.getVaultForm(cleanId);
+  if (!dbRow && !registry.has(cleanId)) {
+    throw Object.assign(new Error(`Unknown form "${cleanId}"`), { status: 404, code: 'not_found', expose: true });
+  }
+
+  const rows = await repo.listFormVersions(cleanId);
+  const subCounts = await repo.getFormSubmissionCounts();
+  const current = registry.has(cleanId) ? registry.get(cleanId) : null;
+  const activeVersion = Number(current?.def?.version || dbRow?.version || 1);
+  const isActive = dbRow ? Boolean(dbRow.active) : registry.isActive(cleanId);
+
+  const versions = [...rows];
+  if (current && !versions.some((v) => v.version === activeVersion)) {
+    versions.unshift({
+      id: null,
+      formId: cleanId,
+      version: activeVersion,
+      title: current.def.title,
+      category: dbRow?.category || current.def.category || '',
+      templateSha256: current.templateSha256,
+      fieldCount: current.def.fields?.length || 0,
+      status: isActive ? 'active' : 'draft',
+      publishedAt: dbRow?.activatedAt || dbRow?.updatedAt || null,
+      publishedBy: dbRow?.activatedBy ?? null,
+      retiredAt: null,
+      retiredBy: null,
+      sourceDraftId: null,
+      submissionCount: subCounts[cleanId] || 0,
+    });
+  }
+
+  return {
+    formId: cleanId,
+    title: current?.def?.title || dbRow?.title || cleanId,
+    active: isActive,
+    activeVersion,
+    versions,
   };
 }

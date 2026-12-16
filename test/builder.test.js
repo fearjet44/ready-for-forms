@@ -64,6 +64,15 @@ describe('Builder page markup, CSP, disabled defaults, and synchronous bindings'
     assert.match(html, /<link rel="stylesheet" href="\/builder\/builder\.css"/);
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
 
+    assert.doesNotMatch(html, /id="savePublishFormBtn"/);
+    assert.match(html, /<label[^>]*for="formSelect"[^>]*>Form<\/label>/);
+    const panelJsonIdx = html.indexOf('id="panelJson"');
+    const downloadJsonIdx = html.indexOf('id="downloadJsonBtn"');
+    assert.ok(panelJsonIdx !== -1 && downloadJsonIdx > panelJsonIdx, 'downloadJsonBtn sits inside Inspector JSON tab');
+    assert.ok(html.indexOf('class="tool-strip') > html.indexOf('class="workspace"'), 'tool-strip sits below workspace');
+    assert.match(html, /id="readonlyBanner"/);
+    assert.match(html, /id="copyToEditBtn"/);
+
     for (const id of [
       'formSelect',
       'newFormBtn',
@@ -78,6 +87,7 @@ describe('Builder page markup, CSP, disabled defaults, and synchronous bindings'
       'previewPdfBtn',
       'downloadJsonBtn',
       'saveFormBtn',
+      'copyToEditBtn',
       'toolSelectBtn',
       'toolRectBtn',
       'toolEllipseBtn',
@@ -438,12 +448,36 @@ describe('Visual Field Builder Backend API & Live Registry Reload', () => {
     assert.equal(parsedDisk.fields.length, 5);
     assert.match(diskJson, /\n {4}\{"name":"tail"/, 'one-field-per-line formatting');
 
+    // Invalid PUT (out-of-range page & broken rect) on inactive form returns 400 and preserves valid disk form.json
+    const badDef = structuredClone(saveBody.def);
+    badDef.fields[0].page = 9;
+    const badSave = await adminC.put('/api/admin/forms/custom-log', { def: badDef });
+    assert.equal(badSave.status, 400);
+    assert.equal(readFileSync(path.join(tmpFormsDir, 'custom-log', 'form.json'), 'utf8'), diskJson);
+
+    // Replace template PDF on inactive form updates templateSha256 on disk and reloads registry
+    const newBlank = await makeBlankPdf({ width: 792, height: 612, pages: 2 });
+    const replRes = await adminC.req('PUT', '/api/admin/forms/custom-log/template.pdf', {
+      body: newBlank,
+      headers: { 'Content-Type': 'application/pdf' },
+    });
+    assert.equal(replRes.status, 200);
+    const replBody = await replRes.json();
+    assert.equal(replBody.templateInfo.pageCount, 2);
+    assert.notEqual(replBody.def.templateSha256, staged.templateInfo.sha256);
+    assert.equal(registry.get('custom-log').templateSha256, replBody.templateInfo.sha256);
+
     // Newly saved custom form stays inactive in Vault (hidden from /api/forms) until activated
     const beforeActForms = await (await adminC.get('/api/forms')).json();
     assert.equal(beforeActForms.forms.some((f) => f.id === 'custom-log'), false);
 
     const actRes = await adminC.post('/api/admin/vault/forms/custom-log/activate', {});
     assert.equal(actRes.status, 200);
+
+    // Once active, custom-log is read-only in Builder (409 form_active_readonly)
+    const activeCustomPut = await adminC.put('/api/admin/forms/custom-log', { def: replBody.def });
+    assert.equal(activeCustomPut.status, 409);
+    assert.equal((await activeCustomPut.json()).code, 'form_active_readonly');
 
     // Public /api/forms now serves custom-log and POST /api/forms/custom-log/render works immediately
     const pubForms = await (await adminC.get('/api/forms')).json();
@@ -457,32 +491,22 @@ describe('Visual Field Builder Backend API & Live Registry Reload', () => {
     assert.ok(renderedText.includes(hexText('N602AB')));
     assert.ok(ellipseCenters(renderedText).some((e) => Math.abs(e.cx - 310) < 0.2));
 
-    // Invalid PUT (out-of-range page & broken rect) returns 400 and preserves valid disk form.json
-    const badDef = structuredClone(saveBody.def);
-    badDef.fields[0].page = 9;
-    const badSave = await adminC.put('/api/admin/forms/custom-log', { def: badDef });
-    assert.equal(badSave.status, 400);
-    assert.equal(readFileSync(path.join(tmpFormsDir, 'custom-log', 'form.json'), 'utf8'), diskJson);
+    // Editing an active form directly is blocked (409 form_active_readonly); copy to draft first (#66)
+    const directActivePut = await adminC.put('/api/admin/forms/tech-log-form1', { def: (await (await adminC.get('/api/admin/forms/tech-log-form1')).json()).def });
+    assert.equal(directActivePut.status, 409);
+    assert.equal((await directActivePut.json()).code, 'form_active_readonly');
 
-    // Replace template PDF updates templateSha256 on disk and reloads registry
-    const newBlank = await makeBlankPdf({ width: 792, height: 612, pages: 2 });
-    const replRes = await adminC.req('PUT', '/api/admin/forms/custom-log/template.pdf', {
-      body: newBlank,
-      headers: { 'Content-Type': 'application/pdf' },
-    });
-    assert.equal(replRes.status, 200);
-    const replBody = await replRes.json();
-    assert.equal(replBody.templateInfo.pageCount, 2);
-    assert.notEqual(replBody.def.templateSha256, staged.templateInfo.sha256);
-    assert.equal(registry.get('custom-log').templateSha256, replBody.templateInfo.sha256);
+    const copyRes = await adminC.post('/api/admin/vault/forms/tech-log-form1/copy', {});
+    assert.equal(copyRes.status, 201);
+    const { draftId } = await copyRes.json();
 
-    // Lossless round-trip on existing tech-log-form1
-    const f1Res = await adminC.get('/api/admin/forms/tech-log-form1');
+    // Lossless round-trip on copied tech-log-form1 draft
+    const f1Res = await adminC.get(`/api/admin/forms/${draftId}`);
     assert.equal(f1Res.status, 200);
     const f1Orig = (await f1Res.json()).def;
     const f1Edited = structuredClone(f1Orig);
     f1Edited.serial.stamp.rect[0] += 5;
-    const f1Save = await adminC.put('/api/admin/forms/tech-log-form1', { def: f1Edited });
+    const f1Save = await adminC.put(`/api/admin/forms/${draftId}`, { def: f1Edited });
     assert.equal(f1Save.status, 200);
     const f1SavedDef = (await f1Save.json()).def;
     assert.equal(f1SavedDef.fields.length, f1Orig.fields.length);

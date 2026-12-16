@@ -101,6 +101,11 @@ export const REPOSITORY_METHODS = [
   'setFormSerialConfig',
   'setFormGuestSigning',
   'getFormSubmissionCounts',
+  'upsertFormVersion',
+  'listFormVersions',
+  'getFormVersion',
+  'copyFormToDraft',
+  'publishReplaceForm',
   'createSubmission',
   'getSubmission',
   'getLatestSignedSubmission',
@@ -533,7 +538,7 @@ export const mapAdminClaimToken = (r) =>
     createdAt: toIso(r.created_at),
   };
 
-export const GUEST_INVITE_SELECT = `SELECT g.id, g.token_prefix, g.form_id, g.prefill_json, g.locked_fields_json, g.serial_line,
+export const GUEST_INVITE_SELECT = `SELECT g.id, g.token_prefix, g.form_id, g.form_version, g.prefill_json, g.locked_fields_json, g.serial_line,
     g.recipient_name, g.recipient_email, g.require_email_code, g.email_code_expires_at, g.email_code_attempts,
     g.email_verified_at, g.signer_name, g.expires_at, g.consumed_at, g.revoked_at, g.created_by_user_id,
     g.submission_id, g.created_at,
@@ -548,7 +553,7 @@ export const GUEST_INVITE_SELECT = `SELECT g.id, g.token_prefix, g.form_id, g.pr
   LEFT JOIN users cu ON cu.id = g.created_by_user_id
   LEFT JOIN submissions sub ON sub.id = g.submission_id`;
 
-export const GUEST_INVITE_AUTH_SELECT = `SELECT g.id, g.token_sha256, g.token_prefix, g.form_id, g.prefill_json, g.locked_fields_json, g.serial_line,
+export const GUEST_INVITE_AUTH_SELECT = `SELECT g.id, g.token_sha256, g.token_prefix, g.form_id, g.form_version, g.prefill_json, g.locked_fields_json, g.serial_line,
     g.recipient_name, g.recipient_email, g.require_email_code, g.email_code_sha256, g.email_code_expires_at, g.email_code_attempts,
     g.email_verified_at, g.signer_name, g.expires_at, g.consumed_at, g.revoked_at, g.created_by_user_id,
     g.submission_id, g.created_at,
@@ -568,6 +573,7 @@ export const mapGuestInvite = (r) =>
     id: Number(r.id),
     tokenPrefix: r.token_prefix,
     formId: r.form_id,
+    formVersion: Number(r.form_version || 1),
     formTitle: r.form_title ?? null,
     prefill: toJson(r.prefill_json),
     lockedFields: Array.isArray(toJson(r.locked_fields_json)) ? toJson(r.locked_fields_json) : [],
@@ -601,10 +607,12 @@ export const mapGuestInviteAuth = (r) =>
 
 export const FORM_ORIGINS = ['bundled', 'custom'];
 export const FORM_STATUSES = ['staged', 'configured'];
+export const FORM_VERSION_STATUSES = ['active', 'retired'];
 
 export const FORM_METADATA_SELECT = `SELECT id, title, version, template_sha256, origin, category, active, status,
     (definition IS NOT NULL) AS has_definition, (template_pdf IS NOT NULL) AS has_template_pdf,
-    serial_config, guest_signing_enabled, activated_at, activated_by, created_at, updated_at
+    serial_config, guest_signing_enabled, copied_from_form_id, copied_from_version,
+    activated_at, activated_by, created_at, updated_at
   FROM forms`;
 
 export const mapForm = (r) =>
@@ -624,11 +632,39 @@ export const mapVaultForm = (r) =>
     hasTemplatePdf: Boolean(r.has_template_pdf ?? r.template_pdf != null),
     serialConfig: toJsonOrNull(r.serial_config),
     guestSigningEnabled: Boolean(r.guest_signing_enabled),
+    copiedFromFormId: r.copied_from_form_id ?? null,
+    copiedFromVersion: toNum(r.copied_from_version),
     activatedAt: toIso(r.activated_at),
     activatedBy: toNum(r.activated_by),
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
   };
+
+export const FORM_VERSION_METADATA_SELECT = `SELECT fv.id, fv.form_id, fv.version, fv.title, fv.category, fv.template_sha256,
+    fv.definition, fv.status, fv.published_at, fv.published_by, fv.retired_at, fv.retired_by, fv.source_draft_id
+  FROM form_versions fv`;
+
+export const mapFormVersion = (r) => {
+  if (!r) return null;
+  const def = toJsonOrNull(r.definition);
+  const fieldCount = Array.isArray(def?.fields) ? def.fields.length : Number(r.field_count ?? 0);
+  return {
+    id: Number(r.id),
+    formId: r.form_id,
+    version: Number(r.version),
+    title: r.title,
+    category: r.category || '',
+    templateSha256: r.template_sha256,
+    fieldCount,
+    status: r.status || 'active',
+    publishedAt: toIso(r.published_at),
+    publishedBy: toNum(r.published_by),
+    retiredAt: toIso(r.retired_at),
+    retiredBy: toNum(r.retired_by),
+    sourceDraftId: r.source_draft_id ?? null,
+    submissionCount: Number(r.submission_count ?? 0),
+  };
+};
 
 export const mapSubmission = (r) =>
   r && {

@@ -3,7 +3,14 @@ import { DEFAULT_LINE_KEY, GLOBAL_SCOPE, isDocumentScope, normalizeLineKey, Stor
 import { resolveFormSerialConfig, validateFormSerialConfig } from './serial.js';
 import { getFormSerialControlState } from './serial-settings.js';
 import { hasStages } from './stages.js';
-import { DEFAULT_FORM_CATEGORIES, listVaultCatalog, setVaultFormActive } from './vault-service.js';
+import {
+  copyVaultFormToDraft,
+  DEFAULT_FORM_CATEGORIES,
+  listVaultCatalog,
+  listVaultFormVersions,
+  publishVaultForm,
+  setVaultFormActive,
+} from './vault-service.js';
 
 function clampInt(raw, fallback, min, max) {
   if (raw == null || raw === '') return fallback;
@@ -97,6 +104,53 @@ export function vaultRoutes({ config, repo, registry, requireAuth }) {
           }),
         );
       }),
+    ],
+    [
+      'POST',
+      /^\/api\/admin\/vault\/forms\/([a-z0-9-]+)\/copy$/,
+      adminHuman(async ({ auth, body }, [id]) => {
+        if (repo && registry?.syncFromRepo && !registry.has(id)) await registry.syncFromRepo(repo);
+        return json(
+          201,
+          await copyVaultFormToDraft({
+            formsDir: formsDir(),
+            registry,
+            repo,
+            sourceFormId: id,
+            sourceVersion: body?.version ?? null,
+            draftId: body?.draftId || null,
+            title: body?.title || null,
+            actorUserId: auth.user.id,
+          }),
+        );
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/admin\/vault\/forms\/([a-z0-9-]+)\/publish$/,
+      adminHuman(async ({ auth, body }, [id]) => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
+        return json(
+          200,
+          await publishVaultForm({
+            formsDir: formsDir(),
+            registry,
+            repo,
+            formId: id,
+            mode: body?.mode || 'new',
+            replaceFormId: body?.replaceFormId || null,
+            includeParent: body?.includeParent === true,
+            actorUserId: auth.user.id,
+          }),
+        );
+      }),
+    ],
+    [
+      'GET',
+      /^\/api\/admin\/vault\/forms\/([a-z0-9-]+)\/versions$/,
+      adminHuman(async (_ctx, [id]) =>
+        json(200, await listVaultFormVersions({ registry, repo, formId: id })),
+      ),
     ],
     [
       'PUT',

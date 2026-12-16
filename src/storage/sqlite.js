@@ -14,6 +14,8 @@ import {
   FORM_METADATA_SELECT,
   FORM_ORIGINS,
   FORM_STATUSES,
+  FORM_VERSION_METADATA_SELECT,
+  FORM_VERSION_STATUSES,
   GUEST_INVITE_AUTH_SELECT,
   GUEST_INVITE_SELECT,
   loadMigrations,
@@ -28,6 +30,7 @@ import {
   mapDeliveryDownloadToken,
   mapDeliveryJob,
   mapForm,
+  mapFormVersion,
   mapGuestInvite,
   mapGuestInviteAuth,
   mapJoinedUser,
@@ -928,6 +931,341 @@ export class SqliteRepository {
     const counts = {};
     for (const r of rows) counts[r.form_id] = Number(r.n);
     return counts;
+  }
+
+  async upsertFormVersion({
+    formId,
+    version,
+    title,
+    category = '',
+    templateSha256,
+    definition,
+    templatePdf,
+    status = 'active',
+    publishedBy = null,
+    retiredAt = null,
+    retiredBy = null,
+    sourceDraftId = null,
+  }) {
+    if (!FORM_VERSION_STATUSES.includes(status)) {
+      throw new StorageError(`Invalid form version status "${status}"`, { code: 'invalid_version_status' });
+    }
+    const cleanFormId = String(formId ?? '').trim();
+    const ver = Number(version) || 1;
+    const cleanCat = String(category ?? '').trim().slice(0, 40);
+    const defJson = typeof definition === 'string' ? definition : JSON.stringify(definition);
+    const pdfBytes = Buffer.from(templatePdf);
+    return this.wrap(() => {
+      const row = this.get(
+        `INSERT INTO form_versions
+           (form_id, version, title, category, template_sha256, definition, template_pdf, status, published_by, retired_at, retired_by, source_draft_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT (form_id, version) DO UPDATE SET
+           title = excluded.title,
+           category = excluded.category,
+           template_sha256 = excluded.template_sha256,
+           definition = excluded.definition,
+           template_pdf = excluded.template_pdf,
+           status = excluded.status,
+           retired_at = COALESCE(excluded.retired_at, form_versions.retired_at),
+           retired_by = COALESCE(excluded.retired_by, form_versions.retired_by),
+           source_draft_id = COALESCE(excluded.source_draft_id, form_versions.source_draft_id)
+         RETURNING id`,
+        cleanFormId,
+        ver,
+        String(title || cleanFormId),
+        cleanCat,
+        String(templateSha256),
+        defJson,
+        pdfBytes,
+        status,
+        publishedBy != null ? Number(publishedBy) : null,
+        retiredAt ? String(retiredAt) : null,
+        retiredBy != null ? Number(retiredBy) : null,
+        sourceDraftId || null,
+      );
+      return mapFormVersion(
+        this.get(
+          `SELECT fv.id, fv.form_id, fv.version, fv.title, fv.category, fv.template_sha256,
+                  fv.definition, fv.status, fv.published_at, fv.published_by, fv.retired_at, fv.retired_by, fv.source_draft_id,
+                  (SELECT COUNT(*) FROM submissions s
+                   WHERE s.form_id = fv.form_id AND s.form_version = fv.version
+                     AND NOT (s.status = 'void' AND s.signed_at IS NULL
+                              AND NOT EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id)))
+                  ) AS submission_count
+           FROM form_versions fv WHERE fv.id = ?`,
+          row.id,
+        ),
+      );
+    });
+  }
+
+  async listFormVersions(formId) {
+    const cleanFormId = String(formId ?? '').trim();
+    return this.all(
+      `SELECT fv.id, fv.form_id, fv.version, fv.title, fv.category, fv.template_sha256,
+              fv.definition, fv.status, fv.published_at, fv.published_by, fv.retired_at, fv.retired_by, fv.source_draft_id,
+              (SELECT COUNT(*) FROM submissions s
+               WHERE s.form_id = fv.form_id AND s.form_version = fv.version
+                 AND NOT (s.status = 'void' AND s.signed_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id)))
+              ) AS submission_count
+       FROM form_versions fv
+       WHERE fv.form_id = ?
+       ORDER BY fv.version DESC`,
+      cleanFormId,
+    ).map(mapFormVersion);
+  }
+
+  async getFormVersion(formId, version) {
+    const cleanFormId = String(formId ?? '').trim();
+    const ver = Number(version);
+    if (!Number.isInteger(ver) || ver < 1) return null;
+    const row = this.get(
+      `SELECT fv.*,
+              (SELECT COUNT(*) FROM submissions s
+               WHERE s.form_id = fv.form_id AND s.form_version = fv.version
+                 AND NOT (s.status = 'void' AND s.signed_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM serials ser WHERE ser.submission_id = COALESCE(s.parent_submission_id, s.id)))
+              ) AS submission_count
+       FROM form_versions fv
+       WHERE fv.form_id = ? AND fv.version = ?`,
+      cleanFormId,
+      ver,
+    );
+    if (!row) return null;
+    return {
+      ...mapFormVersion(row),
+      definition: typeof row.definition === 'string' ? JSON.parse(row.definition) : row.definition,
+      templatePdf: toBuffer(row.template_pdf),
+    };
+  }
+
+  async copyFormToDraft({
+    sourceFormId,
+    sourceVersion = null,
+    draftId,
+    draftTitle,
+    category = 'Custom',
+    templateSha256,
+    definition,
+    templatePdf,
+    actorUserId = null,
+    auditDetails = {},
+  }) {
+    const cleanSourceId = String(sourceFormId ?? '').trim();
+    const cleanDraftId = String(draftId ?? '').trim();
+    const cleanCat = String(category ?? 'Custom').trim().slice(0, 40) || 'Custom';
+    const defJson = typeof definition === 'string' ? definition : JSON.stringify(definition);
+    const pdfBytes = Buffer.from(templatePdf);
+    return this.tx(() => {
+      const existing = this.get('SELECT id FROM forms WHERE id = ?', cleanDraftId);
+      if (existing) {
+        throw new StorageError(`Form "${cleanDraftId}" already exists`, { code: 'form_exists', status: 409 });
+      }
+      this.db
+        .prepare(
+          `INSERT INTO forms
+             (id, title, version, template_sha256, origin, category, active, status, definition, template_pdf, guest_signing_enabled, copied_from_form_id, copied_from_version)
+           VALUES (?, ?, 1, ?, 'custom', ?, 0, 'configured', ?, ?, 0, ?, ?)`,
+        )
+        .run(
+          cleanDraftId,
+          String(draftTitle || cleanDraftId),
+          String(templateSha256),
+          cleanCat,
+          defJson,
+          pdfBytes,
+          cleanSourceId,
+          sourceVersion != null ? Number(sourceVersion) : null,
+        );
+      this.insertAudit({
+        actorUserId,
+        action: 'form.copied_to_draft',
+        entityType: 'form',
+        entityId: cleanDraftId,
+        details: {
+          sourceFormId: cleanSourceId,
+          sourceVersion: sourceVersion != null ? Number(sourceVersion) : null,
+          templateSha256: String(templateSha256),
+          ...auditDetails,
+        },
+      });
+      return this.getVaultForm(cleanDraftId);
+    });
+  }
+
+  async publishReplaceForm({
+    draftFormId,
+    targetFormId,
+    nextVersion,
+    targetPreviousSnapshot = null,
+    nextTitle,
+    nextCategory = '',
+    nextTemplateSha256,
+    nextDefinition,
+    nextTemplatePdf,
+    guestSigningEnabled = null,
+    actorUserId = null,
+    deleteDraft = true,
+    auditDetails = {},
+  }) {
+    const cleanDraftId = draftFormId ? String(draftFormId).trim() : null;
+    const cleanTargetId = String(targetFormId ?? '').trim();
+    const ver = Number(nextVersion);
+    const cleanCat = String(nextCategory ?? '').trim().slice(0, 40);
+    const nextDefJson = typeof nextDefinition === 'string' ? nextDefinition : JSON.stringify(nextDefinition);
+    const nextPdfBytes = Buffer.from(nextTemplatePdf);
+    const guestInt = guestSigningEnabled === null || guestSigningEnabled === undefined ? null : guestSigningEnabled ? 1 : 0;
+
+    return this.tx(() => {
+      const targetRow = this.get('SELECT * FROM forms WHERE id = ?', cleanTargetId);
+      if (!targetRow) throw notFound('Form', cleanTargetId);
+
+      if (targetPreviousSnapshot) {
+        const prevVer = Number(targetPreviousSnapshot.version) || Number(targetRow.version) || 1;
+        const prevDefJson =
+          typeof targetPreviousSnapshot.definition === 'string'
+            ? targetPreviousSnapshot.definition
+            : JSON.stringify(targetPreviousSnapshot.definition);
+        const prevPdf = Buffer.from(targetPreviousSnapshot.templatePdf);
+        this.db
+          .prepare(
+            `INSERT INTO form_versions
+               (form_id, version, title, category, template_sha256, definition, template_pdf, status, published_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8)
+             ON CONFLICT (form_id, version) DO NOTHING`,
+          )
+          .run(
+            cleanTargetId,
+            prevVer,
+            String(targetPreviousSnapshot.title || targetRow.title),
+            String(targetPreviousSnapshot.category || targetRow.category || '').slice(0, 40),
+            String(targetPreviousSnapshot.templateSha256 || targetRow.template_sha256),
+            prevDefJson,
+            prevPdf,
+            targetPreviousSnapshot.publishedBy ?? targetRow.activated_by ?? null,
+          );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE form_versions
+           SET status = 'retired',
+               retired_at = COALESCE(retired_at, ${NOW}),
+               retired_by = COALESCE(retired_by, ?1)
+           WHERE form_id = ?2 AND status = 'active'`,
+        )
+        .run(actorUserId, cleanTargetId);
+
+      this.db
+        .prepare(
+          `INSERT INTO form_versions
+             (form_id, version, title, category, template_sha256, definition, template_pdf, status, published_by, source_draft_id)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?9)
+           ON CONFLICT (form_id, version) DO UPDATE SET
+             title = excluded.title,
+             category = excluded.category,
+             template_sha256 = excluded.template_sha256,
+             definition = excluded.definition,
+             template_pdf = excluded.template_pdf,
+             status = 'active',
+             retired_at = NULL,
+             retired_by = NULL,
+             published_at = ${NOW},
+             published_by = excluded.published_by,
+             source_draft_id = excluded.source_draft_id`,
+        )
+        .run(
+          cleanTargetId,
+          ver,
+          String(nextTitle || targetRow.title),
+          cleanCat || String(targetRow.category || ''),
+          String(nextTemplateSha256),
+          nextDefJson,
+          nextPdfBytes,
+          actorUserId,
+          cleanDraftId,
+        );
+
+      this.db
+        .prepare(
+          `UPDATE forms SET
+             title = ?1,
+             version = ?2,
+             template_sha256 = ?3,
+             category = CASE WHEN ?4 <> '' THEN ?4 ELSE category END,
+             definition = ?5,
+             template_pdf = ?6,
+             status = 'configured',
+             active = 1,
+             guest_signing_enabled = COALESCE(?7, guest_signing_enabled),
+             activated_at = ${NOW},
+             activated_by = COALESCE(?8, activated_by),
+             updated_at = ${NOW}
+           WHERE id = ?9`,
+        )
+        .run(
+          String(nextTitle || targetRow.title),
+          ver,
+          String(nextTemplateSha256),
+          cleanCat,
+          nextDefJson,
+          nextPdfBytes,
+          guestInt,
+          actorUserId,
+          cleanTargetId,
+        );
+
+      let draftDeleted = false;
+      if (deleteDraft && cleanDraftId && cleanDraftId !== cleanTargetId) {
+        const refRow = this.get(
+          `SELECT
+             (SELECT COUNT(*) FROM submissions WHERE form_id = ?1) AS n_sub,
+             (SELECT COUNT(*) FROM guest_invites WHERE form_id = ?1) AS n_guest,
+             (SELECT COUNT(*) FROM serial_scopes WHERE form_id = ?1) AS n_scope,
+             (SELECT COUNT(*) FROM delivery_destinations WHERE form_id = ?1) AS n_dest,
+             (SELECT COUNT(*) FROM form_versions WHERE form_id = ?1) AS n_ver`,
+          cleanDraftId,
+        );
+        const totalRefs =
+          Number(refRow?.n_sub || 0) +
+          Number(refRow?.n_guest || 0) +
+          Number(refRow?.n_scope || 0) +
+          Number(refRow?.n_dest || 0) +
+          Number(refRow?.n_ver || 0);
+        if (totalRefs === 0) {
+          const del = this.db.prepare('DELETE FROM forms WHERE id = ?').run(cleanDraftId);
+          draftDeleted = del.changes > 0;
+        } else {
+          this.db
+            .prepare(
+              `UPDATE forms SET active = 0, copied_from_form_id = NULL, copied_from_version = NULL, updated_at = ${NOW} WHERE id = ?`,
+            )
+            .run(cleanDraftId);
+        }
+      }
+
+      this.insertAudit({
+        actorUserId,
+        action: 'form.version_published',
+        entityType: 'form',
+        entityId: cleanTargetId,
+        details: {
+          version: ver,
+          previousVersion: targetPreviousSnapshot ? Number(targetPreviousSnapshot.version) || Number(targetRow.version) || 1 : null,
+          sourceDraftId: cleanDraftId,
+          draftDeleted,
+          templateSha256: String(nextTemplateSha256),
+          ...auditDetails,
+        },
+      });
+
+      return {
+        form: mapVaultForm(this.get(`${FORM_METADATA_SELECT} WHERE id = ?`, cleanTargetId)),
+        draftDeleted,
+      };
+    });
   }
 
   async createSubmission({
@@ -2816,6 +3154,7 @@ export class SqliteRepository {
     tokenSha256,
     tokenPrefix,
     formId,
+    formVersion = 1,
     prefill = {},
     lockedFields = [],
     serialLine = null,
@@ -2828,13 +3167,14 @@ export class SqliteRepository {
     return this.wrap(() => {
       const inserted = this.get(
         `INSERT INTO guest_invites
-           (token_sha256, token_prefix, form_id, prefill_json, locked_fields_json, serial_line,
+           (token_sha256, token_prefix, form_id, form_version, prefill_json, locked_fields_json, serial_line,
             recipient_name, recipient_email, require_email_code, expires_at, created_by_user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id`,
         tokenSha256,
         tokenPrefix,
         String(formId).trim(),
+        Math.max(1, Number(formVersion) || 1),
         JSON.stringify(prefill || {}),
         JSON.stringify(Array.isArray(lockedFields) ? lockedFields : []),
         serialLine || null,

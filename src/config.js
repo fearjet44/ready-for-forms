@@ -104,6 +104,20 @@ export function loadBotConfig(env = process.env) {
   };
 }
 
+/**
+ * Optional pre-claim/tenant-scoped bearer secret digest (SHA-256 hex) for automated agent
+ * form authoring via /api/agent/forms/*. Works before and after initial admin claim.
+ */
+export function loadFormsAgentConfig(env = process.env) {
+  const raw = String(env.FORMS_AGENT_TOKEN_SHA256 || '').trim();
+  const valid = /^[0-9a-f]{64}$/i.test(raw);
+  return {
+    enabled: valid,
+    tokenSha256: valid ? raw.toLowerCase() : '',
+    invalid: raw !== '' && !valid,
+  };
+}
+
 export function loadDeliveryConfig(env = process.env) {
   const rawPublicUrl = String(env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
   let publicUrl = '';
@@ -165,6 +179,7 @@ export function loadConfig(env = process.env) {
     auth: loadAuthConfig(env),
     batch: loadBatchConfig(env),
     bot: loadBotConfig(env),
+    formsAgent: loadFormsAgentConfig(env),
     delivery: loadDeliveryConfig(env),
   };
 

@@ -46,6 +46,16 @@ const svgEl = (tag, attrs = {}) => {
   return node;
 };
 
+const EDIT_ONLY_CONTROLS = [
+  'replacePdfBtn',
+  'saveFormBtn',
+  'toolRectBtn',
+  'toolEllipseBtn',
+  'toolStampBtn',
+  'newWidgetSelect',
+  'addDataFieldBtn',
+];
+
 const ENABLED_CONTROLS = [
   'formSelect',
   'newBlankFormBtn',
@@ -61,7 +71,7 @@ const ENABLED_CONTROLS = [
   'previewPdfBtn',
   'downloadJsonBtn',
   'saveFormBtn',
-  'savePublishFormBtn',
+  'copyToEditBtn',
   'toolSelectBtn',
   'toolRectBtn',
   'toolEllipseBtn',
@@ -76,12 +86,17 @@ const ENABLED_CONTROLS = [
   'copyJsonBtn',
 ];
 
+const manualNameFields = new WeakSet();
+
 const state = {
   ready: false,
   user: null,
   forms: [],
   formId: '',
   status: 'configured',
+  active: false,
+  readOnly: false,
+  viewingVersion: null,
   def: null,
   templateInfo: null,
   pageIndex: 0,
@@ -116,8 +131,28 @@ function setControlsEnabled(enabled) {
 }
 
 function updateUndoRedoButtons() {
-  $('undoBtn').disabled = !state.ready || state.undoStack.length === 0;
-  $('redoBtn').disabled = !state.ready || state.redoStack.length === 0;
+  $('undoBtn').disabled = !state.ready || state.readOnly || state.undoStack.length === 0;
+  $('redoBtn').disabled = !state.ready || state.readOnly || state.redoStack.length === 0;
+}
+
+function updateReadOnlyUi() {
+  const ro = Boolean(state.readOnly);
+  for (const id of EDIT_ONLY_CONTROLS) {
+    const node = $(id);
+    if (node) node.disabled = !state.ready || ro;
+  }
+  const banner = $('readonlyBanner');
+  if (banner) {
+    banner.hidden = !ro || !state.formId;
+    if (ro && state.formId) {
+      $('readonlyBannerText').textContent = state.viewingVersion
+        ? `Viewing historical snapshot "${state.formId}" v${state.viewingVersion} (read-only). Copy it into a draft to edit or republish.`
+        : `Active form "${state.formId}" (v${state.def?.version || 1}) is read-only. Make a copy in the Forms Vault to edit and publish a new version.`;
+    }
+  }
+  $('copyToEditBtn').disabled = !state.ready || !state.formId;
+  if (ro && state.tool !== 'select') setTool('select');
+  updateUndoRedoButtons();
 }
 
 function setDirty(flag) {
@@ -163,16 +198,21 @@ function selectedField() {
 }
 
 function setTool(tool) {
-  state.tool = tool;
+  const effectiveTool = state.readOnly ? 'select' : tool;
+  state.tool = effectiveTool;
   for (const btn of document.querySelectorAll('.tool-btn')) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.tool === tool));
+    btn.setAttribute('aria-pressed', String(btn.dataset.tool === effectiveTool));
   }
   const svg = $('overlaySvg');
-  svg.classList.toggle('mode-select', tool === 'select');
+  svg.classList.toggle('mode-select', effectiveTool === 'select');
   updateToolHint();
 }
 
 function updateToolHint() {
+  if (state.readOnly) {
+    $('toolHint').textContent = 'View-only mode. Click any field to inspect it, or use "Make a Copy to Edit".';
+    return;
+  }
   const f = selectedField();
   let text = 'Select, drag, or resize placed fields on the PDF.';
   if (state.tool === 'rect') {
@@ -255,7 +295,8 @@ async function fetchFormList({ selectId = '' } = {}) {
     return null;
   }
   for (const f of state.forms) {
-    const label = `${f.id} (${f.status === 'staged' ? 'staged PDF' : `${f.fieldCount} fields`})`;
+    const stateTag = f.status === 'staged' ? 'staged PDF' : `${f.fieldCount} fields${f.active ? ' · active' : ''}`;
+    const label = `${f.id} (${stateTag})`;
     select.append(el('option', { value: f.id, textContent: label }));
   }
   const target = (selectId && state.forms.some((f) => f.id === selectId) ? selectId : '') || state.forms[0].id;
@@ -263,21 +304,28 @@ async function fetchFormList({ selectId = '' } = {}) {
   return target;
 }
 
-async function loadFormIntoBuilder(id) {
+async function loadFormIntoBuilder(id, { version = null } = {}) {
   if (!id) {
     state.formId = '';
+    state.active = false;
+    state.readOnly = false;
+    state.viewingVersion = null;
     state.def = null;
     state.templateInfo = null;
     $('sheet').hidden = true;
     $('stageMsg').hidden = false;
-    $('stageMsg').textContent = 'Upload a blank PDF template to start placing fields.';
+    $('stageMsg').textContent = 'Select a form, start from a blank page, or upload a PDF template to begin.';
+    updateReadOnlyUi();
     refreshAfterMutation();
     return;
   }
 
   setStatus('builderErr', '', '');
   setStatus('builderMsg', '', '');
-  const res = await authFetch(`/api/admin/forms/${encodeURIComponent(id)}`);
+  const endpoint = version != null
+    ? `/api/admin/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`
+    : `/api/admin/forms/${encodeURIComponent(id)}`;
+  const res = await authFetch(endpoint);
   const parsed = await parseApiResponse(res);
   if (!parsed.ok) {
     setStatus('builderErr', 'err', formatAdminApiError(parsed, `Could not load form "${id}"`));
@@ -286,18 +334,27 @@ async function loadFormIntoBuilder(id) {
 
   state.formId = parsed.data.id;
   state.status = parsed.data.status;
+  state.active = Boolean(parsed.data.active);
+  state.viewingVersion = version != null ? Number(version) : null;
+  state.readOnly = Boolean(parsed.data.readOnly ?? (parsed.data.active || version != null));
   state.def = parsed.data.def;
   state.templateInfo = parsed.data.templateInfo;
+  for (const f of state.def?.fields || []) {
+    if (!isGenericFieldName(f.name)) manualNameFields.add(f);
+  }
   state.pageIndex = 0;
   state.fitMode = true;
   state.selection = null;
   state.undoStack = [];
   state.redoStack = [];
   setDirty(false);
-  updateUndoRedoButtons();
+  updateReadOnlyUi();
   $('formSelect').value = state.formId;
 
-  const pdfRes = await authFetch(`/api/admin/forms/${encodeURIComponent(id)}/template.pdf`);
+  const pdfEndpoint = version != null
+    ? `/api/admin/forms/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/template.pdf`
+    : `/api/admin/forms/${encodeURIComponent(id)}/template.pdf`;
+  const pdfRes = await authFetch(pdfEndpoint);
   if (!pdfRes.ok) {
     setStatus('builderErr', 'err', `Failed to load template PDF (HTTP ${pdfRes.status})`);
     return;
@@ -315,7 +372,7 @@ async function loadFormIntoBuilder(id) {
   state.pdfDoc = await state.pdfTask.promise;
 
   if (state.status === 'staged') {
-    setStatus('builderMsg', 'ok', `Loaded staged template "${state.formId}". Draw fields and click Save form.json when ready.`);
+    setStatus('builderMsg', 'ok', `Loaded staged template "${state.formId}". Draw fields and click Save when ready.`);
   }
   await renderCurrentPage();
   refreshAfterMutation();
@@ -444,7 +501,7 @@ function renderOverlays() {
           'data-field': f.name,
         }),
       );
-      if (isFieldSel) {
+      if (isFieldSel && !state.readOnly) {
         addHandles(svg, se, { 'data-target': 'circle', 'data-field': f.name });
       }
     }
@@ -474,13 +531,13 @@ function renderOverlays() {
         });
         optLbl.textContent = opt.value;
         svg.append(optLbl);
-        if (isOptSel) {
+        if (isOptSel && !state.readOnly) {
           addHandles(svg, se, { 'data-target': 'option', 'data-field': f.name, 'data-option-index': oi });
         }
       });
     }
 
-    if (isWholeFieldSel && !(f.widget === 'checkbox' && f.circle)) {
+    if (isWholeFieldSel && !(f.widget === 'checkbox' && f.circle) && !state.readOnly) {
       addHandles(svg, sr, { 'data-target': 'rect', 'data-field': f.name });
     }
   }
@@ -502,7 +559,7 @@ function renderOverlays() {
     const lbl = svgEl('text', { x: sr.left + 4, y: Math.max(11, sr.top + sr.height / 2 + 3), class: 'ov-label ov-stamp-label' });
     lbl.textContent = 'SERIAL NO. DRAFT';
     svg.append(lbl);
-    if (isStampSel) {
+    if (isStampSel && !state.readOnly) {
       addHandles(svg, sr, { 'data-target': 'stamp' });
     }
   }
@@ -535,6 +592,21 @@ function handleSvgPointerDown(ev) {
   const { sx, sy } = pointerSvgCoords(ev);
   const target = ev.target;
   const role = target?.getAttribute?.('data-role') || '';
+
+  if (state.readOnly) {
+    if (role === 'stamp-rect') {
+      state.selection = { kind: 'stamp' };
+    } else if (role === 'choice-option') {
+      state.selection = { kind: 'field', name: target.getAttribute('data-field'), optionIndex: Number(target.getAttribute('data-option-index')) };
+    } else if (role === 'field-circle' || role === 'field-rect') {
+      state.selection = { kind: 'field', name: target.getAttribute('data-field') };
+    } else {
+      state.selection = null;
+    }
+    refreshAfterMutation();
+    return;
+  }
+
   svg.setPointerCapture?.(ev.pointerId);
 
   if (state.tool === 'rect') {
@@ -795,10 +867,18 @@ function handleSvgPointerUp(ev) {
 }
 
 function focusInspectorLabel() {
-  const inp = $('inspFieldLabel');
-  if (!inp) return;
-  inp.focus();
-  inp.select?.();
+  const focusNow = () => {
+    const inp = $('inspFieldLabel');
+    if (!inp) return;
+    inp.scrollIntoView?.({ block: 'nearest' });
+    inp.focus();
+    inp.select?.();
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(focusNow);
+  } else {
+    focusNow();
+  }
 }
 
 function makeInputField(labelText, inputEl, { full = false } = {}) {
@@ -818,6 +898,9 @@ function renderInspectorTab() {
 
   if (state.selection.kind === 'stamp') {
     renderStampInspector(body);
+    if (state.readOnly) {
+      for (const ctrl of body.querySelectorAll('input, select, textarea, button')) ctrl.disabled = true;
+    }
     return;
   }
 
@@ -830,16 +913,24 @@ function renderInspectorTab() {
 
   const dims = currentPageDims();
   const commit = (fn) => {
+    if (state.readOnly) return;
     pushUndoSnapshot();
     fn();
     refreshAfterMutation();
   };
 
-  // Core metadata
+  // Core metadata (#49: Label first with live Label -> Name auto-slug until Name edited)
   const nameIn = el('input', { type: 'text', value: f.name });
+  nameIn.addEventListener('input', () => {
+    if (nameIn.value.trim()) manualNameFields.add(f);
+  });
   nameIn.addEventListener('change', () => {
     const next = nextUniqueFieldName(nameIn.value || f.name, state.def.fields.filter((x) => x !== f));
-    if (next === f.name) return;
+    manualNameFields.add(f);
+    if (next === f.name) {
+      nameIn.value = f.name;
+      return;
+    }
     commit(() => {
       const old = f.name;
       f.name = next;
@@ -853,12 +944,21 @@ function renderInspectorTab() {
     id: 'inspFieldLabel',
     type: 'text',
     value: f.label || '',
-    placeholder: 'e.g. Full Name, Effective Date, Signature',
+    placeholder: 'e.g. Customer Name, Date, Signature',
   });
-  labelIn.addEventListener('change', () => commit(() => {
-    const cleanLabel = labelIn.value.trim();
+  let labelSnapshotTaken = false;
+  labelIn.addEventListener('focus', () => {
+    labelSnapshotTaken = false;
+  });
+  labelIn.addEventListener('input', () => {
+    if (state.readOnly) return;
+    if (!labelSnapshotTaken) {
+      pushUndoSnapshot();
+      labelSnapshotTaken = true;
+    }
     f.label = labelIn.value;
-    if (cleanLabel && isGenericFieldName(f.name)) {
+    const cleanLabel = labelIn.value.trim();
+    if (cleanLabel && !manualNameFields.has(f)) {
       const next = nextUniqueFieldName(cleanLabel, state.def.fields.filter((x) => x !== f));
       if (next !== f.name) {
         const old = f.name;
@@ -866,9 +966,19 @@ function renderInspectorTab() {
         if (state.def.signing?.field === old) state.def.signing.field = next;
         if (state.def.serial?.scopeField === old) state.def.serial.scopeField = next;
         if (state.selection?.kind === 'field' && state.selection.name === old) state.selection.name = next;
+        nameIn.value = next;
       }
     }
-  }));
+    renderOverlays();
+    renderFieldsTab();
+    renderJsonTab();
+    updateToolHint();
+  });
+  labelIn.addEventListener('change', () => {
+    if (state.readOnly) return;
+    f.label = labelIn.value;
+    refreshAfterMutation();
+  });
 
   const typeSel = el('select', {}, el('option', { value: 'input', textContent: 'input' }), el('option', { value: 'calculated', textContent: 'calculated' }));
   typeSel.value = f.type || 'input';
@@ -922,9 +1032,12 @@ function renderInspectorTab() {
     el('div', { className: 'insp-section' },
       el('div', { className: 'micro', textContent: 'Field Identity' }),
       el('div', { className: 'insp-grid', style: 'margin-top:8px' },
+        makeInputField('Label', labelIn, { full: true }),
+        !manualNameFields.has(f) && !state.readOnly
+          ? el('div', { className: 'hint', style: 'grid-column: 1 / -1; margin: -2px 0 2px; font-size: 12px', textContent: 'Name updates automatically from Label until edited.' })
+          : null,
         makeInputField('Name', nameIn),
         makeInputField('Widget', widgetSel),
-        makeInputField('Label', labelIn, { full: true }),
         makeInputField('Type', typeSel),
         makeInputField('Source', sourceSel),
         makeInputField('Section', secSel),
@@ -1200,6 +1313,9 @@ function renderInspectorTab() {
       el('div', { className: 'actions' }, dupBtn, arrBtn, delBtn),
     ),
   );
+  if (state.readOnly) {
+    for (const ctrl of body.querySelectorAll('input, select, textarea, button')) ctrl.disabled = true;
+  }
 }
 
 function renderStampInspector(body) {
@@ -1470,6 +1586,9 @@ function renderSettingsTab() {
       }),
     ),
   );
+  if (state.readOnly) {
+    for (const ctrl of container.querySelectorAll('input, select, textarea, button')) ctrl.disabled = true;
+  }
 }
 
 function renderJsonTab() {
@@ -1489,8 +1608,8 @@ function openArrayDialogForField(f) {
   openModal('arrayModal');
 }
 
-async function saveCurrentForm({ activate = null } = {}) {
-  if (!state.def || !state.formId) return;
+async function saveCurrentForm() {
+  if (!state.def || !state.formId || state.readOnly) return;
   const check = validateBuilderDraft(state.def);
   if (!check.ok) {
     setStatus('builderErr', 'err', check.errors.join(' · '));
@@ -1499,13 +1618,11 @@ async function saveCurrentForm({ activate = null } = {}) {
   setStatus('builderErr', '', '');
   setStatus('builderMsg', '', '');
   $('saveFormBtn').disabled = true;
-  if ($('savePublishFormBtn')) $('savePublishFormBtn').disabled = true;
   try {
-    const payload = { def: state.def, ...(typeof activate === 'boolean' ? { activate } : {}) };
     const res = await authFetch(`/api/admin/forms/${encodeURIComponent(state.formId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ def: state.def }),
     });
     const parsed = await parseApiResponse(res);
     if (!parsed.ok) {
@@ -1517,19 +1634,38 @@ async function saveCurrentForm({ activate = null } = {}) {
     setDirty(false);
     await fetchFormList({ selectId: state.formId });
     refreshAfterMutation();
-    const activeNote = parsed.data.active
-      ? activate === true
-        ? `Published — now live at /fill.html?form=${encodeURIComponent(state.formId)}.`
-        : 'Active in Forms Vault.'
-      : 'Saved in Forms Vault (inactive until published).';
     setStatus(
       'builderMsg',
       'ok',
-      `${activate === true ? 'Saved & published' : 'Saved'} ${parsed.data.path} (${state.def.fields.length} fields). ${activeNote} Manage controls at /vault/form.html?form=${encodeURIComponent(state.formId)}.`,
+      `Saved ${parsed.data.path} (${state.def.fields.length} fields) as an inactive draft in the Forms Vault. Publish from /vault/ when ready.`,
     );
   } finally {
-    $('saveFormBtn').disabled = false;
-    if ($('savePublishFormBtn')) $('savePublishFormBtn').disabled = false;
+    $('saveFormBtn').disabled = !state.ready || state.readOnly;
+  }
+}
+
+async function copyCurrentFormToDraft() {
+  if (!state.formId || !state.ready) return;
+  setStatus('builderErr', '', '');
+  $('copyToEditBtn').disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/vault/forms/${encodeURIComponent(state.formId)}/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state.viewingVersion != null ? { version: state.viewingVersion } : {}),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.draftId) {
+      setStatus('builderErr', 'err', formatAdminApiError(parsed, 'Could not create editable draft copy'));
+      return;
+    }
+    const nextId = parsed.data.draftId;
+    await fetchFormList({ selectId: nextId });
+    await loadFormIntoBuilder(nextId);
+    history.replaceState?.(null, '', `/builder/?form=${encodeURIComponent(nextId)}`);
+    setStatus('builderMsg', 'ok', `Created editable draft "${nextId}". Make your edits, click Save, and publish from the Forms Vault.`);
+  } finally {
+    $('copyToEditBtn').disabled = !state.ready || !state.formId;
   }
 }
 
@@ -1849,16 +1985,16 @@ for (const btn of document.querySelectorAll('.tab-btn')) {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 }
 
-$('undoBtn').addEventListener('click', applyUndo);
-$('redoBtn').addEventListener('click', applyRedo);
+$('undoBtn').addEventListener('click', () => { if (!state.readOnly) applyUndo(); });
+$('redoBtn').addEventListener('click', () => { if (!state.readOnly) applyRedo(); });
 $('previewPdfBtn').addEventListener('click', () => { void previewCurrentForm(); });
 $('downloadJsonBtn').addEventListener('click', downloadFormJson);
 $('saveFormBtn').addEventListener('click', () => { void saveCurrentForm(); });
-$('savePublishFormBtn').addEventListener('click', () => { void saveCurrentForm({ activate: true }); });
+$('copyToEditBtn').addEventListener('click', () => { void copyCurrentFormToDraft(); });
 $('fieldSearch').addEventListener('input', renderFieldsTab);
 
 $('addDataFieldBtn').addEventListener('click', () => {
-  if (!state.def) return;
+  if (!state.def || state.readOnly) return;
   pushUndoSnapshot();
   const name = nextUniqueFieldName('data_field', state.def.fields);
   state.def.fields.push({ name, label: name, type: 'input', widget: 'text', source: 'data', section: state.def.sections?.[0]?.id || 'general' });
@@ -1887,6 +2023,7 @@ document.addEventListener('keydown', (ev) => {
   if (!state.ready) return;
   const tag = String(document.activeElement?.tagName || '').toLowerCase();
   if (['input', 'textarea', 'select'].includes(tag)) return;
+  if (state.readOnly) return;
 
   if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'z') {
     ev.preventDefault();
@@ -1978,11 +2115,15 @@ async function init() {
   }
 
   try {
-    const initialId = await fetchFormList({ selectId: new URLSearchParams(location.search).get('form') || '' });
+    const params = new URLSearchParams(location.search);
+    const reqForm = params.get('form') || '';
+    const rawVer = params.get('version');
+    const reqVersion = rawVer && /^\d+$/.test(rawVer) ? Number(rawVer) : null;
+    const initialId = await fetchFormList({ selectId: reqForm });
     state.ready = true;
     setControlsEnabled(true);
-    updateUndoRedoButtons();
-    await loadFormIntoBuilder(initialId);
+    updateReadOnlyUi();
+    await loadFormIntoBuilder(initialId, { version: reqForm && initialId === reqForm ? reqVersion : null });
   } catch (err) {
     setStatus('builderErr', 'err', err.message || 'Unable to unlock builder controls (check MFA enrollment on /account.html).');
   }

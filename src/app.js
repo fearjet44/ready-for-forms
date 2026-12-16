@@ -10,9 +10,10 @@ import { createAuthService } from './auth/service.js';
 import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
-import { loadRegistry } from './forms/registry.js';
+import { loadRegistry, resolveFormVersion } from './forms/registry.js';
 import { effectiveStageRoles, getOrgStageRoleOverrides } from './forms/org-settings.js';
 import { orgSettingsRoutes } from './forms/org-settings-routes.js';
+import { agentFormsRoutes } from './forms/agent-forms-routes.js';
 import { builderRoutes } from './forms/builder-routes.js';
 import { resolveSerialOwner, resolveSerialScheme } from './forms/serial.js';
 import { resolveEffectiveSigning } from './forms/signing.js';
@@ -211,9 +212,13 @@ export function createApp({
     [
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)$/,
-      formRead(async (_ctx, [id]) => {
+      formRead(async ({ url }, [id]) => {
         if (repo && registry?.syncFromRepo && !registry.has(id)) await registry.syncFromRepo(repo);
-        const form = registry.get(id);
+        const activeForm = registry.get(id);
+        const requestedVersion = url.searchParams.get('version');
+        const form = requestedVersion
+          ? await resolveFormVersion({ registry, repo, formId: id, version: requestedVersion })
+          : activeForm;
         const { def, templateSha256 } = form;
         let stages = def.stages;
         if (repo && hasStages(def)) {
@@ -229,12 +234,15 @@ export function createApp({
         const guestSigningEnabled =
           guestSigningSupported && (dbFormRow ? Boolean(dbFormRow.guestSigningEnabled) : registry.isGuestSigningEnabled(id));
         const effectiveSigning = resolveEffectiveSigning(def);
+        const activeVersion = Number(activeForm.def.version || 1);
         const out = {
           ...(stages !== def.stages ? { ...def, stages } : def),
           ...(effectiveSigning && !def.signing ? { signing: effectiveSigning } : {}),
           templateSha256,
           linkedForms,
           active,
+          activeVersion,
+          versionSuperseded: Number(def.version || 1) !== activeVersion,
           guestSigningSupported,
           guestSigningEnabled,
         };
@@ -266,7 +274,13 @@ export function createApp({
     [
       'GET',
       /^\/api\/forms\/([a-z0-9-]+)\/template\.pdf$/,
-      formRead(async (_ctx, [id]) => pdf(registry.get(id).templateBytes, `${id}-blank.pdf`)),
+      formRead(async ({ url }, [id]) => {
+        const requestedVersion = url.searchParams.get('version');
+        const form = requestedVersion
+          ? await resolveFormVersion({ registry, repo, formId: id, version: requestedVersion })
+          : registry.get(id);
+        return pdf(form.templateBytes, `${id}-blank.pdf`);
+      }),
     ],
     [
       'POST',
@@ -308,6 +322,7 @@ export function createApp({
     ...(repo ? vaultRoutes({ config, repo, registry, requireAuth }) : []),
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
     ...builderRoutes({ config, registry, repo, requireAuth }),
+    ...agentFormsRoutes({ config, repo, registry, auth }),
     ...stageRoutes({ config, repo, registry, deliveryService: delivery, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...techLogRoutes({ repo, registry, requireAuth }),
     ...(repo ? deliveryRoutes({ config, repo, registry, deliveryService: delivery, requireAuth }) : []),

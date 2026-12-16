@@ -169,7 +169,7 @@ function carryForwardConfigErrors(def) {
   return errors;
 }
 
-function compileForm(def, { dir, templatePath, templateBytes, templateSha256 }) {
+export function compileForm(def, { dir, templatePath, templateBytes, templateSha256 }) {
   return {
     def,
     dir,
@@ -261,6 +261,8 @@ export function loadRegistry(formsDir) {
       hasDbOverride: false,
       serialConfig: null,
       guestSigningEnabled: Boolean(form?.def?.guestSigning),
+      copiedFromFormId: null,
+      copiedFromVersion: null,
     };
   };
 
@@ -281,6 +283,8 @@ export function loadRegistry(formsDir) {
           r.hasDefinition ? 1 : 0,
           r.hasTemplatePdf ? 1 : 0,
           r.guestSigningEnabled ? 1 : 0,
+          r.copiedFromFormId || '',
+          r.copiedFromVersion ?? '',
           r.updatedAt || '',
           r.activatedAt || '',
           JSON.stringify(r.serialConfig ?? null),
@@ -300,7 +304,6 @@ export function loadRegistry(formsDir) {
     if (pendingHydration) return pendingHydration;
     pendingHydration = (async () => {
       const diskForms = loadDiskForms(resolvedFormsDir);
-      bundledIds = new Set(diskForms.keys());
       const nextForms = new Map(diskForms);
       const nextActive = new Map();
       const nextMeta = new Map();
@@ -308,12 +311,14 @@ export function loadRegistry(formsDir) {
       for (const [id, form] of diskForms.entries()) {
         nextActive.set(id, true);
         nextMeta.set(id, {
-          origin: 'bundled',
+          origin: bundledIds.has(id) ? 'bundled' : 'custom',
           category: form.def.category || '',
           active: true,
           hasDbOverride: false,
           serialConfig: null,
           guestSigningEnabled: Boolean(form.def.guestSigning),
+          copiedFromFormId: null,
+          copiedFromVersion: null,
         });
       }
 
@@ -349,6 +354,8 @@ export function loadRegistry(formsDir) {
           hasDbOverride: Boolean(row.hasDefinition || row.hasTemplatePdf),
           serialConfig: row.serialConfig ?? null,
           guestSigningEnabled: Boolean(row.guestSigningEnabled) && !hasStages(loadedDef || {}),
+          copiedFromFormId: row.copiedFromFormId ?? null,
+          copiedFromVersion: row.copiedFromVersion ?? null,
         });
       }
 
@@ -450,6 +457,8 @@ export function loadRegistry(formsDir) {
             guestSigningSupported: !hasStages(def),
             origin: meta.origin,
             category: meta.category,
+            copiedFromFormId: meta.copiedFromFormId ?? null,
+            copiedFromVersion: meta.copiedFromVersion ?? null,
             link: def.link
               ? {
                   parentForm: def.link.parentForm,
@@ -464,4 +473,42 @@ export function loadRegistry(formsDir) {
           };
         }),
   };
+}
+
+/**
+ * Resolve a form definition + template PDF for either the live active version
+ * or an immutable historical snapshot stored in `form_versions`.
+ */
+export async function resolveFormVersion({ registry, repo = null, formId, version = null }) {
+  const cleanId = String(formId ?? '').trim().toLowerCase();
+  if (version === null || version === undefined || version === '') {
+    return registry.get(cleanId);
+  }
+  const ver = Number(version);
+  if (!Number.isInteger(ver) || ver < 1) {
+    throw Object.assign(new Error(`Invalid form version "${version}"`), {
+      status: 400,
+      code: 'invalid_form_version',
+      expose: true,
+    });
+  }
+  if (registry.has(cleanId)) {
+    const current = registry.get(cleanId);
+    if ((current.def.version || 1) === ver) return current;
+  }
+  const snap = repo ? await repo.getFormVersion(cleanId, ver) : null;
+  if (!snap || !snap.definition || !snap.templatePdf) {
+    throw Object.assign(new Error(`Version v${ver} of form "${cleanId}" was not found`), {
+      status: 404,
+      code: 'form_version_not_found',
+      expose: true,
+    });
+  }
+  const dir = path.join(registry.formsDir, cleanId);
+  return compileForm(snap.definition, {
+    dir,
+    templatePath: path.join(dir, snap.definition.template || 'template.pdf'),
+    templateBytes: snap.templatePdf,
+    templateSha256: snap.templateSha256,
+  });
 }

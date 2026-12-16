@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
@@ -237,7 +237,7 @@ export function validateOverlayGeometry(def, templateInfo) {
   return errors;
 }
 
-async function mirrorDirAndWrite(dir, files, { ignoreReadOnly = false } = {}) {
+export async function mirrorDirAndWrite(dir, files, { ignoreReadOnly = false } = {}) {
   try {
     await mkdir(dir, { recursive: true });
     for (const [name, data] of files) {
@@ -249,6 +249,17 @@ async function mirrorDirAndWrite(dir, files, { ignoreReadOnly = false } = {}) {
       return false;
     }
     throw err;
+  }
+}
+
+export async function removeDraftDiskMirror(formsDir, draftId) {
+  if (!formsDir || !draftId) return false;
+  try {
+    const { dir } = safeFormDir(formsDir, draftId);
+    await rm(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -314,6 +325,9 @@ export async function listBuilderForms({ formsDir, repo = null }) {
             status: 'configured',
             origin: 'bundled',
             active: true,
+            version: Number(def.version) || 1,
+            copiedFromFormId: null,
+            copiedFromVersion: null,
             title: def.title || titleizeFormId(id),
             description: def.description || '',
             template: def.template || 'template.pdf',
@@ -350,6 +364,9 @@ export async function listBuilderForms({ formsDir, repo = null }) {
           status: 'staged',
           origin: 'custom',
           active: false,
+          version: 1,
+          copiedFromFormId: null,
+          copiedFromVersion: null,
           title: titleizeFormId(id),
           description: '',
           template: 'template.pdf',
@@ -376,6 +393,9 @@ export async function listBuilderForms({ formsDir, repo = null }) {
           status: row.status,
           origin: row.origin,
           active: row.active,
+          version: Number(row.version) || 1,
+          copiedFromFormId: row.copiedFromFormId ?? null,
+          copiedFromVersion: row.copiedFromVersion ?? null,
           title: def?.title || row.title || titleizeFormId(row.id),
           description: def?.description || '',
           template: def?.template || 'template.pdf',
@@ -391,6 +411,9 @@ export async function listBuilderForms({ formsDir, repo = null }) {
           status: 'staged',
           origin: row.origin || 'custom',
           active: false,
+          version: Number(row.version) || 1,
+          copiedFromFormId: row.copiedFromFormId ?? null,
+          copiedFromVersion: row.copiedFromVersion ?? null,
           title: row.title || titleizeFormId(row.id),
           description: '',
           template: 'template.pdf',
@@ -405,6 +428,9 @@ export async function listBuilderForms({ formsDir, repo = null }) {
           ...prev,
           origin: row.origin || prev.origin,
           active: row.active,
+          version: Number(row.version) || prev.version || 1,
+          copiedFromFormId: row.copiedFromFormId ?? null,
+          copiedFromVersion: row.copiedFromVersion ?? null,
           templateSha256: row.templateSha256 || prev.templateSha256,
         });
       }
@@ -441,6 +467,9 @@ async function loadResolvedBuilderSource({ formsDir, id, repo = null }) {
     status,
     origin: bundle?.origin || (disk?.def ? 'bundled' : 'custom'),
     active: bundle ? bundle.active : Boolean(disk?.def),
+    version: Number(def?.version || bundle?.version || 1),
+    copiedFromFormId: bundle?.copiedFromFormId ?? null,
+    copiedFromVersion: bundle?.copiedFromVersion ?? null,
     title: def?.title || bundle?.title || titleizeFormId(cleanId),
   };
 }
@@ -463,9 +492,53 @@ export async function getBuilderForm({ formsDir, id, repo = null }) {
     status: resolved.status,
     origin: resolved.origin,
     active: resolved.active,
+    version: resolved.version,
+    readOnly: Boolean(resolved.active),
+    copiedFromFormId: resolved.copiedFromFormId,
+    copiedFromVersion: resolved.copiedFromVersion,
     def,
     templateInfo,
   };
+}
+
+/** Load an immutable historical version snapshot (read-only) for the Builder view. */
+export async function getBuilderFormVersion({ formsDir, id, version, repo = null }) {
+  const { id: cleanId } = safeFormDir(formsDir, id);
+  const ver = Number(version);
+  if (!Number.isInteger(ver) || ver < 1) {
+    throw badRequest(`Invalid form version "${version}"`, { code: 'invalid_form_version' });
+  }
+  const snap = repo ? await repo.getFormVersion(cleanId, ver) : null;
+  if (snap && snap.definition && snap.templatePdf) {
+    const templateInfo = await inspectTemplatePdf(snap.templatePdf);
+    return {
+      id: cleanId,
+      version: ver,
+      status: snap.status,
+      origin: 'custom',
+      active: snap.status === 'active',
+      readOnly: true,
+      def: snap.definition,
+      templateInfo,
+      templateBytes: snap.templatePdf,
+    };
+  }
+  const resolved = await loadResolvedBuilderSource({ formsDir, id: cleanId, repo });
+  if (resolved.def && (resolved.def.version || 1) === ver) {
+    const templateInfo = await inspectTemplatePdf(resolved.templateBytes);
+    return {
+      id: resolved.id,
+      version: ver,
+      status: resolved.active ? 'active' : 'inactive',
+      origin: resolved.origin,
+      active: resolved.active,
+      readOnly: true,
+      def: resolved.def,
+      templateInfo,
+      templateBytes: resolved.templateBytes,
+    };
+  }
+  throw notFound(`Version v${ver} of form "${cleanId}" not found`, 'form_version_not_found');
 }
 
 /** Read raw template PDF bytes for rendering inside the builder canvas. */
@@ -639,6 +712,15 @@ export async function createStagedForm({ formsDir, id, bytes, title = '', catego
 /** Replace an existing form's blank PDF template, re-pinning templateSha256 in DB and mirroring to disk. */
 export async function replaceFormTemplate({ formsDir, registry = null, id, bytes, repo = null, actorUserId = null }) {
   const resolved = await loadResolvedBuilderSource({ formsDir, id, repo });
+  const isCurrentlyActive = repo
+    ? Boolean(resolved.active)
+    : Boolean(registry?.has?.(resolved.id) ? registry.isActive(resolved.id) : resolved.active);
+  if (isCurrentlyActive) {
+    throw conflict(
+      'Active forms are read-only. Make a copy in the Forms Vault to edit and publish a new version.',
+      'form_active_readonly',
+    );
+  }
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || '');
   const templateInfo = await inspectTemplatePdf(buf);
 
@@ -700,7 +782,7 @@ export async function replaceFormTemplate({ formsDir, registry = null, id, bytes
   return getBuilderForm({ formsDir, id: resolved.id, repo });
 }
 
-function validateAndPinCandidate({ id, candidate, templateInfo }) {
+export function validateAndPinCandidate({ id, candidate, templateInfo }) {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
     throw badRequest('Form definition must be an object', { code: 'invalid_form_definition' });
   }
@@ -730,9 +812,18 @@ function validateAndPinCandidate({ id, candidate, templateInfo }) {
 }
 
 /** Validate, format, persist `form.json` to DB (+ best-effort disk mirror), and reload the live registry. */
-export async function saveBuilderForm({ formsDir, registry = null, id, def, activate = null, repo = null, actorUserId = null }) {
+export async function saveBuilderForm({ formsDir, registry = null, id, def, repo = null, actorUserId = null }) {
   const { id: cleanId, dir } = safeFormDir(formsDir, id);
   const bundle = repo ? await repo.getFormBundle(cleanId) : null;
+  const isCurrentlyActive = bundle
+    ? Boolean(bundle.active)
+    : Boolean(registry?.has?.(cleanId) && registry.isActive(cleanId));
+  if (isCurrentlyActive) {
+    throw conflict(
+      'Active forms are read-only. Make a copy in the Forms Vault to edit and publish a new version.',
+      'form_active_readonly',
+    );
+  }
   const templateName = safeTemplateFilename(def?.template || 'template.pdf');
   const templatePath = path.join(dir, templateName);
   const hasDiskTemplate = await isFile(templatePath);
@@ -775,8 +866,8 @@ export async function saveBuilderForm({ formsDir, registry = null, id, def, acti
       origin: bundle?.origin || (isBundled ? 'bundled' : 'custom'),
       category: candidate.category || bundle?.category || (isBundled ? '' : 'Custom'),
       status: 'configured',
-      active: typeof activate === 'boolean' ? activate : isBundled,
-      setActive: typeof activate === 'boolean' ? activate : null,
+      active: false,
+      setActive: bundle ? null : false,
       guestSigningEnabled: Boolean(candidate.guestSigning),
       definition: candidate,
       templatePdf: bundle?.templatePdf ? null : templateBytes,
@@ -887,6 +978,20 @@ export async function importOperatorForm({
       ],
       { ignoreReadOnly: true },
     );
+  }
+
+  if (isActive && repo.upsertFormVersion) {
+    await repo.upsertFormVersion({
+      formId: cleanId,
+      version: candidate.version || 1,
+      title: candidate.title,
+      category: cleanCategory,
+      templateSha256: candidate.templateSha256,
+      definition: candidate,
+      templatePdf: buf,
+      status: 'active',
+      publishedBy: null,
+    });
   }
 
   if (repo.appendAudit) {

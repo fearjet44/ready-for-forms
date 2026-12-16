@@ -170,6 +170,8 @@ export async function getFormSerialControlState({ repo = null, registry, formId 
         !hasStages(def) &&
         (formRecord ? Boolean(formRecord.guestSigningEnabled) : registry.isGuestSigningEnabled ? registry.isGuestSigningEnabled(def.id) : Boolean(def.guestSigning)),
       status: formRecord?.status || 'configured',
+      copiedFromFormId: formRecord?.copiedFromFormId ?? meta.copiedFromFormId ?? null,
+      copiedFromVersion: formRecord?.copiedFromVersion ?? meta.copiedFromVersion ?? null,
       templateSha256,
       hasStamp: Boolean(def.serial?.stamp?.rect),
       stamp: def.serial?.stamp || null,

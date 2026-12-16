@@ -231,6 +231,7 @@ export function createAgentService({ repo, clock = () => new Date() }) {
         read_records: scopes.includes('records:read'),
         verify_pdfs: scopes.includes('records:read'),
         read_forms: scopes.includes('forms:read'),
+        write_forms: scopes.includes('forms:write'),
         read_batches: hasBatchRead,
         prepare_batches: scopes.includes('batch:prepare'),
         download_batch_pdfs: scopes.includes('batch:download'),

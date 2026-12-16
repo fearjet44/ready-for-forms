@@ -1,5 +1,6 @@
 import { json, pdf } from '../http.js';
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
+import { resolveFormVersion } from './registry.js';
 import { createDraft, instanceDetail, renderInstancePreview, signStage, skipStage, updateDraft } from './stages-service.js';
 import { resolveInstanceStages, supportsInstances } from './stages.js';
 
@@ -19,6 +20,19 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
   const stagedForm = (id) => {
     const form = registry.get(id);
     if (!supportsInstances(form.def)) throw Object.assign(new Error(`${id} does not support form instances`), { status: 400, code: 'not_staged', expose: true });
+    return form;
+  };
+
+  const resolveFormForInstance = async (id, instanceId) => {
+    needRepo();
+    const instance = await repo.getSubmission(Number(instanceId));
+    if (!instance || instance.formId !== id) {
+      throw Object.assign(new Error('Instance not found'), { status: 404, code: 'not_found', expose: true });
+    }
+    const form = await resolveFormVersion({ registry, repo, formId: id, version: instance.formVersion });
+    if (!supportsInstances(form.def)) {
+      throw Object.assign(new Error(`${id} does not support form instances`), { status: 400, code: 'not_staged', expose: true });
+    }
     return form;
   };
 
@@ -112,13 +126,16 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
     [
       'GET',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}$`),
-      formRead(async (_ctx, [id, instanceId]) => json(200, await instanceDetail({ form: stagedForm(id), instanceId, repo, registry, logger }))),
+      formRead(async (_ctx, [id, instanceId]) => {
+        const form = await resolveFormForInstance(id, instanceId);
+        return json(200, await instanceDetail({ form, instanceId, repo, registry, logger }));
+      }),
     ],
     [
       'PATCH',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}$`),
       formEdit(async ({ body, auth: sessionAuth }, [id, instanceId]) => {
-        const form = stagedForm(id);
+        const form = await resolveFormForInstance(id, instanceId);
         await updateDraft({ form, instanceId, body, repo, actorUserId: sessionAuth.user.id });
         return json(200, await instanceDetail({ form, instanceId, repo, registry, logger }));
       }),
@@ -127,7 +144,8 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/render$`),
       formEdit(async ({ body }, [id, instanceId]) => {
-        const out = await renderInstancePreview({ form: stagedForm(id), instanceId, body, repo, registry });
+        const form = await resolveFormForInstance(id, instanceId);
+        const out = await renderInstancePreview({ form, instanceId, body, repo, registry });
         return pdf(out.pdf, out.filename);
       }),
     ],
@@ -135,7 +153,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/stages/([a-z0-9][a-z0-9_-]*)/sign$`),
       formEdit(async ({ req, body, ip, auth: sessionAuth }, [id, instanceId, stageId]) => {
-        const form = stagedForm(id);
+        const form = await resolveFormForInstance(id, instanceId);
         if (limitSubmit(ip)) return json(429, { error: 'Too many submissions' });
         const out = await signStage({
           form,
@@ -162,7 +180,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/stages/([a-z0-9][a-z0-9_-]*)/skip$`),
       formEdit(async ({ req, body, ip, auth: sessionAuth }, [id, instanceId, stageId]) => {
-        const form = stagedForm(id);
+        const form = await resolveFormForInstance(id, instanceId);
         if (limitSubmit(ip)) return json(429, { error: 'Too many submissions' });
         const out = await skipStage({
           form,
@@ -187,7 +205,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
       'POST',
       new RegExp(`^/api/forms/${FORM}/instances/${ID}/discard$`),
       formEdit(async ({ body, auth: sessionAuth }, [id, instanceId]) => {
-        const form = stagedForm(id);
+        const form = await resolveFormForInstance(id, instanceId);
         needRepo();
         const instance = await repo.getSubmission(Number(instanceId));
         if (!instance || instance.formId !== form.def.id) return json(404, { error: 'Instance not found' });

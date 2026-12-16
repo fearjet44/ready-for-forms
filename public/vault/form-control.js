@@ -20,6 +20,7 @@ const $ = (id) => document.getElementById(id);
 
 const CONTROLS = [
   'toggleFormActiveBtn',
+  'copyFormBtn',
   'guestSigningToggle',
   'saveGuestSigningBtn',
   'modeSingle',
@@ -63,6 +64,7 @@ let allowPrivateDeliveryUrls = false;
 let linePrefixTouched = false;
 let voidModalState = null;
 let confirmModalState = null;
+let publishModalState = null;
 
 function setMsg(el, kind, text, { scroll = false } = {}) {
   el.className = `status${kind ? ` show ${kind}` : ''}`;
@@ -272,14 +274,17 @@ function renderState(state, { resetLine = false } = {}) {
   const badge = $('formActiveBadge');
   badge.textContent = f.active ? 'Active' : 'Inactive';
   badge.className = f.active ? 'pill green' : 'pill';
-  $('toggleFormActiveBtn').textContent = f.active ? 'Deactivate Form' : 'Activate Form';
+  $('toggleFormActiveBtn').textContent = f.active ? 'Deactivate Form' : 'Publish…';
   $('toggleFormActiveBtn').className = f.active ? 'secondary' : '';
+  $('copyFormBtn').hidden = !f.active;
 
   $('openFormLink').hidden = !f.active;
   $('openFormLink').href = f.id === 'cdc-attachment-a' ? '/forms/cdc-attachment-a/' : `/fill.html?form=${encodeURIComponent(f.id)}`;
   $('openGuestLinksBtn').hidden = !(f.active && f.guestSigningEnabled);
   $('openGuestLinksBtn').href = `/guest-links/?form=${encodeURIComponent(f.id)}`;
   $('openBuilderLink').href = `/builder/?form=${encodeURIComponent(f.id)}`;
+  const builderBtn = $('openBuilderLink')?.querySelector('button');
+  if (builderBtn) builderBtn.textContent = f.active ? 'View in Builder' : 'Edit in Builder';
   $('openRecordsLink').href = `/records/?formId=${encodeURIComponent(f.id)}`;
 
   const guestSupported = f.guestSigningSupported !== false;
@@ -454,7 +459,100 @@ async function refreshControl({ resetLine = false } = {}) {
     return false;
   }
   renderState(parsed.data, { resetLine });
+  void refreshVersions();
   return true;
+}
+
+function renderVersionHistory(data) {
+  const versions = data?.versions || [];
+  $('versionCountBadge').textContent = `${versions.length} version${versions.length === 1 ? '' : 's'}`;
+  const body = $('versionHistoryBody');
+  body.replaceChildren();
+  if (!versions.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.className = 'hint';
+    td.textContent = 'No published version history yet.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const v of versions) {
+    const tr = document.createElement('tr');
+    const whenParts = [];
+    if (v.publishedAt) whenParts.push(`Published ${new Date(v.publishedAt).toLocaleString()}`);
+    if (v.retiredAt) whenParts.push(`Retired ${new Date(v.retiredAt).toLocaleString()}`);
+
+    const actTd = document.createElement('td');
+    actTd.className = 'row-actions';
+    const viewA = document.createElement('a');
+    viewA.href = `/builder/?form=${encodeURIComponent(currentFormId)}&version=${encodeURIComponent(v.version)}`;
+    const viewBtn = document.createElement('button');
+    viewBtn.type = 'button';
+    viewBtn.className = 'secondary small';
+    viewBtn.textContent = 'View';
+    viewA.append(viewBtn);
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'secondary small';
+    copyBtn.textContent = 'Copy to draft';
+    copyBtn.addEventListener('click', () => {
+      void performCopyToDraft(v.version, copyBtn);
+    });
+    actTd.append(viewA, copyBtn);
+
+    const pillKind = v.status === 'active' ? 'green' : '';
+    tr.append(
+      cell(`v${v.version}`, 'mono'),
+      pillCell(v.status, pillKind),
+      cell(v.title || currentFormId),
+      cell(String(v.fieldCount ?? 0), 'mono'),
+      cell(String(v.submissionCount ?? 0), 'mono'),
+      cell(whenParts.join(' · ') || '—'),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+async function refreshVersions() {
+  try {
+    const res = await authFetch(`/api/admin/vault/forms/${encodeURIComponent(currentFormId)}/versions`);
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !Array.isArray(parsed.data?.versions)) {
+      $('versionCountBadge').textContent = '—';
+      return false;
+    }
+    renderVersionHistory(parsed.data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function performCopyToDraft(version = null, triggerEl = null) {
+  if (!ctrlReady) return;
+  setMsg($('ctrlMsg'), '', '');
+  if (triggerEl) triggerEl.disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/vault/forms/${encodeURIComponent(currentFormId)}/copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(version != null ? { version } : {}),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.draftId) {
+      setMsg($('ctrlMsg'), 'err', formatAdminApiError(parsed, 'Could not create editable draft copy'), { scroll: true });
+      return;
+    }
+    location.assign(`/builder/?form=${encodeURIComponent(parsed.data.draftId)}`);
+  } catch (err) {
+    if (!err.authRequired) setMsg($('ctrlMsg'), 'err', err.message, { scroll: true });
+  } finally {
+    if (triggerEl && ctrlReady) triggerEl.disabled = false;
+  }
 }
 
 async function refreshLedger() {
@@ -619,10 +717,96 @@ function closeVoidModal({ restoreFocus = true } = {}) {
   if (restoreFocus) prev?.focus?.();
 }
 
+function updatePublishImpact() {
+  if (!publishModalState || !currentState) return;
+  const isReplace = $('vaultPublishModeReplace').checked;
+  $('vaultPublishTargetWrap').hidden = !isReplace;
+  const targetId = $('vaultPublishTarget').value;
+  const target = (publishModalState.activeTargets || []).find((f) => f.id === targetId);
+  if (isReplace && target) {
+    const nextVer = Number(target.version || 1) + 1;
+    $('vaultPublishImpact').textContent = `Publishes "${currentState.form.title}" as v${nextVer} of "${target.title}". v${target.version || 1} is retired to version history; existing records keep v${target.version || 1}.`;
+  } else {
+    $('vaultPublishImpact').textContent = `Activates "${currentState.form.title}" as a standalone form on the Forms page.`;
+  }
+}
+
+async function openPublishModal() {
+  if (!ctrlReady || !currentState) return;
+  setMsg($('ctrlMsg'), '', '');
+  let activeTargets = [];
+  try {
+    const vRes = await authFetch('/api/admin/vault');
+    const vParsed = await parseApiResponse(vRes);
+    if (vParsed.ok && vParsed.isJson && Array.isArray(vParsed.data?.activeForms)) {
+      activeTargets = vParsed.data.activeForms.filter((f) => f.id !== currentFormId);
+    }
+  } catch {}
+  const f = currentState.form;
+  publishModalState = { activeTargets, triggerEl: $('toggleFormActiveBtn'), busy: false };
+  const targetSel = $('vaultPublishTarget');
+  targetSel.replaceChildren();
+  for (const t of activeTargets) {
+    const opt = document.createElement('option');
+    opt.value = t.id;
+    opt.textContent = `${t.title} (${t.id} · v${t.version || 1})`;
+    targetSel.append(opt);
+  }
+  const hasTargets = activeTargets.length > 0;
+  $('vaultPublishModeReplace').disabled = !hasTargets;
+  $('vaultPublishReplaceOption').hidden = !hasTargets;
+  const matchedParent = f.copiedFromFormId && activeTargets.some((t) => t.id === f.copiedFromFormId);
+  if (matchedParent) {
+    targetSel.value = f.copiedFromFormId;
+    $('vaultPublishModeReplace').checked = true;
+    $('vaultPublishModeNew').checked = false;
+  } else {
+    $('vaultPublishModeNew').checked = true;
+    $('vaultPublishModeReplace').checked = false;
+  }
+  $('vaultPublishTitle').textContent = `Publish "${f.title}"`;
+  $('vaultPublishDesc').textContent = f.copiedFromFormId
+    ? `This draft was copied from ${f.copiedFromFormId}${f.copiedFromVersion ? ` v${f.copiedFromVersion}` : ''}. Choose whether to publish it as a new form or replace the existing version.`
+    : `Choose whether "${f.title}" becomes a new active form or replaces an existing active form.`;
+  setMsg($('vaultPublishMsg'), '', '');
+  $('vaultPublishSubmitBtn').disabled = false;
+  $('vaultPublishCancelBtn').disabled = false;
+  updatePublishImpact();
+  const dlg = $('vaultPublishModal');
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  $('vaultPublishSubmitBtn').focus?.();
+}
+
+function closePublishModal({ restoreFocus = true } = {}) {
+  const prev = publishModalState?.triggerEl;
+  publishModalState = null;
+  const dlg = $('vaultPublishModal');
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+  setMsg($('vaultPublishMsg'), '', '');
+  if (restoreFocus) prev?.focus?.();
+}
+
 // Synchronous event listener bindings before async init().
 $('toggleFormActiveBtn').addEventListener('click', () => {
   if (!ctrlReady || !currentState) return;
-  void performToggleFormActive(!currentState.form.active);
+  if (currentState.form.active) {
+    void performToggleFormActive(false);
+  } else {
+    void openPublishModal();
+  }
+});
+
+$('copyFormBtn').addEventListener('click', () => {
+  if (!ctrlReady || !currentState) return;
+  void performCopyToDraft(null, $('copyFormBtn'));
 });
 
 $('guestSigningForm').addEventListener('submit', async (e) => {
@@ -1103,6 +1287,59 @@ $('vaultConfirmModal').addEventListener('click', (e) => {
 $('vaultConfirmModal').addEventListener('cancel', (e) => {
   e.preventDefault();
   if (confirmModalState && !confirmModalState.busy) closeConfirmModal();
+});
+
+$('vaultPublishModeNew').addEventListener('change', () => updatePublishImpact());
+$('vaultPublishModeReplace').addEventListener('change', () => updatePublishImpact());
+$('vaultPublishTarget').addEventListener('change', () => updatePublishImpact());
+$('vaultPublishForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!publishModalState || publishModalState.busy || !currentState) return;
+  const mode = $('vaultPublishModeReplace').checked ? 'replace' : 'new';
+  const replaceFormId = mode === 'replace' ? $('vaultPublishTarget').value : null;
+  if (mode === 'replace' && !replaceFormId) {
+    setMsg($('vaultPublishMsg'), 'err', 'Select the active form to replace.');
+    return;
+  }
+  publishModalState.busy = true;
+  $('vaultPublishSubmitBtn').disabled = true;
+  $('vaultPublishCancelBtn').disabled = true;
+  setMsg($('vaultPublishMsg'), '', '');
+  try {
+    const res = await authFetch(`/api/admin/vault/forms/${encodeURIComponent(currentFormId)}/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, replaceFormId }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.form) {
+      setMsg($('vaultPublishMsg'), 'err', formatAdminApiError(parsed, 'Could not publish form'));
+      return;
+    }
+    closePublishModal({ restoreFocus: false });
+    if (parsed.data.mode === 'replace' && parsed.data.replacedFormId && parsed.data.replacedFormId !== currentFormId) {
+      location.assign(`/vault/form.html?form=${encodeURIComponent(parsed.data.replacedFormId)}`);
+      return;
+    }
+    await refreshControl();
+    setMsg($('ctrlMsg'), 'ok', 'Form published to Active Forms.', { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('vaultPublishMsg'), 'err', err.message);
+  } finally {
+    if (publishModalState) {
+      publishModalState.busy = false;
+      $('vaultPublishSubmitBtn').disabled = false;
+      $('vaultPublishCancelBtn').disabled = false;
+    }
+  }
+});
+$('vaultPublishCancelBtn').addEventListener('click', () => closePublishModal());
+$('vaultPublishModal').addEventListener('click', (e) => {
+  if (e.target === $('vaultPublishModal') && !publishModalState?.busy) closePublishModal();
+});
+$('vaultPublishModal').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (publishModalState && !publishModalState.busy) closePublishModal();
 });
 
 async function init() {

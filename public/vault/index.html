@@ -87,11 +87,47 @@
           <span id="catalogCountBadge" class="pill">0 forms</span>
         </div>
         <p class="hint">
-          Inactive and staged forms are stored in the Vault and hidden from new submissions. Activate any configured form to publish it, or open its control view to manage serial numbering and guest links.
+          Inactive and staged forms are stored in the Vault and hidden from new submissions. Publish an inactive form to make it live (as a new active form or replacing an existing active version), or open its controls to manage serial numbering and guest links.
         </p>
         <div id="vaultCatalogList" class="form-list"></div>
       </section>
     </main>
+
+    <dialog class="gate" id="vaultPublishModal" aria-labelledby="vaultPublishTitle">
+      <div class="card">
+        <div class="micro">Publish Form</div>
+        <h2 id="vaultPublishTitle">Publish Form</h2>
+        <p class="hint" id="vaultPublishDesc"></p>
+        <form id="vaultPublishForm" autocomplete="off" novalidate style="margin-top: 14px">
+          <div class="scheme-options" role="radiogroup" aria-label="Publish mode">
+            <label class="scheme-option" for="vaultPublishModeNew">
+              <input id="vaultPublishModeNew" type="radio" name="vaultPublishMode" value="new" checked />
+              <div>
+                <strong>Publish as a new active form</strong>
+                <div class="hint">Adds this form independently to Active Forms.</div>
+              </div>
+            </label>
+            <label class="scheme-option" for="vaultPublishModeReplace" id="vaultPublishReplaceOption">
+              <input id="vaultPublishModeReplace" type="radio" name="vaultPublishMode" value="replace" />
+              <div>
+                <strong>Replace an existing active form</strong>
+                <div class="hint">Publishes this draft as the next version of the selected form and retires its current version to version history.</div>
+              </div>
+            </label>
+          </div>
+          <div class="field" id="vaultPublishTargetWrap" hidden style="margin-top: 12px">
+            <label for="vaultPublishTarget">Form to replace</label>
+            <select id="vaultPublishTarget"></select>
+          </div>
+          <p class="hint" id="vaultPublishImpact" style="margin-top: 10px"></p>
+          <div id="vaultPublishMsg" class="status" role="alert" aria-live="assertive"></div>
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="vaultPublishSubmitBtn">Publish Form</button>
+            <button type="button" class="secondary" id="vaultPublishCancelBtn">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
 
     <dialog class="gate" id="vaultConfirmModal" aria-labelledby="vaultModalTitle">
       <div class="card">

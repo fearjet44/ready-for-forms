@@ -20,6 +20,7 @@ import {
 } from '../forms/serial.js';
 import { getFormSerialControlState, getOrgSerialSettings } from '../forms/serial-settings.js';
 import { hasStages, resolveInstanceStages } from '../forms/stages.js';
+import { resolveFormVersion } from '../forms/registry.js';
 import { resolveCarryForward } from '../forms/tech-log-service.js';
 import { decodePngDataUrl, normalizeValues } from '../forms/values.js';
 import { DEFAULT_FORM_CATEGORIES } from '../forms/vault-service.js';
@@ -106,27 +107,31 @@ export function createGuestService({ repo, registry, config, send = null, logger
       status: computeGuestInviteStatus(invite, nowMs),
     };
 
-  async function resolveGuestForm(formId) {
+  async function resolveGuestForm(formId, { version = null } = {}) {
     const cleanId = String(formId ?? '').trim().toLowerCase();
     if (!cleanId || !registry.has(cleanId)) {
       throw httpError(404, `Unknown form "${cleanId}"`, 'form_not_found');
     }
-    const form = registry.get(cleanId);
-    if (hasStages(form.def)) {
-      throw httpError(400, 'Guest signing links are only supported on single-stage forms', 'staged_form_unsupported');
-    }
     const dbRow = repo ? await repo.getVaultForm(cleanId) : null;
     const active = dbRow ? Boolean(dbRow.active) : registry.isActive(cleanId);
+    const liveForm = registry.get(cleanId);
     if (!active) {
-      throw httpError(403, `Form "${form.def.title}" is inactive in the Forms Vault`, 'form_inactive');
+      throw httpError(403, `Form "${liveForm.def.title}" is inactive in the Forms Vault`, 'form_inactive');
     }
     const guestEnabled = dbRow ? Boolean(dbRow.guestSigningEnabled) : registry.isGuestSigningEnabled(cleanId);
     if (!guestEnabled) {
       throw httpError(
         403,
-        `Guest signing links are disabled for "${form.def.title}". Enable Guest Signing for this form in the Forms Vault first.`,
+        `Guest signing links are disabled for "${liveForm.def.title}". Enable Guest Signing for this form in the Forms Vault first.`,
         'guest_signing_disabled',
       );
+    }
+    const form =
+      version != null
+        ? await resolveFormVersion({ registry, repo, formId: cleanId, version })
+        : liveForm;
+    if (hasStages(form.def)) {
+      throw httpError(400, 'Guest signing links are only supported on single-stage forms', 'staged_form_unsupported');
     }
     return { form, dbRow };
   }
@@ -242,6 +247,7 @@ export function createGuestService({ repo, registry, config, send = null, logger
       tokenSha256: hashToken(rawToken),
       tokenPrefix: guestInvitePrefix(rawToken),
       formId: form.def.id,
+      formVersion: form.def.version || 1,
       prefill: normalizedPrefill,
       lockedFields: cleanLocked,
       serialLine: cleanSerialLine,
@@ -259,6 +265,7 @@ export function createGuestService({ repo, registry, config, send = null, logger
       entityId: String(invite.id),
       details: {
         formId: form.def.id,
+        formVersion: form.def.version || 1,
         tokenPrefix: invite.tokenPrefix,
         recipientName: cleanName,
         hasRecipientEmail: Boolean(cleanEmail),
@@ -394,7 +401,7 @@ export function createGuestService({ repo, registry, config, send = null, logger
     if (status === 'expired') {
       throw httpError(410, 'This guest signing link has expired.', 'invite_expired');
     }
-    const { form } = await resolveGuestForm(invite.formId);
+    const { form } = await resolveGuestForm(invite.formId, { version: invite.formVersion });
     return { invite, form };
   }
 

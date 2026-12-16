@@ -309,11 +309,21 @@ for (const backend of batchBackends()) {
         assert.match(record.signatureSha256 || '', /^[0-9a-f]{64}$/, 'signatureSha256 is recorded');
         assert.equal(record.signatureIntent, DEFAULT_SIGNING_INTENT);
 
-        // Explicit signing: null opt-out allows unsigned submission without PIN
-        const optOutDef = structuredClone(saved.def);
+        // Explicit signing: null opt-out via edit-by-copy + replace v2 allows unsigned submission without PIN
+        const copyRes = await adminC.post('/api/admin/vault/forms/test-drive-form/copy', {});
+        assert.equal(copyRes.status, 201);
+        const { draftId, def: copiedDef } = await copyRes.json();
+        const optOutDef = structuredClone(copiedDef);
         optOutDef.signing = null;
-        const optOutSave = await adminC.put('/api/admin/forms/test-drive-form', { def: optOutDef });
+        const optOutSave = await adminC.put(`/api/admin/forms/${draftId}`, { def: optOutDef });
         assert.equal(optOutSave.status, 200);
+        const repRes = await adminC.post(`/api/admin/vault/forms/${draftId}/publish`, {
+          mode: 'replace',
+          replaceFormId: 'test-drive-form',
+        });
+        assert.equal(repRes.status, 200);
+        assert.equal((await repRes.json()).version, 2);
+
         const optOutForm = await (await pilotC.get('/api/forms/test-drive-form')).json();
         assert.equal(optOutForm.signing, null);
         const optOutSub = await pilotC.post('/api/forms/test-drive-form/submit', {

@@ -29,9 +29,9 @@
       <div id="builderErr" class="status err" role="alert" aria-live="assertive"></div>
       <div id="builderMsg" class="status" role="status" aria-live="assertive"></div>
 
-      <section class="builder-toolbar card" aria-label="Form and view controls">
+      <section class="builder-toolbar card" aria-label="Form and file controls">
         <div class="tb-group">
-          <label class="sr-only" for="formSelect">Active form</label>
+          <label class="tb-label" for="formSelect">Form</label>
           <select id="formSelect" disabled>
             <option value="">Loading forms…</option>
           </select>
@@ -40,52 +40,18 @@
           <button type="button" class="secondary" id="replacePdfBtn" disabled>Replace PDF</button>
         </div>
 
-        <div class="tb-group">
-          <button type="button" class="secondary" id="prevPageBtn" disabled>Prev</button>
-          <span id="pageLabel" class="mono tb-readout">Page 1 of 1</span>
-          <button type="button" class="secondary" id="nextPageBtn" disabled>Next</button>
-        </div>
-
-        <div class="tb-group">
-          <button type="button" class="secondary" id="zoomOutBtn" disabled aria-label="Zoom out">−</button>
-          <button type="button" class="secondary" id="zoomFitBtn" disabled>Fit</button>
-          <span id="zoomLabel" class="mono tb-readout">100%</span>
-          <button type="button" class="secondary" id="zoomInBtn" disabled aria-label="Zoom in">+</button>
-        </div>
-
         <div class="tb-group tb-right">
-          <span id="coordReadout" class="mono tb-coords">X: — Y: — pt</span>
           <button type="button" class="secondary" id="undoBtn" disabled>Undo</button>
           <button type="button" class="secondary" id="redoBtn" disabled>Redo</button>
           <button type="button" class="secondary" id="previewPdfBtn" disabled>Preview PDF</button>
-          <button type="button" class="secondary" id="downloadJsonBtn" disabled>Download JSON</button>
-          <button type="button" class="secondary" id="saveFormBtn" disabled>Save form.json</button>
-          <button type="button" id="savePublishFormBtn" disabled>Save &amp; Publish</button>
+          <button type="button" id="saveFormBtn" disabled>Save</button>
         </div>
       </section>
 
-      <section class="tool-strip card" aria-label="Drawing tools">
-        <div class="tb-group">
-          <button type="button" class="secondary tool-btn" id="toolSelectBtn" data-tool="select" aria-pressed="true" disabled>Select / Move (V)</button>
-          <button type="button" class="secondary tool-btn" id="toolRectBtn" data-tool="rect" aria-pressed="false" disabled>Field Rect (R)</button>
-          <button type="button" class="secondary tool-btn" id="toolEllipseBtn" data-tool="ellipse" aria-pressed="false" disabled>Option Ellipse (E)</button>
-          <button type="button" class="secondary tool-btn" id="toolStampBtn" data-tool="stamp" aria-pressed="false" disabled>Serial Stamp (S)</button>
-        </div>
-        <div class="tb-group">
-          <label for="newWidgetSelect" class="micro">New Rect Widget</label>
-          <select id="newWidgetSelect" disabled>
-            <option value="text">text</option>
-            <option value="multiline">multiline</option>
-            <option value="date">date</option>
-            <option value="integer">integer</option>
-            <option value="checkbox">checkbox</option>
-            <option value="signature">signature</option>
-            <option value="choice">choice</option>
-            <option value="select">select</option>
-          </select>
-        </div>
-        <div id="toolHint" class="hint tool-hint">Loading builder workspace…</div>
-      </section>
+      <div id="readonlyBanner" class="readonly-banner" hidden>
+        <span id="readonlyBannerText"></span>
+        <button type="button" class="secondary small" id="copyToEditBtn" disabled>Make a Copy to Edit</button>
+      </div>
 
       <div class="workspace">
         <section id="stage" class="builder-stage" aria-label="PDF placement canvas">
@@ -126,12 +92,49 @@
           <div id="panelJson" class="tab-panel" role="tabpanel" hidden>
             <div class="panel-actions">
               <button type="button" class="secondary small" id="copyJsonBtn" disabled>Copy JSON</button>
+              <button type="button" class="secondary small" id="downloadJsonBtn" disabled>Export form definition (.json)</button>
               <span class="hint mono" id="jsonStatus">form.json preview</span>
             </div>
+            <p class="hint" style="margin: 0 0 10px">Export the raw JSON schema for backups, version control, or CLI/agent import.</p>
             <pre id="jsonPreview" class="json-pre"></pre>
           </div>
         </aside>
       </div>
+
+      <section class="tool-strip card" aria-label="Drawing and canvas tools">
+        <div class="tb-group">
+          <button type="button" class="secondary tool-btn" id="toolSelectBtn" data-tool="select" aria-pressed="true" disabled>Select / Move (V)</button>
+          <button type="button" class="secondary tool-btn" id="toolRectBtn" data-tool="rect" aria-pressed="false" disabled>Field Rect (R)</button>
+          <button type="button" class="secondary tool-btn" id="toolEllipseBtn" data-tool="ellipse" aria-pressed="false" disabled>Option Ellipse (E)</button>
+          <button type="button" class="secondary tool-btn" id="toolStampBtn" data-tool="stamp" aria-pressed="false" disabled>Serial Stamp (S)</button>
+        </div>
+        <div class="tb-group">
+          <label for="newWidgetSelect" class="micro">New Rect Widget</label>
+          <select id="newWidgetSelect" disabled>
+            <option value="text">text</option>
+            <option value="multiline">multiline</option>
+            <option value="date">date</option>
+            <option value="integer">integer</option>
+            <option value="checkbox">checkbox</option>
+            <option value="signature">signature</option>
+            <option value="choice">choice</option>
+            <option value="select">select</option>
+          </select>
+        </div>
+        <div class="tb-group">
+          <button type="button" class="secondary" id="prevPageBtn" disabled>Prev</button>
+          <span id="pageLabel" class="mono tb-readout">Page 1 of 1</span>
+          <button type="button" class="secondary" id="nextPageBtn" disabled>Next</button>
+        </div>
+        <div class="tb-group">
+          <button type="button" class="secondary" id="zoomOutBtn" disabled aria-label="Zoom out">−</button>
+          <button type="button" class="secondary" id="zoomFitBtn" disabled>Fit</button>
+          <span id="zoomLabel" class="mono tb-readout">100%</span>
+          <button type="button" class="secondary" id="zoomInBtn" disabled aria-label="Zoom in">+</button>
+        </div>
+        <span id="coordReadout" class="mono tb-coords">X: — Y: — pt</span>
+        <div id="toolHint" class="hint tool-hint">Loading builder workspace…</div>
+      </section>
     </main>
 
     <dialog class="gate" id="blankFormModal" aria-labelledby="blankModalTitle">

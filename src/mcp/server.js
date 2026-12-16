@@ -1,3 +1,12 @@
+import {
+  copyAgentFormToDraft,
+  getAgentFormVersions,
+  previewAgentForm,
+  publishAgentForm,
+  setAgentFormGuestSigning,
+  unpublishAgentForm,
+  upsertAgentFormDraft,
+} from '../forms/agent-forms-service.js';
 import { clampInt, resolveFormTitle, searchRecords, toRecordSummary, verifyRecordIntegrity } from '../records/query.js';
 import { sha256 } from '../storage/repository.js';
 import { verifySubmissionStageChain } from '../storage/stage-chain.js';
@@ -6,6 +15,8 @@ import { readOnlyMcpRepo } from './readonly-repo.js';
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-06-18', '2025-03-26', '2024-11-05']);
 export const MCP_DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_READ_SCOPES = Object.freeze(['records:read', 'forms:read', 'batch:read', 'bot:read']);
+export const MCP_WRITE_SCOPES = Object.freeze(['forms:write']);
+export const MCP_ALLOWED_SCOPES = Object.freeze([...MCP_READ_SCOPES, ...MCP_WRITE_SCOPES]);
 
 const READ_ONLY_ANNOTATIONS = Object.freeze({
   readOnlyHint: true,
@@ -13,6 +24,15 @@ const READ_ONLY_ANNOTATIONS = Object.freeze({
   idempotentHint: true,
   openWorldHint: false,
 });
+
+const FORM_WRITE_ANNOTATIONS = Object.freeze({
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+});
+
+const FORMS_ANY_SCOPES = Object.freeze(['forms:read', 'forms:write']);
 
 const BATCH_READ_SCOPES = Object.freeze(['batch:read', 'bot:read']);
 const OPEN_BATCH_STATUSES = ['pending', 'signing', 'skipped'];
@@ -52,13 +72,18 @@ class RpcError extends Error {
 }
 
 const hasAnyScope = (principal, needed) => needed.some((s) => principal.scopes.includes(s));
+const isAdminPrincipal = (principal) => principal?.type === 'forms_agent_token' || principal?.user?.role === 'admin';
+const canAuthorForms = (principal) => hasAnyScope(principal, MCP_WRITE_SCOPES) && isAdminPrincipal(principal);
 
 /**
- * Pure JSON-RPC 2.0 + MCP Streamable HTTP server exposing strictly read-only
- * query, verification, and PDF retrieval tools over structured R4F data.
+ * Pure JSON-RPC 2.0 + MCP Streamable HTTP server exposing read-only query,
+ * verification, and PDF retrieval tools, plus scoped form-authoring tools
+ * (`forms:write`) sharing the agent forms service. Signing and record writes
+ * remain strictly disabled by design.
  */
 export function createMcpServer({ repo, registry, config = {}, version = 'unknown' }) {
   const ro = readOnlyMcpRepo(repo);
+  const formsDir = () => registry?.formsDir || config.formsDir;
 
   const safeAudit = async (entry) => {
     if (!ro) return;
@@ -70,6 +95,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
   };
 
   const principalMeta = (principal) => ({
+    via: principal.type === 'forms_agent_token' ? 'forms_agent_token' : 'mcp',
     tokenId: principal.apiToken?.id ?? null,
     tokenPrefix: principal.apiToken?.tokenPrefix ?? null,
   });
@@ -163,7 +189,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       name: 'workspace_summary',
       title: 'Workspace Summary',
       description: 'Inspect server readiness, active forms count, allowed scopes, and non-sensitive workspace capabilities.',
-      neededScopes: MCP_READ_SCOPES,
+      neededScopes: MCP_ALLOWED_SCOPES,
       inputSchema: {
         type: 'object',
         properties: {},
@@ -171,6 +197,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       },
       auditSummary: (out) => ({ formCount: out.activeFormCount }),
       handler: async (_args, principal) => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
         const forms = registry.list({ includeInactive: false });
         const summary = {
           ok: true,
@@ -181,7 +208,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
           signingAuthority: false,
           activeFormCount: forms.length,
         };
-        if (hasAnyScope(principal, ['forms:read'])) {
+        if (hasAnyScope(principal, FORMS_ANY_SCOPES)) {
           summary.forms = forms.map((f) => ({ id: f.id, title: f.title, version: f.version }));
         }
         if (ro && hasAnyScope(principal, BATCH_READ_SCOPES)) {
@@ -195,7 +222,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       name: 'list_forms',
       title: 'List Forms',
       description: 'List active (or all) form definitions available in this Ready 4 Forms workspace.',
-      neededScopes: ['forms:read'],
+      neededScopes: FORMS_ANY_SCOPES,
       inputSchema: {
         type: 'object',
         properties: {
@@ -205,6 +232,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       },
       auditSummary: (out) => ({ count: out.forms.length }),
       handler: async (args) => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
         const forms = registry.list({ includeInactive: Boolean(args.includeInactive) }).map(formSummary);
         return { forms };
       },
@@ -213,7 +241,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       name: 'get_form',
       title: 'Get Form Schema',
       description: 'Return field schema, stages, serial configuration, and template SHA-256 for one form ID.',
-      neededScopes: ['forms:read'],
+      neededScopes: FORMS_ANY_SCOPES,
       inputSchema: {
         type: 'object',
         properties: {
@@ -224,6 +252,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       },
       auditSummary: (out) => ({ formId: out.form.id }),
       handler: async (args) => {
+        if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
         const formId = String(args.formId || '').trim();
         if (!formId) throw new RpcError(-32602, 'formId is required');
         return { form: formDetail(formId) };
@@ -463,24 +492,243 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
         return { batch: batchSummary(batch), documents: docs.map(batchDocSummary) };
       },
     },
+    {
+      name: 'upsert_form_draft',
+      title: 'Create or Update Inactive Form Draft',
+      description:
+        'Idempotently create or update an inactive custom form draft from a form definition (`def`) and either `templatePdfBase64` or `blankTemplate`. Active forms reject changes (`form_active_readonly`); copy to a draft first.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: FORM_WRITE_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Lowercase slug ID (e.g. service-agreement).' },
+          def: { type: 'object', description: 'Complete Ready 4 Forms definition object (`title`, `sections`, `fields`, optional `signing`, optional `serial`).' },
+          templatePdfBase64: { type: 'string', description: 'Optional base64-encoded PDF template bytes.' },
+          blankTemplate: {
+            type: 'object',
+            description: 'Optional blank PDF generator options when creating a form without templatePdfBase64 (`pageSize`, `orientation`, `pages`, `title`, `includeHeader`).',
+          },
+          category: { type: 'string', description: 'Optional Vault category label (max 40 chars).' },
+        },
+        required: ['formId', 'def'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ formId: out.id, created: out.created, changed: out.changed }),
+      handler: async (args, principal) => {
+        const out = await upsertAgentFormDraft({
+          formsDir: formsDir(),
+          registry,
+          repo,
+          id: args.formId,
+          def: args.def,
+          templatePdfBase64: args.templatePdfBase64 ?? null,
+          blankTemplate: args.blankTemplate ?? null,
+          category: args.category ?? null,
+          actorUserId: principal.user?.id ?? null,
+          auditDetails: { ...principalMeta(principal), via: principal.type === 'forms_agent_token' ? 'forms_agent_token' : 'mcp' },
+        });
+        const { status: _s, ...rest } = out;
+        return rest;
+      },
+    },
+    {
+      name: 'copy_form_to_draft',
+      title: 'Copy Active or Retired Form to Draft',
+      description: 'Copy an active form (or a specific historical `version`) into an editable inactive draft in the Forms Vault.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: FORM_WRITE_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Source form ID to copy.' },
+          version: { type: 'integer', minimum: 1, description: 'Optional historical version number to copy from.' },
+          draftId: { type: 'string', description: 'Optional explicit slug for the new draft (reuses idempotently if already copied from the same source).' },
+          title: { type: 'string', description: 'Optional override display title for the draft.' },
+        },
+        required: ['formId'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ draftId: out.draftId, sourceFormId: out.copiedFromFormId, created: out.created }),
+      handler: async (args, principal) => {
+        const out = await copyAgentFormToDraft({
+          formsDir: formsDir(),
+          registry,
+          repo,
+          sourceFormId: args.formId,
+          sourceVersion: args.version ?? null,
+          draftId: args.draftId ?? null,
+          title: args.title ?? null,
+          actorUserId: principal.user?.id ?? null,
+          auditDetails: { ...principalMeta(principal), via: principal.type === 'forms_agent_token' ? 'forms_agent_token' : 'mcp' },
+        });
+        const { status: _s, ...rest } = out;
+        return rest;
+      },
+    },
+    {
+      name: 'publish_form',
+      title: 'Publish Form (New or Replace Existing)',
+      description:
+        'Publish an inactive draft either as a standalone active form (`mode: "new"`) or by replacing an existing form (`mode: "replace"`, `replaceFormId`), retiring the prior version cleanly.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: FORM_WRITE_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Inactive draft form ID to publish.' },
+          mode: { type: 'string', enum: ['new', 'replace'], description: 'Publish as a new form or replace an existing form.' },
+          replaceFormId: { type: 'string', description: 'Required when mode is "replace": target form ID to advance to v(N+1).' },
+          includeParent: { type: 'boolean', description: 'Activate inactive linked parent form too when required.' },
+        },
+        required: ['formId'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ formId: out.form?.id, mode: out.mode, version: out.version }),
+      handler: async (args, principal) =>
+        publishAgentForm({
+          formsDir: formsDir(),
+          registry,
+          repo,
+          formId: args.formId,
+          mode: args.mode || 'new',
+          replaceFormId: args.replaceFormId ?? null,
+          includeParent: Boolean(args.includeParent),
+          actorUserId: principal.user?.id ?? null,
+          auditDetails: { ...principalMeta(principal), via: principal.type === 'forms_agent_token' ? 'forms_agent_token' : 'mcp' },
+        }),
+    },
+    {
+      name: 'unpublish_form',
+      title: 'Unpublish Active Form',
+      description: 'Deactivate an active form in the Forms Vault without deleting existing records or versions.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: FORM_WRITE_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Active form ID to deactivate.' },
+          cascade: { type: 'boolean', description: 'Also deactivate active linked child forms.' },
+        },
+        required: ['formId'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ formId: out.form?.id, changed: out.changed }),
+      handler: async (args, principal) =>
+        unpublishAgentForm({
+          registry,
+          repo,
+          formId: args.formId,
+          cascade: Boolean(args.cascade),
+          actorUserId: principal.user?.id ?? null,
+        }),
+    },
+    {
+      name: 'set_form_guest_signing',
+      title: 'Configure Form Guest Signing Links',
+      description: 'Enable or disable single-use external guest signing links for a single-stage form.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: FORM_WRITE_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Target single-stage form ID.' },
+          enabled: { type: 'boolean', description: 'True to allow single-use guest signing links; false to disable.' },
+        },
+        required: ['formId', 'enabled'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ formId: out.form?.id, guestSigningEnabled: out.guestSigningEnabled }),
+      handler: async (args, principal) =>
+        setAgentFormGuestSigning({
+          registry,
+          repo,
+          formId: args.formId,
+          enabled: args.enabled,
+          actorUserId: principal.user?.id ?? null,
+        }),
+    },
+    {
+      name: 'list_form_versions',
+      title: 'List Form Version History',
+      description: 'Inspect published/retired version history and record counts per version for a form.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: READ_ONLY_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Target form ID.' },
+        },
+        required: ['formId'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ formId: out.formId, count: out.versions?.length || 0 }),
+      handler: async (args) => getAgentFormVersions({ registry, repo, id: args.formId }),
+    },
+    {
+      name: 'preview_form_pdf',
+      title: 'Render Sample Preview PDF',
+      description: 'Render a sample-filled DRAFT PDF to verify overlay field alignment before publishing.',
+      neededScopes: MCP_WRITE_SCOPES,
+      requireAdminOwner: true,
+      annotations: READ_ONLY_ANNOTATIONS,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          formId: { type: 'string', description: 'Form ID (must already have its template PDF stored).' },
+          def: { type: 'object', description: 'Optional unsaved definition to preview instead of the stored draft.' },
+          values: { type: 'object', description: 'Optional sample values override.' },
+        },
+        required: ['formId'],
+        additionalProperties: false,
+      },
+      auditSummary: (out) => ({ filename: out.filename, byteLength: out.byteLength }),
+      handler: async (args) => {
+        const out = await previewAgentForm({
+          formsDir: formsDir(),
+          registry,
+          repo,
+          id: args.formId,
+          def: args.def ?? null,
+          values: args.values || {},
+        });
+        if (out.pdf.length > MAX_INLINE_PDF_BYTES) {
+          throw new RpcError(-32002, 'Preview PDF exceeds inline MCP transfer cap; use REST preview endpoint');
+        }
+        return {
+          filename: out.filename,
+          contentType: 'application/pdf',
+          byteLength: out.pdf.length,
+          pdfSha256: sha256(out.pdf),
+          warnings: out.warnings,
+          pdfBase64: Buffer.from(out.pdf).toString('base64'),
+        };
+      },
+    },
   ];
 
   const toolByName = new Map(tools.map((t) => [t.name, t]));
 
   const visibleTools = (principal) =>
     tools
-      .filter((t) => hasAnyScope(principal, t.neededScopes))
+      .filter((t) => hasAnyScope(principal, t.neededScopes) && (!t.requireAdminOwner || isAdminPrincipal(principal)))
       .map((t) => ({
         name: t.name,
         title: t.title,
         description: t.description,
         inputSchema: t.inputSchema,
-        annotations: READ_ONLY_ANNOTATIONS,
+        annotations: t.annotations || READ_ONLY_ANNOTATIONS,
       }));
 
   const visibleResources = (principal) => {
     const out = [];
-    if (hasAnyScope(principal, ['forms:read'])) {
+    if (hasAnyScope(principal, FORMS_ANY_SCOPES)) {
       out.push({ uri: 'r4f://forms', name: 'forms', description: 'Active Ready 4 Forms form definitions', mimeType: 'application/json' });
     }
     if (ro && hasAnyScope(principal, ['records:read'])) {
@@ -494,7 +742,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
 
   const visibleResourceTemplates = (principal) => {
     const out = [];
-    if (hasAnyScope(principal, ['forms:read'])) {
+    if (hasAnyScope(principal, FORMS_ANY_SCOPES)) {
       out.push({
         uriTemplate: 'r4f://forms/{formId}',
         name: 'form-schema',
@@ -528,9 +776,9 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
     const checkScope = async (needed) => {
       if (!hasAnyScope(principal, needed)) {
         await safeAudit({
-          actorUserId: principal.user.id,
+          actorUserId: principal.user?.id ?? null,
           action: 'mcp.resource_read',
-          entityType: 'api_token',
+          entityType: principal.apiToken ? 'api_token' : 'forms_agent',
           entityId: principalMeta(principal).tokenId,
           details: { ...principalMeta(principal), uri: clean, ok: false, reason: 'insufficient_scope' },
         });
@@ -540,10 +788,12 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
 
     let payload;
     if (clean === 'r4f://forms') {
-      await checkScope(['forms:read']);
+      await checkScope(FORMS_ANY_SCOPES);
+      if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
       payload = { forms: registry.list({ includeInactive: false }).map(formSummary) };
     } else if (clean.startsWith('r4f://forms/')) {
-      await checkScope(['forms:read']);
+      await checkScope(FORMS_ANY_SCOPES);
+      if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
       const formId = decodeURIComponent(clean.slice('r4f://forms/'.length));
       payload = { form: formDetail(formId) };
     } else if (clean === 'r4f://records') {
@@ -572,9 +822,9 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
     }
 
     await safeAudit({
-      actorUserId: principal.user.id,
+      actorUserId: principal.user?.id ?? null,
       action: 'mcp.resource_read',
-      entityType: 'api_token',
+      entityType: principal.apiToken ? 'api_token' : 'forms_agent',
       entityId: principalMeta(principal).tokenId,
       details: { ...principalMeta(principal), uri: clean, ok: true },
     });
@@ -622,6 +872,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
         case 'initialize': {
           const requested = String(params.protocolVersion || '');
           protocolVersion = MCP_SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : MCP_DEFAULT_PROTOCOL_VERSION;
+          const authoringEnabled = canAuthorForms(principal);
           result = {
             protocolVersion,
             capabilities: {
@@ -630,11 +881,12 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
             },
             serverInfo: {
               name: 'ready-for-forms',
-              title: 'Ready 4 Forms (Read-Only)',
+              title: authoringEnabled ? 'Ready 4 Forms' : 'Ready 4 Forms (Read-Only)',
               version,
             },
-            instructions:
-              'Read-only Ready 4 Forms MCP server. Query structured form submissions, verify PDF SHA-256 hashes and stage signature chains, inspect form schemas, and check batch status. Signing and mutations are disabled by design.',
+            instructions: authoringEnabled
+              ? 'Ready 4 Forms MCP server. Supports scoped form authoring (create/update inactive drafts, copy active/retired forms to draft, preview PDFs, publish/unpublish, configure guest signing, inspect version history) plus any granted read-only scopes. Active forms are read-only; copy to draft and publish with mode="replace". Electronic signing and record voiding remain disabled by design.'
+              : 'Read-only Ready 4 Forms MCP server. Query structured form submissions, verify PDF SHA-256 hashes and stage signature chains, inspect form schemas, and check batch status. Signing and mutations are disabled by design.',
           };
           break;
         }
@@ -650,17 +902,26 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
           const toolName = String(params.name || '').trim();
           const tool = toolByName.get(toolName);
           if (!tool) throw new RpcError(-32602, `Unknown tool "${toolName}"`);
-          if (!hasAnyScope(principal, tool.neededScopes)) {
+          if (!hasAnyScope(principal, tool.neededScopes) || (tool.requireAdminOwner && !isAdminPrincipal(principal))) {
+            const denyReason = !hasAnyScope(principal, tool.neededScopes) ? 'insufficient_scope' : 'admin_required';
             await safeAudit({
-              actorUserId: principal.user.id,
+              actorUserId: principal.user?.id ?? null,
               action: 'mcp.tool_call',
-              entityType: 'api_token',
+              entityType: principal.apiToken ? 'api_token' : 'forms_agent',
               entityId: principalMeta(principal).tokenId,
-              details: { ...principalMeta(principal), tool: toolName, ok: false, reason: 'insufficient_scope' },
+              details: { ...principalMeta(principal), tool: toolName, ok: false, reason: denyReason },
             });
             result = {
               isError: true,
-              content: [{ type: 'text', text: `Forbidden: token lacks required scope (${tool.neededScopes.join(' or ')}) for ${toolName}.` }],
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    denyReason === 'admin_required'
+                      ? `Forbidden: ${toolName} requires an administrator-owned token.`
+                      : `Forbidden: token lacks required scope (${tool.neededScopes.join(' or ')}) for ${toolName}.`,
+                },
+              ],
             };
             break;
           }
@@ -668,11 +929,33 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
           if (!args || typeof args !== 'object' || Array.isArray(args)) {
             throw new RpcError(-32602, 'Tool arguments must be an object');
           }
-          const out = await tool.handler(args, principal);
+          let out;
+          try {
+            out = await tool.handler(args, principal);
+          } catch (err) {
+            if (err instanceof RpcError) throw err;
+            if (err?.expose || (err?.status >= 400 && err?.status < 500)) {
+              await safeAudit({
+                actorUserId: principal.user?.id ?? null,
+                action: 'mcp.tool_call',
+                entityType: principal.apiToken ? 'api_token' : 'forms_agent',
+                entityId: principalMeta(principal).tokenId,
+                details: { ...principalMeta(principal), tool: toolName, ok: false, code: err.code || 'invalid_request' },
+              });
+              const errPayload = { ok: false, error: err.message, code: err.code || 'invalid_request' };
+              result = {
+                isError: true,
+                content: [{ type: 'text', text: err.message }],
+                structuredContent: errPayload,
+              };
+              break;
+            }
+            throw err;
+          }
           await safeAudit({
-            actorUserId: principal.user.id,
+            actorUserId: principal.user?.id ?? null,
             action: 'mcp.tool_call',
-            entityType: 'api_token',
+            entityType: principal.apiToken ? 'api_token' : 'forms_agent',
             entityId: principalMeta(principal).tokenId,
             details: { ...principalMeta(principal), tool: toolName, ok: true, ...(tool.auditSummary?.(out) || {}) },
           });

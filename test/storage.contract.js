@@ -2101,6 +2101,120 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
           await dispose(fresh);
         }
       });
+
+      it('stores immutable form_versions, tracks copy provenance, pins guest_invites.form_version, and atomically replaces active forms', async () => {
+        const admin = await repo.createUser({ email: 'ver-admin@example.com', displayName: 'Version Admin', role: 'admin' });
+        const pdfV1 = Buffer.from('%PDF-1.4\n%v1\n');
+        const pdfV2 = Buffer.from('%PDF-1.4\n%v2\n');
+        const defV1 = {
+          id: 'work-order',
+          title: 'Work Order',
+          version: 1,
+          template: 'template.pdf',
+          templateSha256: '1'.repeat(64),
+          fields: [{ name: 'customer', label: 'Customer', type: 'input', widget: 'text', source: 'data' }],
+        };
+        const defV2Draft = {
+          id: 'work-order-draft',
+          title: 'Work Order Rev 2',
+          version: 1,
+          template: 'template.pdf',
+          templateSha256: '2'.repeat(64),
+          fields: [
+            { name: 'customer', label: 'Customer', type: 'input', widget: 'text', source: 'data' },
+            { name: 'notes', label: 'Notes', type: 'input', widget: 'text', source: 'data' },
+          ],
+        };
+
+        await repo.saveVaultForm({
+          id: 'work-order',
+          title: 'Work Order',
+          version: 1,
+          templateSha256: '1'.repeat(64),
+          origin: 'custom',
+          category: 'Service',
+          status: 'configured',
+          active: true,
+          definition: defV1,
+          templatePdf: pdfV1,
+        });
+        const snap1 = await repo.upsertFormVersion({
+          formId: 'work-order',
+          version: 1,
+          title: 'Work Order',
+          category: 'Service',
+          templateSha256: '1'.repeat(64),
+          definition: defV1,
+          templatePdf: pdfV1,
+          status: 'active',
+          publishedBy: admin.id,
+        });
+        assert.equal(snap1.version, 1);
+        assert.equal(snap1.status, 'active');
+
+        const inv1 = await repo.createGuestInvite({
+          tokenSha256: 'a'.repeat(64),
+          tokenPrefix: 'r4fg_vertest',
+          formId: 'work-order',
+          formVersion: 1,
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          createdByUserId: admin.id,
+        });
+        assert.equal(inv1.formVersion, 1);
+
+        const draft = await repo.copyFormToDraft({
+          sourceFormId: 'work-order',
+          sourceVersion: 1,
+          draftId: 'work-order-draft',
+          draftTitle: 'Work Order',
+          category: 'Service',
+          templateSha256: '2'.repeat(64),
+          definition: defV2Draft,
+          templatePdf: pdfV2,
+          actorUserId: admin.id,
+        });
+        assert.equal(draft.copiedFromFormId, 'work-order');
+        assert.equal(draft.copiedFromVersion, 1);
+        assert.equal(draft.active, false);
+
+        const nextDef = { ...defV2Draft, id: 'work-order', version: 2 };
+        const replaced = await repo.publishReplaceForm({
+          draftFormId: 'work-order-draft',
+          targetFormId: 'work-order',
+          nextVersion: 2,
+          targetPreviousSnapshot: {
+            version: 1,
+            title: 'Work Order',
+            category: 'Service',
+            templateSha256: '1'.repeat(64),
+            definition: defV1,
+            templatePdf: pdfV1,
+          },
+          nextTitle: 'Work Order Rev 2',
+          nextCategory: 'Service',
+          nextTemplateSha256: '2'.repeat(64),
+          nextDefinition: nextDef,
+          nextTemplatePdf: pdfV2,
+          actorUserId: admin.id,
+          deleteDraft: true,
+        });
+        assert.equal(replaced.draftDeleted, true);
+        assert.equal(replaced.form.version, 2);
+        assert.equal(replaced.form.active, true);
+        assert.equal(await repo.getVaultForm('work-order-draft'), null);
+
+        const versions = await repo.listFormVersions('work-order');
+        assert.equal(versions.length, 2);
+        assert.equal(versions[0].version, 2);
+        assert.equal(versions[0].status, 'active');
+        assert.equal(versions[1].version, 1);
+        assert.equal(versions[1].status, 'retired');
+
+        const loadedV1 = await repo.getFormVersion('work-order', 1);
+        assert.deepEqual(loadedV1.templatePdf, pdfV1);
+        assert.equal(loadedV1.definition.fields.length, 1);
+        assert.equal((await repo.verifyAuditChain()).ok, true);
+      });
     });
   });
 }
