@@ -1,8 +1,8 @@
 # Batch signing
 
-The Chief Pilot (or an authorized `admin`, `pilot`, or `mechanic`) signs a stack of duty-assignment letters in one sitting. Each letter is a PDF already filled out somewhere else (exported from Word). They upload them in bulk (or stage them ahead of time with a scoped `batch:prepare` API token), step through the queue on an iPad, tap once to sign each one after confirming signing PIN and intent, and download the signed set as one ZIP.
+Authorized users (`admin`, `pilot`, or `mechanic`) sign a stack of PDFs in one sitting — either a **generic** batch (with or without sequential serial numbers) or a **duty-assignment** batch. PDFs can be uploaded manually in `/batch/` or staged, named, placed, and previewed ahead of time by an agent using a scoped Bearer token (`batch:prepare`, `batch:read`). A signed-in human steps through the queue, confirms signing PIN and intent, taps once to sign each document, and downloads the signed set as one ZIP.
 
-The signature is an image stamp (drawn with finger/Apple Pencil or uploaded from a PNG/JPEG file), the same signer-bound electronic signature model as the Tech Log. Each signed letter gets its own serial from the `DA` scope (`DA-0001`, `DA-0002`, …), which is a different counter from the Tech Log's per-tail numbers and goes through the same transactional allocator: issued only when tapping Sign, never reused, and voided with a reason if the stamp fails.
+The signature is an image stamp (drawn with finger/Apple Pencil or uploaded from a PNG/JPEG file), the same signer-bound electronic signature model as the Tech Log. When serials are enabled, each signed document receives a sequential serial (such as `DA-0001` or a custom prefix) from the transactional allocator (issued only on sign, never reused, voided on stamp failure). When serials are disabled (`serialEnabled: false`), no serial stamp is added and no serial counter is consumed.
 
 Nothing in this feature is deployed from the repo. Render and Neon stay manual, and no secret belongs in git.
 
@@ -11,32 +11,49 @@ Nothing in this feature is deployed from the repo. Render and Neon stay manual, 
 1. Open the app over HTTPS, sign in with your user account, and tap **Batch** (or go straight to `/batch/`).
    The first time, use Safari's Share menu and **Add to Home Screen** so it opens full screen
    the next time. The icon is the navy tile with the signature stroke.
-2. Tap **New batch**. That starts an empty batch; every upload belongs to it.
-3. Tap **Choose PDFs** (or drop files onto the box) and pick the letters. Several at once is
+2. Optionally enter a **Batch name** (for example `Letters to sign 16DEC2026`), choose **Batch kind** (`Generic PDF batch` default or `Duty assignment`), toggle **Number with serials** on or off (with an optional serial prefix), and tap **New batch**. You can also rename an unlocked batch on the batch setup page or via `PATCH /api/batch/batches/:id`.
+3. Tap **Choose PDFs** (or drop files onto the box) and pick the PDFs. Several at once is
    fine. Only PDFs are accepted. A Word file, including one renamed to `.pdf`, is refused with
    *Export it to PDF first (in Word: File > Save As > PDF)*.
 4. Draw the signature once with a finger or Apple Pencil, upload a signature image file from disk,
    or tap **Use saved** to reuse a signature saved on your signer profile. Enter the signer name
    and tap **Use this signature**.
-5. Tap **Place and sign**. The first letter fills the screen.
-   - If the PDF has a standard AcroForm signature/date field or an `Authorized signature` /
-     `Date` anchor label, placement is pre-positioned automatically (or tap/drag the box to
-     adjust, and resize from its corner dot). On a multi-page letter, **Previous page** / **Next
-     page** chooses the page.
+5. Tap **Place and sign**. The first document fills the screen.
+   - If the PDF has an AcroForm signature/date field, an `Authorized signature` / `Signature:` /
+     `Date` anchor label, or a letter closing line (`Sincerely,`, `Respectfully,`, `Regards`),
+     placement is pre-positioned automatically within the signer's column (avoiding adjacent column
+     dividers). When a multi-page letter puts `Date:` on page 1 and the signature on page 2,
+     `placement.date` can target its own `page`/`anchor` independently (`Date on this page` in the
+     UI, or via the placement API).
    - **Every letter** (the default) uses that placement for the whole batch. **Only this letter**
      adjusts the one on screen and leaves the others alone.
-   - The signed date is stamped at the date placement (or beside the signature), and the `DA-XXXX`
-     serial lands in the bottom-right clear space on page 1 (automatically shifting to an alternate
-     margin slot if text is present there).
+   - The signed date is stamped at the date placement (or beside the signature). When serials are
+     enabled, the serial lands in the bottom-right clear space on page 1 (automatically shifting to
+     an alternate margin slot if text is present there).
 6. Confirm the intent attestation and unlock your **Signing PIN** (4–8 digits, cached for
    `BATCH_PIN_MINUTES`), then tap **Sign**. That one tap signs the letter, flattens it, and moves
    to the next. The top of the screen shows the progress, such as **7 of 23**. **Skip** leaves a
-   letter unsigned. **Back** and **Next** move through the queue without signing. A letter that is
-   already signed shows **Signed** and cannot be signed again; a second tap does not take a
+   document unsigned. **Back** and **Next** move through the queue without signing. A document that
+   is already signed shows **Signed** and cannot be signed again; a second tap does not take a
    second serial. Tap **Done** when finished to return to the batch overview or download the ZIP.
-7. Tap **ZIP** (or **Download ZIP** on the batch page). The archive holds one PDF per signed
-   letter, named `DA-0001_<original name>.pdf`, plus `manifest.csv`. Skipped and unsigned
-   letters are rows in the manifest (status `unsigned`) and are not files in the ZIP.
+7. Tap **ZIP** (or **Download ZIP** on the batch page).
+   - If the batch has a custom name, the archive is named `<Sanitized-Batch-Name>.zip` (otherwise
+     `<scope>-batch-<id>-<YYYY-MM-DD>.zip` or `batch-<id>-<YYYY-MM-DD>.zip` when serials are off).
+   - Signed PDFs are named `<serial>_<original name>.pdf` when serialized or `<original name>.pdf`
+     when serials are off (duplicate upload names are deduplicated safely), alongside `manifest.csv`.
+   - Skipped and unsigned documents appear in `manifest.csv` (`status` = `unsigned`) and are not
+     included as PDFs in the ZIP.
+
+## Agent preparation & PDF access
+
+Agents with scoped Bearer tokens (`r4f_...`) can automate batch preparation while signing remains human-only:
+
+- `POST /api/batch/batches` and `PATCH /api/batch/batches/:id` (`batch:prepare`): create and rename unlocked batches (`via: "api-token"` in `audit_log`).
+- `POST /api/batch/batches/:id/documents` (`batch:prepare`): upload PDFs and receive auto-detected `placement`.
+- `PUT /api/batch/batches/:id/placement` and `PUT /api/batch/batches/:id/documents/:id/placement` (`batch:prepare`): set or adjust batch and per-document signature/date placement (including `placement.date.page` / `placement.date.anchor` for cross-page dates). Refused once signed or completed.
+- `GET /api/batch/batches/:id/documents/:id/original.pdf` and `preview.pdf` (`batch:read`, `bot:read`, or `batch:prepare`): inspect originals or rendered previews (shows `DRAFT` when serials are enabled, never consumes a serial).
+- `GET /api/batch/batches/:id/documents/:id/signed.pdf` and `GET /api/batch/batches/:id/download.zip` (`batch:download`, `batch:read`, or `bot:read`): retrieve signed outputs.
+- Signing (`sign`), `skip`, `signature`, `complete`, and `deliver` remain strictly human-only (`403 human_session_required` for Bearer tokens).
 
 The manifest columns are: position, serial, status, note, original filename, original SHA-256, signed filename, signed SHA-256, signer, and signed-at in UTC. A serial voided because stamping failed is listed in `voided_serials` and is never reused; tap Sign again and the letter gets the next number.
 

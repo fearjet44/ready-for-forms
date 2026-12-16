@@ -1,4 +1,4 @@
-import { signedFilename } from './pdf.js';
+import { signedFilename, uniqueZipFilename } from './pdf.js';
 
 export const MANIFEST_COLUMNS = [
   'position',
@@ -28,12 +28,14 @@ const utc = (iso) => (iso ? new Date(iso).toISOString().replace(/\.\d{3}Z$/, 'Z'
  * documents are listed (status "unsigned") even though their PDFs are not in the ZIP.
  * `voided` maps document id to the serials voided for it (stamp failures, interrupted signing).
  */
-export function manifestCsv(documents, voided = new Map()) {
+export function manifestCsv(documents, voided = new Map(), { serialEnabled = true } = {}) {
+  const usedNames = new Set();
   const rows = documents.map((d) => {
     const signed = d.status === 'signed';
-    const serialVoided = signed && !d.serial;
+    const serialVoided = serialEnabled && signed && !d.serial;
     const manifestStatus = !signed ? 'unsigned' : serialVoided ? 'void' : 'signed';
     const manifestNote = !signed ? (d.status === 'skipped' ? 'skipped' : 'not signed') : serialVoided ? 'serial voided' : '';
+    const zipEntryName = signed ? uniqueZipFilename(usedNames, signedFilename(d.serial, d.filename, { serialEnabled })) : '';
     return [
       csvCell(d.position),
       csvCell(signed && d.serial ? d.serial : ''),
@@ -41,7 +43,7 @@ export function manifestCsv(documents, voided = new Map()) {
       csvCell(manifestNote),
       csvCell(d.filename, { text: true }),
       csvCell(d.originalSha256),
-      csvCell(signed ? signedFilename(d.serial, d.filename) : '', { text: true }),
+      csvCell(zipEntryName, { text: true }),
       csvCell(signed ? d.signedSha256 : ''),
       csvCell(signed ? d.signerName : '', { text: true }),
       csvCell(signed ? utc(d.signedAt) : ''),

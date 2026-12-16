@@ -1,6 +1,6 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import {
-  DEFAULT_AGENT_READ_SCOPES,
+  DEFAULT_AGENT_SCOPES,
   formatAdminApiError,
   formatInviteStatus,
   formatUserMfaBadges,
@@ -172,7 +172,7 @@ async function refreshAll() {
       Array.isArray(tParsed.data?.tokens) &&
       Array.isArray(tParsed.data?.scopes);
     if (tokensOk) {
-      renderTokenScopes(tParsed.data.scopes);
+      renderTokenScopes(tParsed.data.scopes, tParsed.data.defaultScopes || DEFAULT_AGENT_SCOPES);
       renderTokens(tParsed.data.tokens);
     } else {
       errors.push(`API tokens: ${formatAdminApiError(tParsed, 'Could not load API tokens')}`);
@@ -195,7 +195,7 @@ async function refreshAll() {
       Array.isArray(iParsed.data?.invites) &&
       Array.isArray(iParsed.data?.scopes);
     if (invitesOk) {
-      renderInviteScopes(iParsed.data.scopes, iParsed.data.defaultScopes || DEFAULT_AGENT_READ_SCOPES);
+      renderInviteScopes(iParsed.data.scopes, iParsed.data.defaultScopes || DEFAULT_AGENT_SCOPES);
       renderInvites(iParsed.data.invites);
     } else {
       errors.push(`Agent invites: ${formatAdminApiError(iParsed, 'Could not load agent invites')}`);
@@ -358,7 +358,7 @@ async function postUserAction(id, action, payload, okMessage, { announce = true 
   }
 }
 
-function renderTokenScopes(scopes) {
+function renderTokenScopes(scopes, defaults = DEFAULT_AGENT_SCOPES) {
   if (scopesRendered) return;
   scopesRendered = true;
   const wrap = $('tScopes');
@@ -368,6 +368,8 @@ function renderTokenScopes(scopes) {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.value = s;
+    cb.defaultChecked = defaults.includes(s);
+    cb.checked = cb.defaultChecked;
     const span = document.createElement('span');
     span.textContent = s;
     lbl.append(cb, span);
@@ -391,7 +393,7 @@ function renderTokenUsers(users) {
   }
 }
 
-function renderInviteScopes(scopes, defaults = DEFAULT_AGENT_READ_SCOPES) {
+function renderInviteScopes(scopes, defaults = DEFAULT_AGENT_SCOPES) {
   if (inviteScopesRendered) return;
   inviteScopesRendered = true;
   const wrap = $('invScopes');
@@ -401,7 +403,8 @@ function renderInviteScopes(scopes, defaults = DEFAULT_AGENT_READ_SCOPES) {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.value = s;
-    cb.checked = defaults.includes(s);
+    cb.defaultChecked = defaults.includes(s);
+    cb.checked = cb.defaultChecked;
     const span = document.createElement('span');
     span.textContent = s;
     lbl.append(cb, span);
@@ -725,7 +728,6 @@ $('quickAgentPromptBtn').addEventListener('click', async () => {
     const uid = Number($('invUser').value);
     await generateAgentInvite({
       label: 'Owner AI Agent',
-      scopes: [...DEFAULT_AGENT_READ_SCOPES],
       ttlMinutes: 15,
       ...(Number.isInteger(uid) && uid > 0 ? { userId: uid } : {}),
     });

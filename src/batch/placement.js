@@ -27,6 +27,21 @@ function normalizeRect(r, label, minSize) {
   return { x, y, w, h };
 }
 
+function normalizeDatePlacement(d) {
+  const rect = normalizeRect(d, 'placement.date', MIN_DATE_BOX);
+  const out = { ...rect };
+  if (d.page !== undefined && d.page !== null) {
+    if (!Number.isInteger(d.page) || d.page < 0 || d.page > 9999) throw bad('placement.date.page must be a page index');
+    out.page = d.page;
+    const anchor = d.anchor ?? 'start';
+    if (!ANCHORS.includes(anchor)) throw bad('placement.date.anchor must be "start" or "end"');
+    out.anchor = anchor;
+  } else if (d.anchor !== undefined && d.anchor !== null) {
+    throw bad('placement.date.anchor requires placement.date.page');
+  }
+  return out;
+}
+
 /** Validate and canonicalize a placement (rounded to 4 decimals, clamped onto the page). */
 export function normalizePlacement(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) throw bad('placement must be an object');
@@ -34,11 +49,15 @@ export function normalizePlacement(p) {
   if (!Number.isInteger(p.page) || p.page < 0 || p.page > 9999) throw bad('placement.page must be a page index');
   const box = normalizeRect(p, 'placement', MIN_BOX);
   const out = { page: p.page, anchor: p.anchor, ...box };
-  if (p.date != null) out.date = normalizeRect(p.date, 'placement.date', MIN_DATE_BOX);
+  if (p.date != null) out.date = normalizeDatePlacement(p.date);
   return out;
 }
 
-const sameRect = (a, b) => Boolean(a && b) && ['x', 'y', 'w', 'h'].every((k) => a[k] === b[k]);
+const sameRect = (a, b) =>
+  Boolean(a && b) &&
+  ['x', 'y', 'w', 'h'].every((k) => a[k] === b[k]) &&
+  (a.page ?? null) === (b.page ?? null) &&
+  (a.anchor ?? null) === (b.anchor ?? null);
 
 export const samePlacement = (a, b) =>
   Boolean(a && b) &&
@@ -54,6 +73,14 @@ export function anchorFor(pageIndex, pageCount) {
 export function resolvePageIndex(placement, pageCount) {
   const last = Math.max(pageCount - 1, 0);
   return placement.anchor === 'end' ? Math.max(last - placement.page, 0) : Math.min(placement.page, last);
+}
+
+/** 0-based page the companion date box lands on (defaults to the signature page). */
+export function resolveDatePageIndex(placement, pageCount) {
+  if (placement?.date?.page != null) {
+    return resolvePageIndex({ page: placement.date.page, anchor: placement.date.anchor || 'start' }, pageCount);
+  }
+  return resolvePageIndex(placement, pageCount);
 }
 
 /**

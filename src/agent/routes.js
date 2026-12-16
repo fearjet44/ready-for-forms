@@ -1,4 +1,4 @@
-import { API_TOKEN_SCOPES, DEFAULT_AGENT_READ_SCOPES } from '../auth/crypto.js';
+import { API_TOKEN_SCOPES, DEFAULT_AGENT_SCOPES } from '../auth/crypto.js';
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { json } from '../http.js';
 
@@ -26,7 +26,7 @@ export function agentRoutes({ config, repo, agentService, requireAuth, limited, 
         return json(200, {
           invites: await agentService.listInvites(),
           scopes: API_TOKEN_SCOPES,
-          defaultScopes: DEFAULT_AGENT_READ_SCOPES,
+          defaultScopes: DEFAULT_AGENT_SCOPES,
         });
       }),
     ],

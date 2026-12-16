@@ -9,7 +9,8 @@ const route = (pattern) => new RegExp(`^/api/batch${pattern}$`);
 
 /**
  * /api/batch/* routes gated by unified user sessions (Cookie + CSRF header) or scoped API tokens.
- * Human signing, placement, skip, signature draw/select, and download routes never accept Bearer tokens.
+ * Agents with scoped Bearer tokens may inspect batches/PDFs, set placements, and rename unlocked
+ * batches; human signing, skip, signature selection, and batch completion never accept Bearer tokens.
  */
 export function batchRoutes({ config, service, requireAuth, authService }) {
   const b = config.batch;
@@ -18,10 +19,13 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
   const humanRead = (fn) => requireAuth({ allowToken: false })(fn);
   const humanEdit = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false, allowLegacyBatch: true })(fn);
   const batchRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:read', 'bot:read'] })(fn);
+  const batchPdfRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:read', 'bot:read', 'batch:prepare'] })(fn);
+  const batchDownload = (fn) => requireAuth({ allowToken: true, tokenScopes: ['batch:download', 'batch:read', 'bot:read'] })(fn);
   const batchPrepare = (fn) =>
     requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: true, tokenScopes: ['batch:prepare'], allowLegacyBatch: true })(fn);
 
   const ok = (data) => json(200, data);
+  const viaOf = (auth) => (auth?.type === 'token' ? 'api-token' : null);
 
   return [
     [
@@ -37,6 +41,8 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
           signingIntent: BATCH_SIGNING_INTENT,
           ...(auth
             ? {
+                defaultKind: b.defaultKind || 'generic',
+                defaultSerialEnabled: b.serialEnabled !== false,
                 defaultSerialScope: b.serialScope || 'DA',
                 defaultSerialPrefix: b.serialPrefix || 'DA-',
               }
@@ -50,16 +56,39 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
     ['GET', route(`/signers/${ID}/signature\\.png`), humanRead(async (_c, [id]) => file(await service.signerSignature(Number(id)), 'signature.png', { type: 'image/png' }))],
 
     ['GET', route('/batches'), batchRead(async () => ok({ batches: await service.listBatches() }))],
-    ['POST', route('/batches'), batchPrepare(async ({ body, auth }) => json(201, { batch: await service.createBatch({ timezone: body.timezone, serialScope: body.serialScope, serialPrefix: body.serialPrefix, actorUserId: auth.user.id }) }))],
+    [
+      'POST',
+      route('/batches'),
+      batchPrepare(async ({ body, auth }) =>
+        json(201, {
+          batch: await service.createBatch({
+            name: body?.name,
+            kind: body?.kind,
+            serialEnabled: body?.serialEnabled,
+            timezone: body?.timezone,
+            serialScope: body?.serialScope,
+            serialPrefix: body?.serialPrefix,
+            actorUserId: auth.user.id,
+            via: viaOf(auth),
+          }),
+        }),
+      ),
+    ],
     ['GET', route(`/batches/${ID}`), batchRead(async (_c, [id]) => ok(await service.getBatch(Number(id))))],
+    [
+      'PATCH',
+      route(`/batches/${ID}`),
+      batchPrepare(async ({ body, auth }, [id]) => ok({ batch: await service.renameBatch(Number(id), body?.name, { actorUserId: auth.user.id, via: viaOf(auth) }) })),
+    ],
     [
       'POST',
       route(`/batches/${ID}/documents`),
       batchPrepare(async ({ req, url, auth }, [id]) => {
         const filename = url.searchParams.get('name') || '';
+        const via = viaOf(auth);
         const declared = Number(req.headers['content-length'] || 0);
         const tooLarge = async (size) => {
-          await service.rejectOversize(Number(id), size, { actorUserId: auth.user.id });
+          await service.rejectOversize(Number(id), size, { actorUserId: auth.user.id, via });
           return json(413, { error: `"${filename}" is larger than ${megabytes(b.maxFileBytes)} MB.`, code: 'too_large' }, { Connection: 'close' });
         };
         if (declared > b.maxFileBytes) return tooLarge(declared);
@@ -70,17 +99,17 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
           if (err.status === 413) return tooLarge(b.maxFileBytes + 1);
           throw err;
         }
-        return json(201, { document: await service.upload(Number(id), { filename, bytes, actorUserId: auth.user.id }) });
+        return json(201, { document: await service.upload(Number(id), { filename, bytes, actorUserId: auth.user.id, via }) });
       }),
       { raw: true },
     ],
     ['PUT', route(`/batches/${ID}/signature`), humanEdit(async ({ body, auth }, [id]) => ok({ batch: await service.setSignature(Number(id), { ...body, actorUserId: auth.user.id }) }))],
     ['GET', route(`/batches/${ID}/signature\\.png`), humanRead(async (_c, [id]) => file(await service.batchSignature(Number(id)), 'signature.png', { type: 'image/png' }))],
-    ['PUT', route(`/batches/${ID}/placement`), humanEdit(async ({ body, auth }, [id]) => ok({ batch: await service.setPlacement(Number(id), body.placement, { actorUserId: auth.user.id }) }))],
+    ['PUT', route(`/batches/${ID}/placement`), batchPrepare(async ({ body, auth }, [id]) => ok({ batch: await service.setPlacement(Number(id), body.placement, { actorUserId: auth.user.id, via: viaOf(auth) }) }))],
     [
       'GET',
       route(`/batches/${ID}/documents/${ID}/original\\.pdf`),
-      humanRead(async (_c, [id, docId]) => {
+      batchPdfRead(async (_c, [id, docId]) => {
         const { doc, pdf } = await service.original(Number(id), Number(docId));
         return file(pdf, doc.filename);
       }),
@@ -88,23 +117,25 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
     [
       'GET',
       route(`/batches/${ID}/documents/${ID}/preview\\.pdf`),
-      humanRead(async (_c, [id, docId]) => {
-        const { doc, pdf } = await service.preview(Number(id), Number(docId));
-        return file(pdf, doc.serial ? signedFilename(doc.serial, doc.filename) : `DRAFT_${doc.filename}`);
+      batchPdfRead(async (_c, [id, docId]) => {
+        const { pdf, filename } = await service.preview(Number(id), Number(docId));
+        return file(pdf, filename);
       }),
     ],
     [
       'GET',
       route(`/batches/${ID}/documents/${ID}/signed\\.pdf`),
-      humanRead(async ({ url, auth }, [id, docId]) => {
-        const { pdf, filename } = await service.signedCopy(Number(id), Number(docId), { actorUserId: auth.user.id });
+      batchDownload(async ({ url, auth }, [id, docId]) => {
+        const { pdf, filename } = await service.signedCopy(Number(id), Number(docId), { actorUserId: auth.user.id, via: viaOf(auth) });
         return file(pdf, filename, { disposition: url.searchParams.has('download') ? 'attachment' : 'inline' });
       }),
     ],
     [
       'PUT',
       route(`/batches/${ID}/documents/${ID}/placement`),
-      humanEdit(async ({ body, auth }, [id, docId]) => ok({ document: await service.setDocumentPlacement(Number(id), Number(docId), body.placement ?? null, { actorUserId: auth.user.id }) })),
+      batchPrepare(async ({ body, auth }, [id, docId]) =>
+        ok({ document: await service.setDocumentPlacement(Number(id), Number(docId), body.placement ?? null, { actorUserId: auth.user.id, via: viaOf(auth) }) }),
+      ),
     ],
     ['POST', route(`/batches/${ID}/documents/${ID}/skip`), humanEdit(async ({ auth }, [id, docId]) => ok({ document: await service.skip(Number(id), Number(docId), { actorUserId: auth.user.id }) }))],
     [
@@ -152,8 +183,8 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
     [
       'GET',
       route(`/batches/${ID}/download\\.zip`),
-      humanRead(async ({ auth }, [id]) => {
-        const { filename, chunks } = await service.zip(Number(id), { actorUserId: auth.user.id });
+      batchDownload(async ({ auth }, [id]) => {
+        const { filename, chunks } = await service.zip(Number(id), { actorUserId: auth.user.id, via: viaOf(auth) });
         return { ...file(Buffer.alloc(0), filename, { type: 'application/zip', disposition: 'attachment' }), body: chunks };
       }),
     ],

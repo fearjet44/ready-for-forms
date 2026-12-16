@@ -2,7 +2,7 @@ import {
   agentInvitePrefix,
   API_TOKEN_SCOPES,
   apiTokenPrefix,
-  DEFAULT_AGENT_READ_SCOPES,
+  DEFAULT_AGENT_SCOPES,
   generateAgentInviteCode,
   generateApiToken,
   hashToken,
@@ -57,7 +57,15 @@ export function createAgentService({ repo, clock = () => new Date() }) {
       throw httpError(400, 'Invite label must be 1–80 characters', 'invalid_label');
     }
 
-    const chosenScopes = scopes == null ? [...DEFAULT_AGENT_READ_SCOPES] : scopes;
+    const targetId = Number(userId ?? actorUserId);
+    const targetUser = Number.isInteger(targetId) && targetId > 0 ? await repo.getUser(targetId) : null;
+    if (!targetUser) throw httpError(404, 'User not found', 'not_found');
+    if (!targetUser.active) throw httpError(409, 'Cannot create an invite for an inactive user', 'inactive_user');
+
+    const defaultForUser = PREPARE_ROLES.includes(targetUser.role)
+      ? [...DEFAULT_AGENT_SCOPES]
+      : DEFAULT_AGENT_SCOPES.filter((s) => s !== 'batch:prepare');
+    const chosenScopes = scopes == null ? defaultForUser : scopes;
     if (!Array.isArray(chosenScopes) || chosenScopes.length === 0) {
       throw httpError(400, 'Select at least one scope', 'invalid_scopes');
     }
@@ -67,6 +75,9 @@ export function createAgentService({ repo, clock = () => new Date() }) {
       if (!API_TOKEN_SCOPES.includes(s)) {
         throw httpError(400, `Invalid token scope "${s}"`, 'invalid_scopes');
       }
+    }
+    if (uniqueScopes.includes('batch:prepare') && !PREPARE_ROLES.includes(targetUser.role)) {
+      throw httpError(400, 'batch:prepare invites require an admin, pilot, or mechanic user', 'invalid_target_role');
     }
 
     const ttl = Number(ttlMinutes);
@@ -81,14 +92,6 @@ export function createAgentService({ repo, clock = () => new Date() }) {
         throw httpError(400, 'tokenExpiresInDays must be an integer between 1 and 3650', 'invalid_expiry');
       }
       cleanTokenDays = days;
-    }
-
-    const targetId = Number(userId ?? actorUserId);
-    const targetUser = Number.isInteger(targetId) && targetId > 0 ? await repo.getUser(targetId) : null;
-    if (!targetUser) throw httpError(404, 'User not found', 'not_found');
-    if (!targetUser.active) throw httpError(409, 'Cannot create an invite for an inactive user', 'inactive_user');
-    if (uniqueScopes.includes('batch:prepare') && !PREPARE_ROLES.includes(targetUser.role)) {
-      throw httpError(400, 'batch:prepare invites require an admin, pilot, or mechanic user', 'invalid_target_role');
     }
 
     const now = clock();
@@ -234,7 +237,9 @@ export function createAgentService({ repo, clock = () => new Date() }) {
         write_forms: scopes.includes('forms:write'),
         read_batches: hasBatchRead,
         prepare_batches: scopes.includes('batch:prepare'),
-        download_batch_pdfs: scopes.includes('batch:download'),
+        place_batches: scopes.includes('batch:prepare'),
+        preview_batches: hasBatchRead || scopes.includes('batch:prepare'),
+        download_batch_pdfs: scopes.includes('batch:download') || hasBatchRead,
         can_sign: false,
         can_approve: false,
         can_void: false,

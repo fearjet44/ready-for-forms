@@ -2,6 +2,8 @@ import * as pdfjs from '/vendor/pdfjs/legacy/build/pdf.min.mjs';
 import { CSRF_HEADERS, redirectToLogin, renderNav, requireAuth } from '/auth.js';
 import { drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
+  dateOnPage,
+  datePageOf,
   DEFAULT_PLACEMENT,
   moveBox,
   nextIndex,
@@ -24,6 +26,8 @@ const state = {
   user: null,
   batchPinVerified: false,
   signingIntent: '',
+  defaultKind: 'generic',
+  defaultSerialEnabled: true,
   defaultSerialPrefix: 'DA-',
   perLetterPin: false,
   batch: null,
@@ -103,6 +107,10 @@ function show(name) {
 
 // ---------- Home ----------
 
+function batchLabel(b) {
+  return b?.name || `Batch ${b?.id}`;
+}
+
 async function showHome() {
   show('home');
   const { batches } = await apiJson('GET', '/api/batch/batches');
@@ -117,7 +125,7 @@ async function showHome() {
     a.className = 'card';
     a.href = `#/b/${b.id}`;
     a.append(
-      Object.assign(document.createElement('h2'), { textContent: `Batch ${b.id}` }),
+      Object.assign(document.createElement('h2'), { textContent: batchLabel(b) }),
       Object.assign(document.createElement('div'), { className: 'meta', textContent: batchSummary(b) }),
     );
     list.append(a);
@@ -125,15 +133,26 @@ async function showHome() {
 }
 
 const batchSummary = (b) =>
-  `${b.counts.total} documents · ${b.counts.signed} signed · ${b.counts.skipped} skipped${b.signerName ? ` · ${b.signerName}` : ''}${b.completedAt ? ' · completed' : ''}`;
+  `${b.serialEnabled === false ? 'No serial' : b.serialScope || 'Serial'} · ${b.counts.total} documents · ${b.counts.signed} signed · ${b.counts.skipped} skipped${b.signerName ? ` · ${b.signerName}` : ''}${b.completedAt ? ' · completed' : ''}`;
+
+function syncSerialPrefixField() {
+  const on = $('batchSerialEnabled')?.checked !== false;
+  if ($('batchSerialPrefixField')) $('batchSerialPrefixField').hidden = !on;
+  if ($('batchSerialPrefix')) $('batchSerialPrefix').disabled = !on;
+}
+$('batchSerialEnabled')?.addEventListener('change', syncSerialPrefixField);
 
 $('newBatch').addEventListener('click', async () => {
   $('newBatch').disabled = true;
   try {
-    const serialPrefix = $('batchSerialPrefix')?.value?.trim() || state.defaultSerialPrefix;
+    const name = $('batchName')?.value?.trim() || null;
+    const kind = $('batchKind')?.value || state.defaultKind;
+    const serialEnabled = $('batchSerialEnabled') ? $('batchSerialEnabled').checked : state.defaultSerialEnabled;
+    const serialPrefix = serialEnabled ? $('batchSerialPrefix')?.value?.trim() || state.defaultSerialPrefix : undefined;
     const { batch } = await apiJson('POST', '/api/batch/batches', {
-      json: { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, serialPrefix },
+      json: { name, kind, serialEnabled, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(serialPrefix ? { serialPrefix } : {}) },
     });
+    if ($('batchName')) $('batchName').value = '';
     location.hash = `#/b/${batch.id}`;
   } catch (err) {
     fail(err);
@@ -144,6 +163,15 @@ $('newBatch').addEventListener('click', async () => {
 
 // ---------- Setup ----------
 
+function updateSetupHeading(batch) {
+  const label = batchLabel(batch);
+  const scopeTag = batch.serialEnabled === false ? 'No serial' : batch.serialScope || '';
+  $('setupTitle').textContent = label;
+  $('setupHeading').textContent = scopeTag ? `${label} · ${scopeTag}` : label;
+  if ($('setupBatchName')) $('setupBatchName').value = batch.name || '';
+  if ($('setupRenameRow')) $('setupRenameRow').hidden = Boolean(batch.completedAt);
+}
+
 async function showSetup(id) {
   show('setup');
   msg($('setupMsg'), '');
@@ -152,8 +180,7 @@ async function showSetup(id) {
   const { batch, documents } = await apiJson('GET', `/api/batch/batches/${id}`);
   state.batch = batch;
   state.documents = documents;
-  $('setupTitle').textContent = `Batch ${id}`;
-  $('setupHeading').textContent = batch.serialScope ? `Batch ${id} · ${batch.serialScope}` : `Batch ${id}`;
+  updateSetupHeading(batch);
   renderFiles();
   await loadProfiles();
   if (batch.signerName) $('signerName').value = batch.signerName;
@@ -166,6 +193,23 @@ async function showSetup(id) {
   zip.href = `/api/batch/batches/${id}/download.zip`;
 }
 
+$('saveBatchName')?.addEventListener('click', async () => {
+  if (!state.batch || state.batch.completedAt) return;
+  $('saveBatchName').disabled = true;
+  try {
+    const { batch } = await apiJson('PATCH', `/api/batch/batches/${state.batch.id}`, {
+      json: { name: $('setupBatchName')?.value ?? '' },
+    });
+    state.batch = batch;
+    updateSetupHeading(batch);
+    msg($('setupMsg'), batch.name ? `Renamed batch to "${batch.name}".` : `Cleared custom name (showing Batch ${batch.id}).`, 'ok');
+  } catch (err) {
+    if (!err.locked) msg($('setupMsg'), err.message);
+  } finally {
+    $('saveBatchName').disabled = false;
+  }
+});
+
 function renderFiles() {
   const ul = $('files');
   ul.replaceChildren();
@@ -175,7 +219,7 @@ function renderFiles() {
     name.textContent = d.filename;
     const meta = document.createElement('span');
     meta.className = 'meta';
-    meta.textContent = d.status === 'signed' ? d.serial : d.status === 'skipped' ? 'skipped' : `${d.pageCount} page${d.pageCount === 1 ? '' : 's'}`;
+    meta.textContent = d.status === 'signed' ? d.serial || 'signed' : d.status === 'skipped' ? 'skipped' : `${d.pageCount} page${d.pageCount === 1 ? '' : 's'}`;
     li.append(name, meta);
     ul.append(li);
   }
@@ -467,7 +511,7 @@ async function openDoc(index) {
   $('progress').textContent = progressText(index, state.documents.length);
   $('qName').textContent = state.doc.filename;
   const badge = $('qStatus');
-  badge.textContent = state.doc.status === 'signed' ? state.doc.serial : state.doc.status === 'skipped' ? 'Skipped' : 'To sign';
+  badge.textContent = state.doc.status === 'signed' ? state.doc.serial || 'Signed' : state.doc.status === 'skipped' ? 'Skipped' : 'To sign';
   badge.className = state.doc.status === 'signed' ? 'badge' : 'badge';
   setPressed();
   positionBox();
@@ -486,6 +530,8 @@ function updateQueueButtons() {
   const doc = state.doc;
   const signed = doc.status === 'signed';
   const done = showDoneButton(state.documents, state.index);
+  const sigPg = pageOf(state.box, state.pageCount);
+  const datePg = datePageOf(state.box, state.pageCount);
   $('sign').hidden = done;
   $('sign').disabled = signed || state.busy;
   $('sign').textContent = signed ? 'Signed' : 'Sign';
@@ -498,9 +544,18 @@ function updateQueueButtons() {
   $('pagePrev').disabled = state.pageIndex <= 0;
   $('pageNext').disabled = state.pageIndex >= state.pageCount - 1;
   $('pageLabel').textContent = `Page ${state.pageIndex + 1} of ${state.pageCount}`;
+  if ($('moveDateHere')) {
+    $('moveDateHere').hidden = signed || state.pageCount <= 1;
+    $('moveDateHere').disabled = signed || state.busy;
+  }
+  if ($('pagePlacementHint')) {
+    const split = !signed && state.pageCount > 1 && sigPg !== datePg;
+    $('pagePlacementHint').hidden = !split;
+    if (split) $('pagePlacementHint').textContent = `Sig p.${sigPg + 1} · Date p.${datePg + 1}`;
+  }
   $('applyAll').disabled = signed;
   $('onlyThis').disabled = signed;
-  $('serialBadge').hidden = signed || state.pageIndex !== 0;
+  $('serialBadge').hidden = signed || state.pageIndex !== 0 || state.batch.serialEnabled === false;
   $('serialBadge').textContent = 'SERIAL NO. DRAFT';
 }
 
@@ -554,16 +609,20 @@ async function renderCurrent() {
 }
 
 function positionBox() {
-  const editable = state.doc.status !== 'signed' && pageOf(state.box, state.pageCount) === state.pageIndex;
+  const editable = state.doc.status !== 'signed';
+  const sigOnPage = editable && pageOf(state.box, state.pageCount) === state.pageIndex;
+  const dateOnPageFlag = editable && datePageOf(state.box, state.pageCount) === state.pageIndex && (Boolean(state.box.date) || sigOnPage);
   const el = $('box');
   const dateEl = $('boxDate');
-  el.hidden = !editable;
-  dateEl.hidden = !editable;
-  if (!editable) return;
-  el.style.left = `${state.box.x * 100}%`;
-  el.style.top = `${state.box.y * 100}%`;
-  el.style.width = `${state.box.w * 100}%`;
-  el.style.height = `${state.box.h * 100}%`;
+  el.hidden = !sigOnPage;
+  dateEl.hidden = !dateOnPageFlag;
+  if (sigOnPage) {
+    el.style.left = `${state.box.x * 100}%`;
+    el.style.top = `${state.box.y * 100}%`;
+    el.style.width = `${state.box.w * 100}%`;
+    el.style.height = `${state.box.h * 100}%`;
+  }
+  if (!dateOnPageFlag) return;
   if (state.box.date) {
     dateEl.className = 'sigdate';
     dateEl.style.left = `${state.box.date.x * 100}%`;
@@ -652,19 +711,23 @@ $('sheet').addEventListener('pointerup', async (e) => {
 async function gotoPage(index) {
   if (index < 0 || index >= state.pageCount || index === state.pageIndex) return;
   state.pageIndex = index;
-  if (state.doc.status !== 'signed') {
-    state.box = placementOnPage(state.box, index, state.pageCount);
-    positionBox();
-    try {
-      await persistBox();
-    } catch (err) {
-      msg($('qMsg'), err.message);
-    }
-  }
+  positionBox();
+  updateQueueButtons();
   await renderCurrent();
 }
 $('pagePrev').addEventListener('click', () => gotoPage(state.pageIndex - 1));
 $('pageNext').addEventListener('click', () => gotoPage(state.pageIndex + 1));
+$('moveDateHere')?.addEventListener('click', async () => {
+  if (state.doc.status === 'signed') return;
+  state.box = dateOnPage(state.box, state.pageIndex, state.pageCount);
+  positionBox();
+  updateQueueButtons();
+  try {
+    await persistBox();
+  } catch (err) {
+    msg($('qMsg'), err.message);
+  }
+});
 
 function setScope(all) {
   if (state.doc.status === 'signed' || state.applyAll === all) return;
@@ -723,7 +786,8 @@ async function sign() {
     if (n >= 0) go(n);
     else {
       await openDoc(state.index);
-      msg($('qMsg'), `Signed ${out.document.serial}. That's the last letter — tap Done to return to the menu, or download the ZIP.`, 'ok');
+      const signedLabel = out.document.serial ? `Signed ${out.document.serial}.` : 'Signed.';
+      msg($('qMsg'), `${signedLabel} That's the last letter — tap Done to return to the menu, or download the ZIP.`, 'ok');
       $('qZip').hidden = false;
     }
   } catch (err) {
@@ -867,10 +931,15 @@ window.addEventListener('resize', () => {
     state.user = session.user || user;
     state.batchPinVerified = Boolean(session.batchPinVerified);
     state.signingIntent = session.signingIntent || '';
+    state.defaultKind = session.defaultKind || 'generic';
+    state.defaultSerialEnabled = session.defaultSerialEnabled !== false;
     state.defaultSerialPrefix = session.defaultSerialPrefix || 'DA-';
+    if ($('batchKind')) $('batchKind').value = state.defaultKind;
+    if ($('batchSerialEnabled')) $('batchSerialEnabled').checked = state.defaultSerialEnabled;
     if ($('batchSerialPrefix') && !$('batchSerialPrefix').value.trim()) {
       $('batchSerialPrefix').value = state.defaultSerialPrefix;
     }
+    syncSerialPrefixField();
     route();
   } catch (err) {
     if (!err.locked) msg($('setupMsg'), 'Cannot reach the server – check the connection and try again.');

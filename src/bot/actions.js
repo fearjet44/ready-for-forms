@@ -15,7 +15,8 @@ const PDF_MAGIC = Buffer.from('%PDF-');
  */
 export function createBotActions({ repo, service }) {
   return Object.freeze({
-    createBatch: ({ timezone, actorUserId }) => service.createBatch({ timezone, actorUserId, via: BOT_VIA }),
+    createBatch: ({ name, kind, serialEnabled, serialScope, serialPrefix, timezone, actorUserId }) =>
+      service.createBatch({ name, kind, serialEnabled, serialScope, serialPrefix, timezone, actorUserId, via: BOT_VIA }),
 
     /** Upload into a "pending" batch: nothing in it is signing or signed yet. */
     async uploadDocument(batchId, { filename, bytes, actorUserId }) {

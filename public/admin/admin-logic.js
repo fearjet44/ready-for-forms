@@ -136,6 +136,15 @@ export function formatAdminApiError(parsed, fallback = 'Request failed') {
   return `${fallback} (HTTP ${status})`;
 }
 
+export const DEFAULT_AGENT_SCOPES = Object.freeze([
+  'bot:read',
+  'batch:read',
+  'batch:prepare',
+  'batch:download',
+  'records:read',
+  'forms:read',
+  'forms:write',
+]);
 export const DEFAULT_AGENT_READ_SCOPES = Object.freeze(['records:read', 'forms:read', 'batch:read', 'bot:read']);
 
 /**

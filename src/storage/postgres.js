@@ -2596,15 +2596,41 @@ export class PostgresRepository {
 
   // Batch signing: batches
 
-  async createBatch({ serialScope, timezone = 'UTC', createdBy = null, via = null }) {
-    const scope = normalizeScope(serialScope);
+  async createBatch({ kind = 'generic', name = null, serialEnabled = true, serialScope = '', timezone = 'UTC', createdBy = null, via = null }) {
+    const cleanKind = String(kind || 'generic').trim().toLowerCase();
+    const useSerial = Boolean(serialEnabled);
+    const scope = useSerial ? normalizeScope(serialScope) : '';
+    const cleanName = name == null || String(name).trim() === '' ? null : String(name).trim();
     return this.tx(async (c) => {
       const { rows } = await c.query(
-        'INSERT INTO batches (serial_scope, timezone, created_by) VALUES ($1, $2, $3) RETURNING id',
-        [scope, timezone, createdBy],
+        'INSERT INTO batches (kind, name, serial_enabled, serial_scope, timezone, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+        [cleanKind, cleanName, useSerial, scope, timezone, createdBy],
       );
       const id = Number(rows[0].id);
-      await insertAudit(c, { actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope, ...(via ? { via } : {}) } });
+      await insertAudit(c, {
+        actorUserId: createdBy,
+        action: 'batch.create',
+        entityType: 'batch',
+        entityId: id,
+        details: { kind: cleanKind, name: cleanName, serialEnabled: useSerial, serialScope: useSerial ? scope : null, ...(via ? { via } : {}) },
+      });
+      return batchIn(c, id);
+    });
+  }
+
+  async renameBatch(id, name, { actorUserId = null, via = null } = {}) {
+    const cleanName = name == null || String(name).trim() === '' ? null : String(name).trim();
+    return this.tx(async (c) => {
+      const { rows } = await c.query('SELECT name FROM batches WHERE id = $1 FOR UPDATE', [id]);
+      if (!rows.length) throw notFound('Batch', id);
+      await c.query('UPDATE batches SET name = $2, updated_at = now() WHERE id = $1', [id, cleanName]);
+      await insertAudit(c, {
+        actorUserId,
+        action: 'batch.rename',
+        entityType: 'batch',
+        entityId: id,
+        details: { previousName: rows[0].name ?? null, name: cleanName, ...(via ? { via } : {}) },
+      });
       return batchIn(c, id);
     });
   }
@@ -2644,11 +2670,11 @@ export class PostgresRepository {
     });
   }
 
-  async setBatchPlacement(id, placement, { actorUserId = null } = {}) {
+  async setBatchPlacement(id, placement, { actorUserId = null, via = null } = {}) {
     return this.tx(async (c) => {
       const { rowCount } = await c.query('UPDATE batches SET placement = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(placement)]);
       if (!rowCount) throw notFound('Batch', id);
-      await insertAudit(c, { actorUserId, action: 'batch.placement', entityType: 'batch', entityId: id, details: { placement } });
+      await insertAudit(c, { actorUserId, action: 'batch.placement', entityType: 'batch', entityId: id, details: { placement, ...(via ? { via } : {}) } });
       return batchIn(c, id);
     });
   }
@@ -2741,14 +2767,14 @@ export class PostgresRepository {
     return toBuffer(rows[0]?.pdf);
   }
 
-  async setDocumentPlacement(id, placement, { actorUserId = null } = {}) {
+  async setDocumentPlacement(id, placement, { actorUserId = null, via = null } = {}) {
     return this.tx(async (c) => {
       const { rowCount } = await c.query(
         `UPDATE batch_documents SET placement = $2, updated_at = now() WHERE id = $1 AND status IN ('pending', 'skipped')`,
         [id, placement == null ? null : JSON.stringify(placement)],
       );
       if (!rowCount) throw await unchangeable(c, id);
-      await insertAudit(c, { actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement } });
+      await insertAudit(c, { actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement, ...(via ? { via } : {}) } });
       return docIn(c, id);
     });
   }
@@ -2769,9 +2795,10 @@ export class PostgresRepository {
     });
   }
 
-  async claimDocumentSerial({ documentId, scope, prefix = '', padding = 5, startNumber = 1, claimedAt, staleBefore, issuedBy = null }) {
-    const s = normalizeScope(scope);
-    const settings = validateScopeSettings({ prefix, padding, startNumber });
+  async claimDocumentSerial({ documentId, serialEnabled = true, scope, prefix = '', padding = 5, startNumber = 1, claimedAt, staleBefore, issuedBy = null }) {
+    const useSerial = Boolean(serialEnabled);
+    const s = useSerial ? normalizeScope(scope) : '';
+    const settings = useSerial ? validateScopeSettings({ prefix, padding, startNumber }) : null;
     return this.tx(async (c) => {
       // The row lock makes a double tap wait here, then see 'signing' or 'signed'.
       const { rows } = await c.query('SELECT status, claimed_at FROM batch_documents WHERE id = $1 FOR UPDATE', [documentId]);
@@ -2780,10 +2807,13 @@ export class PostgresRepository {
       if (status === 'signed') return { state: 'signed', document: await docIn(c, documentId) };
       if (status === 'signing') {
         if (new Date(claimed) > new Date(staleBefore)) return { state: 'busy', document: await docIn(c, documentId) };
-        await voidDocumentSerialsIn(c, documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
+        if (useSerial) await voidDocumentSerialsIn(c, documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
       }
-      await ensureScopeIn(c, s, settings, issuedBy);
-      const serial = await allocateIn(c, { scope: s, issuedBy, batchDocumentId: documentId });
+      let serial = null;
+      if (useSerial) {
+        await ensureScopeIn(c, s, settings, issuedBy);
+        serial = await allocateIn(c, { scope: s, issuedBy, batchDocumentId: documentId });
+      }
       await c.query(
         `UPDATE batch_documents SET status = 'signing', claimed_at = $2, last_error = NULL, updated_at = now() WHERE id = $1`,
         [documentId, claimedAt],
@@ -2794,7 +2824,7 @@ export class PostgresRepository {
 
   async completeDocumentSigning({
     documentId,
-    serialId,
+    serialId = null,
     signedPdf,
     signedSha256,
     signedAt,
@@ -2805,24 +2835,41 @@ export class PostgresRepository {
     actorUserId = null,
   }) {
     return this.tx(async (c) => {
-      // Bound to the serial this request was issued: if a stale claim was recovered meanwhile, this fails.
-      const { rowCount } = await c.query(
-        `UPDATE batch_documents SET status = 'signed', signed_pdf = $3, signed_sha256 = $4, signed_at = $5, signer_name = $6,
-           signature_sha256 = $7, signature_intent = $8, placement = $9, claimed_at = NULL, last_error = NULL, updated_at = now()
-         WHERE id = $1 AND status = 'signing'
-           AND EXISTS (SELECT 1 FROM serials WHERE id = $2 AND batch_document_id = $1 AND status = 'issued')`,
-        [
-          documentId,
-          serialId,
-          Buffer.from(signedPdf),
-          signedSha256,
-          signedAt,
-          signerName,
-          signatureSha256,
-          signatureIntent,
-          JSON.stringify(placement),
-        ],
-      );
+      // Bound to the serial when serials are enabled: if a stale claim was recovered meanwhile, this fails.
+      const { rowCount } =
+        serialId != null
+          ? await c.query(
+              `UPDATE batch_documents SET status = 'signed', signed_pdf = $3, signed_sha256 = $4, signed_at = $5, signer_name = $6,
+                 signature_sha256 = $7, signature_intent = $8, placement = $9, claimed_at = NULL, last_error = NULL, updated_at = now()
+               WHERE id = $1 AND status = 'signing'
+                 AND EXISTS (SELECT 1 FROM serials WHERE id = $2 AND batch_document_id = $1 AND status = 'issued')`,
+              [
+                documentId,
+                serialId,
+                Buffer.from(signedPdf),
+                signedSha256,
+                signedAt,
+                signerName,
+                signatureSha256,
+                signatureIntent,
+                JSON.stringify(placement),
+              ],
+            )
+          : await c.query(
+              `UPDATE batch_documents SET status = 'signed', signed_pdf = $2, signed_sha256 = $3, signed_at = $4, signer_name = $5,
+                 signature_sha256 = $6, signature_intent = $7, placement = $8, claimed_at = NULL, last_error = NULL, updated_at = now()
+               WHERE id = $1 AND status = 'signing'`,
+              [
+                documentId,
+                Buffer.from(signedPdf),
+                signedSha256,
+                signedAt,
+                signerName,
+                signatureSha256,
+                signatureIntent,
+                JSON.stringify(placement),
+              ],
+            );
       if (!rowCount) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
       const doc = await docIn(c, documentId);
       await insertAudit(c, {
@@ -2832,7 +2879,7 @@ export class PostgresRepository {
         entityId: documentId,
         details: {
           batchId: doc.batchId,
-          serial: doc.serial,
+          serial: doc.serial ?? null,
           originalSha256: doc.originalSha256,
           signedSha256,
           signatureSha256,
@@ -2844,9 +2891,9 @@ export class PostgresRepository {
     });
   }
 
-  async abandonDocumentSigning({ documentId, serialId, reason, actorUserId = null }) {
+  async abandonDocumentSigning({ documentId, serialId = null, reason, actorUserId = null }) {
     return this.tx(async (c) => {
-      const voided = await voidDocumentSerialsIn(c, documentId, reason, actorUserId, serialId);
+      const voided = serialId != null ? await voidDocumentSerialsIn(c, documentId, reason, actorUserId, serialId) : [];
       await c.query(
         `UPDATE batch_documents SET status = 'pending', claimed_at = NULL, last_error = $2, updated_at = now()
          WHERE id = $1 AND status = 'signing'`,

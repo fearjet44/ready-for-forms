@@ -17,14 +17,17 @@ export const tokenSha256 = (token) => crypto.createHash('sha256').update(String(
 const batchSummary = (b) => ({
   batchId: b.id,
   kind: b.kind,
+  name: b.name ?? null,
+  serialEnabled: b.serialEnabled !== false,
   serialScope: b.serialScope,
+  placement: b.placement ?? null,
   createdAt: b.createdAt,
   updatedAt: b.updatedAt,
   signerName: b.signerName,
   counts: b.counts,
 });
 
-// Metadata only. No PDF bytes, signature hashes, placement, error text or user ids ever leave through here.
+// Metadata only. No PDF bytes, signature hashes, error text or user ids ever leave through here.
 const queueDocument = (d) => ({
   documentId: d.id,
   position: d.position,
@@ -36,7 +39,7 @@ const queueDocument = (d) => ({
   hasError: Boolean(d.lastError),
 });
 
-const detailDocument = (d) => ({ ...queueDocument(d), signedAt: d.signedAt, serial: d.serial, signedSha256: d.signedSha256 });
+const detailDocument = (d) => ({ ...queueDocument(d), placement: d.placement ?? null, signedAt: d.signedAt, serial: d.serial, signedSha256: d.signedSha256 });
 
 /**
  * Request handler for the bot-facing listener. Bearer tokens only, in two kinds:
@@ -130,12 +133,36 @@ export function createBotApp({ config, repo, actions = null, version = 'unknown'
       'POST',
       /^\/api\/bot\/batches$/,
       ['batch:prepare'],
-      async ({ ip, url }, _p, principal) => {
+      async ({ req, ip, url }, _p, principal) => {
         const off = writesOn();
         if (off) return off;
         if (recent(made, ip).length >= MAX_CREATES) return json(429, { error: 'Too many batches created – try again in 10 minutes', throttled: true });
         note(made, ip);
-        const batch = await actions.createBatch({ timezone: url.searchParams.get('timezone') || undefined, actorUserId: principal.user.id });
+        let body = {};
+        if (String(req.headers['content-type'] || '').toLowerCase().includes('application/json')) {
+          try {
+            const raw = await readRaw(req, 32_768);
+            if (raw.length) body = JSON.parse(raw.toString('utf8'));
+          } catch {
+            return json(400, { error: 'Invalid JSON body', code: 'bad_json' }, { Connection: 'close' });
+          }
+        }
+        const rawSerialEnabled = url.searchParams.get('serialEnabled');
+        const serialEnabled =
+          body.serialEnabled !== undefined
+            ? body.serialEnabled
+            : rawSerialEnabled != null
+              ? !['false', '0', 'no', 'off'].includes(rawSerialEnabled.trim().toLowerCase())
+              : undefined;
+        const batch = await actions.createBatch({
+          name: body.name ?? (url.searchParams.get('name') || undefined),
+          kind: body.kind ?? (url.searchParams.get('kind') || undefined),
+          serialEnabled,
+          serialScope: body.serialScope ?? (url.searchParams.get('serialScope') || undefined),
+          serialPrefix: body.serialPrefix ?? (url.searchParams.get('serialPrefix') || undefined),
+          timezone: body.timezone ?? (url.searchParams.get('timezone') || undefined),
+          actorUserId: principal.user.id,
+        });
         return json(201, { batch: batchSummary(batch) });
       },
       { roles: PREPARE_ROLES },

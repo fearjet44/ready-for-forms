@@ -23,6 +23,7 @@ const parseBool = (v, fallback) => {
 };
 
 export const WORKSPACE_PLANS = Object.freeze(['solo', 'team', 'demo']);
+export const BATCH_KINDS = Object.freeze(['generic', 'duty-assignment']);
 
 export function loadAuthConfig(env = process.env) {
   const cookieSecure = String(env.COOKIE_SECURE ?? '').trim();
@@ -82,12 +83,17 @@ export function loadBatchConfig(env = process.env) {
   const rawPad = env.BATCH_SERIAL_PADDING;
   const padNum = rawPad !== undefined && String(rawPad).trim() !== '' ? Number(rawPad) : 4;
   const serialPadding = Number.isInteger(padNum) && padNum >= 0 && padNum <= 12 ? padNum : 4;
+  const rawKind = String(env.BATCH_DEFAULT_KIND ?? '').trim().toLowerCase();
+  const defaultKind = BATCH_KINDS.includes(rawKind) ? rawKind : 'generic';
+  const serialEnabled = parseBool(env.BATCH_SERIAL_ENABLED, true);
   return {
     enabled: true,
     explicitEnabled: explicitRaw ? parseBool(explicitRaw, null) : null,
     maxFiles: Math.floor(positive(env.BATCH_MAX_FILES, 50)),
     maxFileBytes: Math.round(positive(env.BATCH_MAX_FILE_MB, 5) * 1_048_576),
     maxTotalBytes: Math.round(positive(env.BATCH_MAX_TOTAL_MB, 50) * 1_048_576),
+    defaultKind,
+    serialEnabled,
     serialScope,
     serialPrefix,
     serialPadding,

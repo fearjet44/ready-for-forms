@@ -147,8 +147,27 @@ export function createApp({
         return deny(403, 'csrf_missing', { error: 'Missing X-R4F-CSRF header' }, actorId);
       }
       if (sessionAuth.type === 'token') {
-        if (!allowToken || !tokenScopes?.some((s) => sessionAuth.scopes.includes(s))) {
-          return deny(403, 'insufficient_scope', { error: 'Insufficient token scope' }, actorId);
+        if (!allowToken) {
+          return deny(
+            403,
+            'human_session_required',
+            {
+              error: 'This action requires a signed-in human session and cannot be performed with an API token',
+              code: 'human_session_required',
+            },
+            actorId,
+          );
+        }
+        if (!tokenScopes?.some((s) => sessionAuth.scopes.includes(s))) {
+          return deny(
+            403,
+            'insufficient_scope',
+            {
+              error: `Insufficient token scope (requires ${tokenScopes.join(' or ')})`,
+              code: 'insufficient_scope',
+            },
+            actorId,
+          );
         }
       }
       if (roles && !roles.includes(sessionAuth.user.role)) {

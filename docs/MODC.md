@@ -177,24 +177,25 @@ npm run operator -- demote backup@yourdomain.com "Rotate backup admin"
 MODC's sign-in gateway on `3410` only admits signed-in browsers (it answers a bot's request with a `302` to MODC
 sign-in), so bots can't use the app's normal routes. For them the app has a second, separate listener: a
 **bearer-token** API on port `3412` (container port `3001`). It is the same pattern bot-relay-mcp uses for its
-direct port. **Signing stays on the iPad: no route here can sign, approve, release, skip, void, edit or delete a
-batch or a document, whatever token is used.** Signing, skipping and placement refuse Bearer tokens on the main app
-too.
+direct port. **Signing stays human-only: no route here can sign, approve, release, skip, or complete a
+batch or a document, whatever token is used.** On the main app, scoped agent Bearer tokens may prepare,
+rename, place, and preview unlocked batches (`batch:prepare`, `batch:read`) and fetch PDFs/ZIPs
+(`batch:download`, `batch:read`), while signing, skipping, signature selection, and completion refuse
+Bearer tokens (`403` `human_session_required`). One-click agent invites and API tokens default to full
+non-signing privileges (`DEFAULT_AGENT_SCOPES`).
 
 - **Off by default.** The listener starts only when `BOT_API_ENABLED=1` or a valid `BOT_READ_TOKEN_SHA256` is set.
 - **Two kinds of token.**
-  - **Scoped tokens** issued by an admin (`POST /api/admin/tokens`, or the Admin page) to a user; stored hashed in
-    the database, revocable, optionally expiring. The scopes that mean anything here:
+  - **Scoped tokens** issued by an admin (`POST /api/admin/tokens`, one-time agent invites, or the Admin page) to a user; stored hashed in
+    the database, revocable, optionally expiring. The scopes that mean anything for batches:
 
     | Scope | Allows |
     | --- | --- |
-    | `bot:read` or `batch:read` | `GET` status, queue and batch metadata |
-    | `batch:prepare` | create an empty batch; upload a PDF into a pending batch |
-    | `batch:download` | download a **signed** PDF by document id |
+    | `bot:read` or `batch:read` | `GET` status, queue, batch metadata, and main-app `original.pdf` / `preview.pdf` / `signed.pdf` / `download.zip` |
+    | `batch:prepare` | create/rename an unlocked batch, upload a PDF, read `original.pdf` / `preview.pdf`, and `PUT` batch/document `placement` on the main app |
+    | `batch:download` | download signed PDFs (`/api/bot/documents/:id/signed.pdf` and main-app `signed.pdf` / `download.zip`) |
 
-    Scopes are independent: `batch:prepare` does not let a token read or download, and `batch:download` does not let
-    it upload. Give a bot only what it needs. A token with none of these scopes (for example `forms:read`) is
-    refused here with `401`.
+    Scopes are checked independently per route (`batch:prepare` lets an agent stage, place, rename, and preview batches without granting `batch:download` for final signed sets). A token with none of `BOT_LISTENER_SCOPES` is refused on the bot listener with `401`.
   - **Legacy static read token** (`BOT_READ_TOKEN_SHA256`, a SHA-256 digest): the read routes only. It can never
     upload or download (`403`).
 - **Who acts.** Uploads and downloads are attributed to the token's user in the audit log (`actor_user_id`), with
@@ -204,9 +205,10 @@ too.
   its password as unused. A revoked token, an expired token or a deactivated user is `401`.
 - **Methods.** `GET`/`HEAD` plus exactly three `POST`/`GET` write-scope routes (below). Everything else is `405`.
   `HEAD` is refused on the download route so a probe can't trigger an audited download.
-- **Metadata routes carry no PDFs**, no signature images or hashes, no placement data, no error text, no form
-  submissions. `filename` is always included so a queue entry can be matched to a letter; duty-assignment filenames
-  can contain pilot names, so treat every token like a records credential.
+- **Metadata routes carry no PDFs**, no signature images or hashes, no error text, and no form
+  submissions (`batch` and `documents` include non-sensitive `name`, `serialEnabled`, and `placement` metadata
+  so agents can inspect and adjust placements). `filename` is always included so a queue entry can be matched to
+  a document; treat every token like a sensitive credential.
 - **Rate limits.** After 5 bad tokens from one address in 10 minutes the listener answers `429` for the rest of the
   window (a valid token without the needed scope is `403`, not a bad token). Creating batches is limited to 10 per
   address per 10 minutes. The address is the TCP peer address; `X-Forwarded-For` is never trusted.
@@ -226,9 +228,9 @@ too.
 | --- | --- | --- |
 | `GET /api/bot/status` | read | `{ ok, version, scopes, dryRun, db, batchEnabled, queue: { pendingDocuments, signingDocuments, skippedDocuments, openBatches }, lastSignedAt }` (`scopes` are the caller's own: `["bot:read"]` for the static token) |
 | `GET /api/bot/queue` | read | `{ totals: { pending, signing, skipped }, batches: [{ batchId, createdAt, signerName, documents: [{ documentId, position, filename, pageCount, status, originalSha256, claimedAt, hasError }] }] }`, covering documents still unsigned in the latest 50 batches |
-| `GET /api/bot/batches` | read | `{ batches: [{ batchId, kind, serialScope, createdAt, updatedAt, signerName, counts }] }` for the latest 50 batches |
-| `GET /api/bot/batches/:id` | read | `{ batch, documents }`; each document has the queue fields plus `signedAt`, `serial` and `signedSha256` |
-| `POST /api/bot/batches` | `batch:prepare` | `201 { batch }`: a new, empty, pending batch. Optional `?timezone=<IANA name>` (default `UTC`) |
+| `GET /api/bot/batches` | read | `{ batches: [{ batchId, kind, name, serialEnabled, serialScope, placement, createdAt, updatedAt, signerName, counts }] }` for the latest 50 batches |
+| `GET /api/bot/batches/:id` | read | `{ batch, documents }`; each document has the queue fields plus `placement`, `signedAt`, `serial` and `signedSha256` |
+| `POST /api/bot/batches` | `batch:prepare` | `201 { batch }`: a new, empty, pending batch. Accepts optional `name`, `kind` (`generic` \| `duty-assignment`), `serialEnabled`, `serialScope`, `serialPrefix`, `timezone` via JSON body or query params |
 | `POST /api/bot/batches/:id/documents?name=<file name>.pdf` | `batch:prepare` | `201 { document }` (queue fields plus `batchId`). Body is the raw PDF with `Content-Type: application/pdf`, one file per request |
 | `GET /api/bot/documents/:id/signed.pdf` | `batch:download` | `200` the signed PDF (`Content-Disposition: attachment`, `Cache-Control: no-store`), by document id |
 

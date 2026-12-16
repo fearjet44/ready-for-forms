@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { manifestCsv } from '../batch/manifest.js';
-import { signedFilename } from '../batch/pdf.js';
+import { batchZipFilename, signedFilename, uniqueZipFilename } from '../batch/pdf.js';
 import { createZipWriter } from '../zip.js';
 import { generateDownloadToken } from './crypto.js';
 import { DeliveryError } from './errors.js';
@@ -161,18 +161,22 @@ export async function buildBatchZipPackage({ repo, batchId, now = new Date() }) 
     throw new DeliveryError(`Batch ${batchId} has no signed documents`, { retryable: false, code: 'no_signed_documents' });
   }
 
+  const includeSerial = batch.serialEnabled !== false;
   const ids = new Set(documents.map((d) => d.id));
   const voided = new Map();
-  for (const s of await repo.listSerials({ scope: batch.serialScope })) {
-    if (s.status === 'void' && ids.has(s.batchDocumentId)) {
-      voided.set(s.batchDocumentId, [...(voided.get(s.batchDocumentId) || []), s.formatted]);
+  if (includeSerial && batch.serialScope) {
+    for (const s of await repo.listSerials({ scope: batch.serialScope })) {
+      if (s.status === 'void' && ids.has(s.batchDocumentId)) {
+        voided.set(s.batchDocumentId, [...(voided.get(s.batchDocumentId) || []), s.formatted]);
+      }
     }
   }
 
-  const csv = manifestCsv(documents, voided);
+  const csv = manifestCsv(documents, voided, { serialEnabled: includeSerial });
   const zip = createZipWriter();
   const chunks = [];
   const batchFiles = [];
+  const usedNames = new Set();
   for (const d of signedDocs) {
     const docPdf = await repo.getBatchDocumentPdf(d.id, 'signed');
     if (!docPdf) {
@@ -185,7 +189,7 @@ export async function buildBatchZipPackage({ repo, batchId, now = new Date() }) 
         code: 'pdf_integrity_failed',
       });
     }
-    const fname = signedFilename(d.serial, d.filename);
+    const fname = uniqueZipFilename(usedNames, signedFilename(d.serial, d.filename, { serialEnabled: includeSerial }));
     batchFiles.push({
       filename: fname,
       content: docPdf,
@@ -201,8 +205,7 @@ export async function buildBatchZipPackage({ repo, batchId, now = new Date() }) 
   const datePart = new Intl.DateTimeFormat('en-CA', { timeZone: batch.timezone || 'UTC' }).format(
     batch.completedAt ? new Date(batch.completedAt) : now,
   );
-  const scopeLabel = batch.serialScope || 'DA';
-  const zipFilename = `${scopeLabel}-batch-${batch.id}-${datePart}.zip`;
+  const zipFilename = batchZipFilename(batch, datePart, 'DA');
 
   return { batch, documents, signedDocs, batchFiles, csv, zipBytes, zipSha256, zipFilename };
 }
@@ -234,7 +237,8 @@ export async function buildBatchCompletedArtifacts({
 
   const summaryLines = [
     `Batch ID: ${batch.id}`,
-    `Serial Scope: ${batch.serialScope}`,
+    ...(batch.name ? [`Batch Name: ${batch.name}`] : []),
+    ...(batch.serialEnabled !== false && batch.serialScope ? [`Serial Scope: ${batch.serialScope}`] : ['Serials: Off']),
     ...(batch.signerName ? [`Signer: ${batch.signerName}`] : []),
     `Counts: ${batch.counts.signed} signed, ${batch.counts.skipped} skipped, ${batch.counts.total} total`,
     ...(batch.completedAt ? [`Completed At: ${batch.completedAt}`] : []),
@@ -248,6 +252,8 @@ export async function buildBatchCompletedArtifacts({
     batch: {
       id: batch.id,
       kind: batch.kind,
+      name: batch.name ?? null,
+      serialEnabled: batch.serialEnabled !== false,
       serialScope: batch.serialScope,
       timezone: batch.timezone,
       signerName: batch.signerName,

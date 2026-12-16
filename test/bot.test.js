@@ -13,12 +13,12 @@ import { freePorts, silentLogger } from './helpers.js';
 
 const TOKEN = 'unit-test-token-not-a-real-secret';
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
-const BATCH_KEYS = ['batchId', 'counts', 'createdAt', 'kind', 'serialScope', 'signerName', 'updatedAt'];
+const BATCH_KEYS = ['batchId', 'counts', 'createdAt', 'kind', 'name', 'placement', 'serialEnabled', 'serialScope', 'signerName', 'updatedAt'];
 const QUEUE_DOC_KEYS = ['claimedAt', 'documentId', 'filename', 'hasError', 'originalSha256', 'pageCount', 'position', 'status'];
-const DETAIL_DOC_KEYS = [...QUEUE_DOC_KEYS, 'serial', 'signedAt', 'signedSha256'].sort();
+const DETAIL_DOC_KEYS = [...QUEUE_DOC_KEYS, 'placement', 'serial', 'signedAt', 'signedSha256'].sort();
 
 const keys = (o) => Object.keys(o).sort();
-const FORBIDDEN_KEY = /signature|placement|pdf|lastError|createdBy|userId|base64|bytes/i;
+const FORBIDDEN_KEY = /signature|pdf|lastError|createdBy|userId|base64|bytes/i;
 const allKeys = (v) => (Array.isArray(v) ? v.flatMap(allKeys) : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [k, ...allKeys(x)]) : []);
 
 function listen(server) {
@@ -149,7 +149,7 @@ for (const backend of batchBackends()) {
       assert.equal(pending.signedAt, null);
     });
 
-    it('never returns PDFs, signature data, placement or error text', async () => {
+    it('never returns PDFs, signature data, or error text', async () => {
       for (const p of ['/api/bot/status', '/api/bot/queue', '/api/bot/batches', `/api/bot/batches/${batchId}`]) {
         const res = await get(p);
         assert.match(res.headers.get('content-type'), /^application\/json/);

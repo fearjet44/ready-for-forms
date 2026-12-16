@@ -2,11 +2,23 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import { decodePngDataUrl } from '../forms/values.js';
+import { BATCH_KINDS } from '../storage/repository.js';
 import { DOCUMENT_SCOPES, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
 import { manifestCsv } from './manifest.js';
 import { detectSignaturePlacement } from './detect.js';
-import { cleanFilename, inspectUpload, signedDate, signedFilename, stampDocument, UploadError, validTimeZone } from './pdf.js';
+import {
+  batchZipFilename,
+  cleanFilename,
+  inspectUpload,
+  normalizeBatchName,
+  signedDate,
+  signedFilename,
+  stampDocument,
+  uniqueZipFilename,
+  UploadError,
+  validTimeZone,
+} from './pdf.js';
 import { normalizePlacement, samePlacement } from './placement.js';
 
 export const BATCH_SCOPE = 'DA';
@@ -129,23 +141,50 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
   return {
     limits,
 
-    async createBatch({ timezone, serialScope, serialPrefix, actorUserId = null, via = null } = {}) {
-      const resolved = resolveBatchSerialConfig({ serialScope, serialPrefix, defaults: limits });
-      if (repo.ensureSerialScope && (serialScope || serialPrefix || resolved.prefix !== `${resolved.scope}-`)) {
-        await repo.ensureSerialScope({
-          scope: resolved.scope,
-          prefix: resolved.prefix,
-          padding: resolved.padding,
-          startNumber: resolved.startNumber,
-          actorUserId,
-        });
+    async createBatch({ name, kind, serialEnabled, timezone, serialScope, serialPrefix, actorUserId = null, via = null } = {}) {
+      const rawKind = kind === undefined || kind === null || String(kind).trim() === '' ? limits.defaultKind || 'generic' : String(kind).trim().toLowerCase();
+      if (!BATCH_KINDS.includes(rawKind)) {
+        throw httpError(400, `Batch kind must be one of: ${BATCH_KINDS.join(', ')}`, { code: 'invalid_kind' });
+      }
+      const cleanName = normalizeBatchName(name);
+      const hasSerialOverride =
+        (serialScope !== undefined && serialScope !== null && String(serialScope).trim() !== '') ||
+        (serialPrefix !== undefined && serialPrefix !== null && String(serialPrefix).trim() !== '');
+      const useSerial =
+        serialEnabled === false || serialScope === null
+          ? false
+          : serialEnabled === true || hasSerialOverride
+            ? true
+            : limits.serialEnabled !== false;
+      let resolved = null;
+      if (useSerial) {
+        resolved = resolveBatchSerialConfig({ serialScope, serialPrefix, defaults: limits });
+        if (repo.ensureSerialScope && (serialScope || serialPrefix || resolved.prefix !== `${resolved.scope}-`)) {
+          await repo.ensureSerialScope({
+            scope: resolved.scope,
+            prefix: resolved.prefix,
+            padding: resolved.padding,
+            startNumber: resolved.startNumber,
+            actorUserId,
+          });
+        }
       }
       return repo.createBatch({
-        serialScope: resolved.scope,
+        kind: rawKind,
+        name: cleanName,
+        serialEnabled: useSerial,
+        serialScope: resolved ? resolved.scope : '',
         timezone: validTimeZone(timezone) ? timezone : 'UTC',
         createdBy: actorUserId,
         via,
       });
+    },
+
+    async renameBatch(batchId, name, { actorUserId = null, via = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
+      const cleanName = normalizeBatchName(name);
+      return repo.renameBatch(batch.id, cleanName, { actorUserId, via });
     },
 
     listBatches: () => repo.listBatches({ limit: 50 }),
@@ -244,18 +283,18 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       return repo.setBatchSigner(batch.id, { signerProfileId: profile.id, signerName: profile.name, signaturePng: png, actorUserId });
     },
 
-    async setPlacement(batchId, placement, { actorUserId = null } = {}) {
+    async setPlacement(batchId, placement, { actorUserId = null, via = null } = {}) {
       const batch = await batchOr404(batchId);
       requireMutable(batch);
-      return repo.setBatchPlacement(batch.id, normalizePlacement(placement), { actorUserId });
+      return repo.setBatchPlacement(batch.id, normalizePlacement(placement), { actorUserId, via });
     },
 
     /** Per-document adjustment; `null` goes back to the batch placement. */
-    async setDocumentPlacement(batchId, documentId, placement, { actorUserId = null } = {}) {
+    async setDocumentPlacement(batchId, documentId, placement, { actorUserId = null, via = null } = {}) {
       const batch = await batchOr404(batchId);
       requireMutable(batch);
       const doc = await documentOr404(batchId, documentId);
-      return repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement), { actorUserId });
+      return repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement), { actorUserId, via });
     },
 
     async skip(batchId, documentId, { actorUserId = null } = {}) {
@@ -272,6 +311,7 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
 
     /** Signed copy for download (audited). */
     async signedCopy(batchId, documentId, { actorUserId = null, via = null } = {}) {
+      const batch = await batchOr404(batchId);
       const doc = await documentOr404(batchId, documentId);
       if (doc.status !== 'signed') throw httpError(409, 'This document is not signed yet');
       const pdf = await repo.getBatchDocumentPdf(doc.id, 'signed');
@@ -282,21 +322,34 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
         entityId: doc.id,
         details: { batchId: doc.batchId, serial: doc.serial, signedSha256: doc.signedSha256, ...(via ? { via } : {}) },
       });
-      return { doc, pdf, filename: signedFilename(doc.serial, doc.filename) };
+      return { doc, pdf, filename: signedFilename(doc.serial, doc.filename, { serialEnabled: batch.serialEnabled !== false }) };
     },
 
-    /** What signing would produce, with a DRAFT serial. Never issues a number. */
+    /** What signing would produce, with a DRAFT serial when serials are enabled. Never issues a number. */
     async preview(batchId, documentId) {
       const batch = await batchOr404(batchId);
       const doc = await documentOr404(batchId, documentId);
-      if (doc.status === 'signed') return { doc, pdf: await repo.getBatchDocumentPdf(doc.id, 'signed') };
+      const includeSerial = batch.serialEnabled !== false;
+      if (doc.status === 'signed') {
+        return {
+          doc,
+          pdf: await repo.getBatchDocumentPdf(doc.id, 'signed'),
+          filename: signedFilename(doc.serial, doc.filename, { serialEnabled: includeSerial }),
+        };
+      }
       const { pdf } = await stamp(await repo.getBatchDocumentPdf(doc.id, 'original'), {
         serial: '',
+        includeSerial,
         placement: effectivePlacement(batch, doc),
         signaturePng: batch.hasSignature ? await repo.getBatchSignature(batch.id) : null,
         dateText: signedDate(clock(), batch.timezone),
       });
-      return { doc, pdf };
+      const filename = doc.serial
+        ? signedFilename(doc.serial, doc.filename, { serialEnabled: includeSerial })
+        : includeSerial
+          ? `DRAFT_${cleanFilename(doc.filename)}`
+          : `PREVIEW_${cleanFilename(doc.filename)}`;
+      return { doc, pdf, filename };
     },
 
     /**
@@ -323,22 +376,27 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       }
       if (!use) throw httpError(409, 'Choose where the signature goes before signing');
 
+      const includeSerial = batch.serialEnabled !== false;
       const [original, signaturePng] = await Promise.all([repo.getBatchDocumentPdf(doc.id, 'original'), repo.getBatchSignature(batch.id)]);
       try {
-        // Pre-flight with a DRAFT stamp, so a PDF that can't be stamped never consumes a number.
-        await stamp(original, { serial: '', placement: use, signaturePng, dateText: signedDate(clock(), batch.timezone) });
+        // Pre-flight with a DRAFT stamp when serialized, so a PDF that can't be stamped never consumes a number.
+        await stamp(original, { serial: '', includeSerial, placement: use, signaturePng, dateText: signedDate(clock(), batch.timezone) });
       } catch {
         throw httpError(422, 'This PDF could not be stamped. No serial was used. Export it to PDF again and re-upload it.');
       }
 
-      const batchScope = batch.serialScope || defaultSerial.scope;
-      const scopeDefaults =
-        batchScope === defaultSerial.scope
-          ? defaultSerial
-          : { scope: batchScope, ...(DOCUMENT_SCOPES[batchScope] || { prefix: `${batchScope}-`, padding: defaultSerial.padding, startNumber: 1 }) };
+      let scopeDefaults = {};
+      if (includeSerial) {
+        const batchScope = batch.serialScope || defaultSerial.scope;
+        scopeDefaults =
+          batchScope === defaultSerial.scope
+            ? defaultSerial
+            : { scope: batchScope, ...(DOCUMENT_SCOPES[batchScope] || { prefix: `${batchScope}-`, padding: defaultSerial.padding, startNumber: 1 }) };
+      }
       const now = clock();
       const claim = await repo.claimDocumentSerial({
         documentId: doc.id,
+        serialEnabled: includeSerial,
         ...scopeDefaults,
         claimedAt: now.toISOString(),
         staleBefore: new Date(now.getTime() - staleMs).toISOString(),
@@ -351,11 +409,17 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       let stage = STAMP_FAILED;
       try {
         const signedAt = clock();
-        const { pdf } = await stamp(original, { serial: serial.formatted, placement: use, signaturePng, dateText: signedDate(signedAt, batch.timezone) });
+        const { pdf } = await stamp(original, {
+          serial: serial ? serial.formatted : '',
+          includeSerial,
+          placement: use,
+          signaturePng,
+          dateText: signedDate(signedAt, batch.timezone),
+        });
         stage = SAVE_FAILED;
         const document = await repo.completeDocumentSigning({
           documentId: doc.id,
-          serialId: serial.id,
+          serialId: serial ? serial.id : null,
           signedPdf: pdf,
           signedSha256: sha256(pdf),
           signedAt: signedAt.toISOString(),
@@ -369,10 +433,13 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       } catch (err) {
         if (err.code === 'claim_lost') throw httpError(409, 'This document was re-claimed while signing; reload it');
         // The number stays on record (never reused); voiding explains why it has no PDF.
-        await repo.abandonDocumentSigning({ documentId: doc.id, serialId: serial.id, reason: stage, actorUserId }).catch(() => {});
-        throw httpError(500, `Signing failed and serial ${serial.formatted} was voided (it will not be reused). Tap Sign to try again.`, {
-          voidedSerial: serial.formatted,
-        });
+        await repo.abandonDocumentSigning({ documentId: doc.id, serialId: serial ? serial.id : null, reason: stage, actorUserId }).catch(() => {});
+        if (serial) {
+          throw httpError(500, `Signing failed and serial ${serial.formatted} was voided (it will not be reused). Tap Sign to try again.`, {
+            voidedSerial: serial.formatted,
+          });
+        }
+        throw httpError(500, 'Signing failed while stamping or saving the PDF. Tap Sign to try again.');
       }
     },
 
@@ -380,17 +447,19 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
      * The batch as a ZIP: every signed PDF as DA-0001_<name>.pdf, plus manifest.csv listing every
      * document. Yields one entry at a time; the download is audited when the stream ends.
      */
-    async zip(batchId, { actorUserId = null } = {}) {
+    async zip(batchId, { actorUserId = null, via = null } = {}) {
       const batch = await batchOr404(batchId);
+      const includeSerial = batch.serialEnabled !== false;
       const documents = await repo.listBatchDocuments(batch.id);
       const ids = new Set(documents.map((d) => d.id));
       const voided = new Map();
-      for (const s of await repo.listSerials({ scope: batch.serialScope })) {
-        if (s.status === 'void' && ids.has(s.batchDocumentId)) voided.set(s.batchDocumentId, [...(voided.get(s.batchDocumentId) || []), s.formatted]);
+      if (includeSerial && batch.serialScope) {
+        for (const s of await repo.listSerials({ scope: batch.serialScope })) {
+          if (s.status === 'void' && ids.has(s.batchDocumentId)) voided.set(s.batchDocumentId, [...(voided.get(s.batchDocumentId) || []), s.formatted]);
+        }
       }
       const signed = documents.filter((d) => d.status === 'signed');
-      const scopeLabel = batch.serialScope || defaultSerial.scope;
-      const filename = `${scopeLabel}-batch-${batch.id}-${signedDate(clock(), batch.timezone)}.zip`;
+      const filename = batchZipFilename(batch, signedDate(clock(), batch.timezone), defaultSerial.scope);
 
       async function* chunks() {
         const zip = createZipWriter();
@@ -402,12 +471,14 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
           bytes += buf.length;
           return buf;
         };
+        const usedNames = new Set();
         try {
           for (const d of signed) {
             const pdf = await repo.getBatchDocumentPdf(d.id, 'signed');
-            yield emit(zip.file(signedFilename(d.serial, d.filename), pdf, new Date(d.signedAt)));
+            const entryName = uniqueZipFilename(usedNames, signedFilename(d.serial, d.filename, { serialEnabled: includeSerial }));
+            yield emit(zip.file(entryName, pdf, new Date(d.signedAt)));
           }
-          yield emit(zip.file('manifest.csv', manifestCsv(documents, voided), clock()));
+          yield emit(zip.file('manifest.csv', manifestCsv(documents, voided, { serialEnabled: includeSerial }), clock()));
           yield emit(zip.end());
           complete = true;
         } finally {
@@ -421,6 +492,7 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
               unsigned: documents.length - signed.length,
               serials: signed.map((d) => d.serial),
               complete,
+              ...(via ? { via } : {}),
               ...(complete ? { zipSha256: hash.digest('hex'), bytes } : {}),
             },
           });

@@ -109,7 +109,7 @@ for (const backend of batchBackends()) {
       });
       assert.equal(badScope.status, 400);
 
-      // Generate one-click read-only invite
+      // Generate one-click agent invite (defaults to max non-signing privilege for the user's role)
       const createRes = await cAdmin.post('/api/admin/agent-invites', {
         label: 'Owner Claude Code',
         ttlMinutes: 15,
@@ -117,11 +117,40 @@ for (const backend of batchBackends()) {
       assert.equal(createRes.status, 201);
       const created = await createRes.json();
       assert.match(created.code, /^r4fi_/);
+      assert.equal(created.invite.scopes.includes('batch:prepare'), true);
+      assert.equal(created.invite.scopes.includes('forms:write'), true);
       assert.equal(created.register_url, `${base}/api/agent/register`);
       assert.equal(created.mcp_url, `${base}/api/mcp`);
       assert.ok(created.curl_example.includes(created.code));
       assert.ok(created.agent_prompt.includes(created.code));
       assert.ok(created.agent_prompt.includes('/api/mcp'));
+
+      // Explicit read-only invite for viewer works (omits batch:prepare) and blocks batch preparation
+      const roCreate = await cAdmin.post('/api/admin/agent-invites', {
+        label: 'Read Only Viewer',
+        userId: viewer.id,
+        ttlMinutes: 15,
+      });
+      assert.equal(roCreate.status, 201);
+      const roInvite = await roCreate.json();
+      assert.equal(roInvite.invite.scopes.includes('batch:prepare'), false);
+      const roRedeem = await fetch(`${base}/api/agent/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: roInvite.code, agent_name: 'Viewer Bot' }),
+      });
+      assert.equal(roRedeem.status, 201);
+      const roToken = (await roRedeem.json()).token;
+      assert.equal(
+        (
+          await fetch(`${base}/api/batch/batches`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${roToken}` },
+            body: JSON.stringify({}),
+          })
+        ).status,
+        403,
+      );
 
       // GET /api/admin/agent-invites never leaks plaintext code or codeSha256
       const listRes = await cAdmin.get('/api/admin/agent-invites');
@@ -193,12 +222,13 @@ for (const backend of batchBackends()) {
       });
       assert.equal(adminAttempt.status, 403);
 
+      // Admin default invite includes batch:prepare (and rename/placement), while signing & admin stay strictly locked
       const batchPrepAttempt = await fetch(`${base}/api/batch/batches`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${reg.token}` },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ name: 'Agent Staged Batch' }),
       });
-      assert.equal(batchPrepAttempt.status, 403);
+      assert.equal(batchPrepAttempt.status, 201);
     });
 
     it('guarantees atomic single-use redemption under parallel race conditions', async () => {

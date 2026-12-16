@@ -26,7 +26,22 @@
       <h1>Batch signing</h1>
       <p class="hint">Upload a stack of PDFs, stamp each one with your signature image, date, and a sequential serial number, and download the signed set as one ZIP. PIN verification, intent, signer, and file hashes are logged in the audit trail, without an embedded Signature Certificate page — for records requiring a Signature Certificate, use a signed form on the <a href="/">Forms</a> page. Export from Word to PDF first — .docx files are not accepted.</p>
       <div class="actions" style="align-items: flex-end; flex-wrap: wrap; gap: 12px">
-        <div class="field" style="min-width: 150px">
+        <div class="field" style="min-width: 220px; flex: 1">
+          <label for="batchName">Batch name (optional)</label>
+          <input id="batchName" type="text" maxlength="120" placeholder="e.g. Letters to sign 16DEC2026" />
+        </div>
+        <div class="field" style="min-width: 170px">
+          <label for="batchKind">Batch kind</label>
+          <select id="batchKind">
+            <option value="generic" selected>Generic PDF batch</option>
+            <option value="duty-assignment">Duty assignment</option>
+          </select>
+        </div>
+        <label class="check" style="margin: 0; align-self: center">
+          <input id="batchSerialEnabled" type="checkbox" checked />
+          <span>Number with serials</span>
+        </label>
+        <div class="field" id="batchSerialPrefixField" style="min-width: 150px">
           <label for="batchSerialPrefix">Serial prefix</label>
           <input id="batchSerialPrefix" type="text" maxlength="16" placeholder="e.g. DA- or DOC-" />
         </div>
@@ -39,6 +54,13 @@
       <p class="crumb"><a href="/batch/">Batches</a> / <span id="setupTitle">Batch</span></p>
       <div class="micro">Batch Staging &amp; Signature Capture</div>
       <h1 id="setupHeading">New batch</h1>
+      <div class="actions" id="setupRenameRow" style="align-items: flex-end; gap: 10px; margin-bottom: 14px">
+        <div class="field" style="min-width: 220px; flex: 1; margin: 0">
+          <label for="setupBatchName">Batch name</label>
+          <input id="setupBatchName" type="text" maxlength="120" placeholder="Blank uses Batch N" />
+        </div>
+        <button type="button" class="secondary" id="saveBatchName">Save name</button>
+      </div>
 
       <section class="card">
         <div class="micro">Step 1</div>
@@ -118,6 +140,8 @@
         <button type="button" class="secondary" id="pagePrev">Previous page</button>
         <span id="pageLabel">Page 1 of 1</span>
         <button type="button" class="secondary" id="pageNext">Next page</button>
+        <button type="button" class="secondary" id="moveDateHere" hidden>Date on this page</button>
+        <span id="pagePlacementHint" class="badge" hidden></span>
         <span class="spacer"></span>
         <label class="per-letter-toggle"><input type="checkbox" id="perLetterPin" /><span>PIN every letter</span></label>
         <button type="button" class="secondary" id="applyAll" aria-pressed="true">Every letter</button>

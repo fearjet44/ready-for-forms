@@ -256,6 +256,7 @@ export const OPEN_SUBMISSION_STATUSES = ['draft', 'in_progress'];
 export const SERIAL_STATUSES = ['issued', 'void'];
 export const MAX_VOID_REASON_LENGTH = 500;
 export const BATCH_DOCUMENT_STATUSES = ['pending', 'signing', 'signed', 'skipped'];
+export const BATCH_KINDS = Object.freeze(['generic', 'duty-assignment']);
 export const DELIVERY_ADAPTERS = Object.freeze(['email', 'webhook', 's3', 'dropbox']);
 export const DELIVERY_SCOPE_TYPES = Object.freeze(['org', 'form', 'batch']);
 export const DELIVERY_EVENT_TYPES = Object.freeze(['form.signed', 'batch.completed']);
@@ -268,7 +269,7 @@ export const DOC_SELECT = `SELECT d.id, d.batch_id, d.position, d.filename, d.or
   FROM batch_documents d LEFT JOIN serials s ON s.batch_document_id = d.id AND s.status = 'issued'`;
 
 /** Batch columns without the signature blob, plus per-status document counts. */
-export const BATCH_SELECT = `SELECT b.id, b.kind, b.serial_scope, b.timezone, b.signer_profile_id, b.signer_name, b.signature_sha256,
+export const BATCH_SELECT = `SELECT b.id, b.kind, b.name, b.serial_enabled, b.serial_scope, b.timezone, b.signer_profile_id, b.signer_name, b.signature_sha256,
     b.placement, b.created_by, b.completed_at, b.completed_by, b.created_at, b.updated_at,
     (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id) AS n_total,
     (SELECT count(*) FROM batch_documents d WHERE d.batch_id = b.id AND d.status = 'signed') AS n_signed,
@@ -357,11 +358,15 @@ export const mapSignerProfile = (r) =>
     updatedAt: toIso(r.updated_at),
   };
 
-export const mapBatch = (r) =>
-  r && {
+export const mapBatch = (r) => {
+  if (!r) return r;
+  const serialEnabled = r.serial_enabled == null ? true : Boolean(r.serial_enabled);
+  return {
     id: Number(r.id),
     kind: r.kind,
-    serialScope: r.serial_scope,
+    name: r.name ?? null,
+    serialEnabled,
+    serialScope: serialEnabled ? r.serial_scope || null : null,
     timezone: r.timezone,
     signerProfileId: toNum(r.signer_profile_id),
     signerName: r.signer_name ?? null,
@@ -382,6 +387,7 @@ export const mapBatch = (r) =>
     },
     totalBytes: Number(r.total_bytes ?? 0),
   };
+};
 
 export const mapBatchDocument = (r) =>
   r && {

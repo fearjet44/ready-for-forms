@@ -41,7 +41,10 @@ const MAX_INLINE_PDF_BYTES = 15 * 1_048_576;
 const batchSummary = (b) => ({
   batchId: b.id,
   kind: b.kind,
+  name: b.name ?? null,
+  serialEnabled: b.serialEnabled !== false,
   serialScope: b.serialScope,
+  placement: b.placement ?? null,
   createdAt: b.createdAt,
   updatedAt: b.updatedAt,
   completedAt: b.completedAt ?? null,
@@ -55,6 +58,7 @@ const batchDocSummary = (d) => ({
   filename: d.filename,
   pageCount: d.pageCount,
   status: d.status,
+  placement: d.placement ?? null,
   originalSha256: d.originalSha256,
   claimedAt: d.claimedAt,
   signedAt: d.signedAt,

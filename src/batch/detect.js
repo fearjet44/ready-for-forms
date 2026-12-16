@@ -7,6 +7,89 @@ const CMAP_URL = new URL('../../node_modules/pdfjs-dist/cmaps/', import.meta.url
 
 const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 
+const applyMatrix = (m, [x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+
+/** Extract near-vertical lines and thin vertical rectangles in visual coordinates. */
+async function extractVerticalDividers(pdoc, pageIndex) {
+  const page = await pdoc.getPage(pageIndex + 1);
+  const viewport = page.getViewport({ scale: 1 });
+  const opList = await page.getOperatorList().catch(() => null);
+  if (!opList) return [];
+
+  const { OPS, Util } = pdfjs;
+  const dividers = [];
+  const stack = [];
+  let ctm = [...viewport.transform];
+
+  const recordSeg = (p1, p2) => {
+    const [x1, y1] = applyMatrix(ctm, p1);
+    const [x2, y2] = applyMatrix(ctm, p2);
+    if (Math.abs(x2 - x1) <= 3.5 && Math.abs(y2 - y1) >= 30) {
+      dividers.push({ x: (x1 + x2) / 2, top: Math.min(y1, y2), bottom: Math.max(y1, y2) });
+    }
+  };
+
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i];
+    const args = opList.argsArray[i];
+    if (fn === OPS.save) {
+      stack.push(ctm);
+      ctm = [...ctm];
+    } else if (fn === OPS.restore) {
+      if (stack.length) ctm = stack.pop();
+    } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+      ctm = Util.transform(ctm, args);
+    } else if (fn === OPS.constructPath && Array.isArray(args)) {
+      const coords = args[1]?.[0];
+      if (coords && coords.length) {
+        let cur = null;
+        let subStart = null;
+        let j = 0;
+        while (j < coords.length) {
+          const op = coords[j++];
+          if (op === 0 && j + 1 < coords.length) {
+            cur = [coords[j], coords[j + 1]];
+            subStart = cur;
+            j += 2;
+          } else if (op === 1 && j + 1 < coords.length) {
+            const next = [coords[j], coords[j + 1]];
+            if (cur) recordSeg(cur, next);
+            cur = next;
+            j += 2;
+          } else if (op === 2 && j + 5 < coords.length) {
+            cur = [coords[j + 4], coords[j + 5]];
+            j += 6;
+          } else if (op === 3 && j + 3 < coords.length) {
+            cur = [coords[j + 2], coords[j + 3]];
+            j += 4;
+          } else if (op === 4) {
+            if (cur && subStart) recordSeg(cur, subStart);
+            cur = subStart;
+          } else {
+            break;
+          }
+        }
+      } else if (args[2] && args[2].length >= 4) {
+        const [bx0, by0, bx1, by1] = args[2];
+        const pts = [
+          applyMatrix(ctm, [bx0, by0]),
+          applyMatrix(ctm, [bx1, by1]),
+        ];
+        const w = Math.abs(pts[1][0] - pts[0][0]);
+        const h = Math.abs(pts[1][1] - pts[0][1]);
+        if (w <= 4 && h >= 30) {
+          dividers.push({
+            x: (pts[0][0] + pts[1][0]) / 2,
+            top: Math.min(pts[0][1], pts[1][1]),
+            bottom: Math.max(pts[0][1], pts[1][1]),
+          });
+        }
+      }
+    }
+  }
+  return dividers;
+}
+
 /** Intersect MediaBox and CropBox (falling back to CropBox if disjoint) to match what PDF viewers show. */
 export function effectiveCropBox(page) {
   const crop = page.getCropBox();
@@ -150,19 +233,25 @@ function detectAcroFormPlacement(doc) {
       const r = widget.getRectangle();
       if (!r || r.width <= 0 || r.height <= 0) continue;
       const pageIndex = widgetPageIndex(doc, widget);
-      if (pageIndex !== bestSig.pageIndex) continue;
       const frac = userRectToFractions(frames[pageIndex], [r.x, r.y, r.x + r.width, r.y + r.height]);
       const sigRelated = /sig.*date|date.*sig|signed/i.test(name) ? 0 : 1;
-      const dist = Math.hypot(frac.x - bestSig.frac.x, frac.y - bestSig.frac.y);
-      dateCandidates.push({ frac, sigRelated, dist });
+      const samePage = pageIndex === bestSig.pageIndex ? 0 : 1;
+      const dist = samePage === 0 ? Math.hypot(frac.x - bestSig.frac.x, frac.y - bestSig.frac.y) : pageIndex;
+      dateCandidates.push({ pageIndex, frac, samePage, sigRelated, dist });
     }
   }
-  dateCandidates.sort((a, b) => a.sigRelated - b.sigRelated || a.dist - b.dist);
+  dateCandidates.sort((a, b) => a.samePage - b.samePage || a.sigRelated - b.sigRelated || a.dist - b.dist);
+
+  let dateObj;
+  if (dateCandidates.length) {
+    const chosen = dateCandidates[0];
+    dateObj = chosen.pageIndex === bestSig.pageIndex ? chosen.frac : { ...chosen.frac, ...anchorFor(chosen.pageIndex, pages.length) };
+  }
 
   return normalizePlacement({
     ...anchorFor(bestSig.pageIndex, pages.length),
     ...bestSig.frac,
-    ...(dateCandidates.length ? { date: dateCandidates[0].frac } : {}),
+    ...(dateObj ? { date: dateObj } : {}),
   });
 }
 
@@ -254,6 +343,8 @@ const SIG_TIER_1 = [
   /^signature\s+of\b/i,
 ];
 const SIG_TIER_2 = [/^signature\s*:?\s*_*$/i, /^signed\s+by\s*:?\s*_*$/i, /\bsignature\s*:?\s*_*$/i];
+const CLOSING_RE =
+  /^(?:sincerely(?:\s+yours)?|respectfully(?:\s+yours)?|(?:best|kind|warm)\s+regards|regards|yours\s+(?:truly|sincerely|faithfully)|very\s+truly\s+yours|thank\s+you)\s*,?\s*$/i;
 
 /** Find the primary signature label segment on a page, ignoring prose sentences. */
 export function findSignatureAnchor(segments) {
@@ -264,19 +355,58 @@ export function findSignatureAnchor(segments) {
     else if (SIG_TIER_2.some((re) => re.test(seg.text))) candidates.push({ seg, tier: 2 });
   }
   if (!candidates.length) return null;
-  candidates.sort((a, b) => a.tier - b.tier || b.seg.baselineY - a.seg.baselineY);
+  candidates.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (Math.abs(a.seg.baselineY - b.seg.baselineY) > 12) return b.seg.baselineY - a.seg.baselineY;
+    return a.seg.left - b.seg.left;
+  });
   return candidates[0].seg;
+}
+
+/** Find a letter closing phrase (such as "Sincerely," or "Best regards,") when no explicit signature label exists. */
+export function findClosingAnchor(segments) {
+  const candidates = segments.filter((seg) => isShortLabel(seg.text, 40, 5) && CLOSING_RE.test(seg.text));
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.baselineY - a.baselineY || a.left - b.left);
+  return candidates[0];
 }
 
 const DATE_LABEL_RE = /^(?:date\s*signed|signed\s*date|date)\s*:?\s*_*$/i;
 
-/** Find the companion date label segment on the same row to the right, or below the signature label. */
-export function findDateAnchor(segments, sigSeg, pageWidth) {
+function rightColumnBoundary(segLeft, topY, bottomY, { segments, dividers, pageWidth, exclude = [] }) {
+  let limit = pageWidth - 18;
+  for (const d of dividers || []) {
+    if (d.x > segLeft + 24 && d.bottom >= topY - 24 && d.top <= bottomY + 24) {
+      limit = Math.min(limit, d.x - 8);
+    }
+  }
+  for (const s of segments || []) {
+    if (exclude.includes(s)) continue;
+    if (s.left <= segLeft + 20) continue;
+    if (s.bottom < topY - 12 || s.top > bottomY + 18) continue;
+    if (Math.abs(s.baselineY - bottomY) <= 14 || s.left > segLeft + 90) {
+      limit = Math.min(limit, s.left - 12);
+    }
+  }
+  return limit;
+}
+
+/** Find the companion date label segment on the same row to the right (same column), or below the signature label. */
+export function findDateAnchor(segments, sigSeg, pageWidth, dividers = []) {
   const candidates = segments.filter((seg) => seg !== sigSeg && isShortLabel(seg.text, 24, 3) && DATE_LABEL_RE.test(seg.text));
   if (!candidates.length) return null;
 
+  const dividerRight = (dividers || [])
+    .filter((d) => d.x > sigSeg.left + 24 && d.bottom >= sigSeg.top - 30 && d.top <= sigSeg.bottom + 30)
+    .sort((a, b) => a.x - b.x)[0]?.x;
+
   const sameRowRight = candidates
-    .filter((seg) => Math.abs(seg.baselineY - sigSeg.baselineY) <= Math.max(10, sigSeg.fontH * 1.4) && seg.left > sigSeg.right + 10)
+    .filter(
+      (seg) =>
+        Math.abs(seg.baselineY - sigSeg.baselineY) <= Math.max(10, sigSeg.fontH * 1.4) &&
+        seg.left > sigSeg.right + 10 &&
+        (dividerRight == null || seg.left < dividerRight),
+    )
     .sort((a, b) => a.left - b.left);
   if (sameRowRight.length) return sameRowRight[0];
 
@@ -285,10 +415,30 @@ export function findDateAnchor(segments, sigSeg, pageWidth) {
       (seg) =>
         seg.baselineY > sigSeg.baselineY + 12 &&
         seg.baselineY <= sigSeg.baselineY + 90 &&
-        Math.abs(seg.left - sigSeg.left) <= Math.max(80, pageWidth * 0.2),
+        Math.abs(seg.left - sigSeg.left) <= Math.max(80, pageWidth * 0.2) &&
+        (dividerRight == null || seg.left < dividerRight),
     )
     .sort((a, b) => a.baselineY - b.baselineY);
   return below[0] || null;
+}
+
+/** Find a standalone blank Date label on another page (e.g., letter Date: on page 1 when signature is on page 2). */
+function findStandaloneDateAnchor(segments, pageWidth) {
+  const candidates = segments.filter((seg) => isShortLabel(seg.text, 24, 3) && DATE_LABEL_RE.test(seg.text));
+  if (!candidates.length) return null;
+  for (const seg of candidates) {
+    // Skip labels that already have a filled date value on the same line to the right.
+    const hasValueRight = segments.some(
+      (other) =>
+        other !== seg &&
+        Math.abs(other.baselineY - seg.baselineY) <= Math.max(8, seg.fontH * 1.2) &&
+        other.left > seg.right - 2 &&
+        other.left < seg.right + 140 &&
+        /\d/.test(other.text),
+    );
+    if (!hasValueRight) return seg;
+  }
+  return null;
 }
 
 const INLINE_RE = /:\s*_*$|___/;
@@ -300,74 +450,171 @@ function labelTextEndX(seg) {
   return seg.left + fullW * (prefix.length / seg.text.length);
 }
 
-function computeAnchorBoxes({ sigSeg, dateSeg, segments, pageWidth, pageHeight }) {
-  const inlineSig = INLINE_RE.test(sigSeg.text);
-  let sigLeft;
-  let sigTop;
-  let sigW;
-  let sigH;
-
-  if (inlineSig) {
-    sigLeft = labelTextEndX(sigSeg) + 6;
-    const sigBottom = sigSeg.baselineY + 2;
-    const above = segments.filter((s) => s !== sigSeg && s.bottom < sigBottom - 8 && s.right > sigLeft - 10 && s.left < sigLeft + 240);
-    const nearestAbove = above.sort((a, b) => b.bottom - a.bottom)[0];
-    const ceiling = nearestAbove ? nearestAbove.bottom + 4 : sigBottom - 38;
-    sigH = clamp(Math.min(32, sigBottom - ceiling), 20, 42);
-    sigTop = Math.max(0, sigBottom - sigH);
-    const sameRowDate = dateSeg && Math.abs(dateSeg.baselineY - sigSeg.baselineY) <= Math.max(10, sigSeg.fontH * 1.4) && dateSeg.left > sigLeft + 60;
-    sigW = sameRowDate ? Math.min(220, Math.max(80, dateSeg.left - sigLeft - 18)) : Math.min(220, Math.max(80, pageWidth - sigLeft - 36));
-  } else {
-    sigLeft = sigSeg.left;
-    const sigBottom = Math.max(22, sigSeg.top - 2);
-    const above = segments.filter((s) => s !== sigSeg && s.bottom < sigBottom - 8 && s.right > sigLeft - 10 && s.left < sigLeft + 240);
-    const nearestAbove = above.sort((a, b) => b.bottom - a.bottom)[0];
-    const ceiling = nearestAbove ? nearestAbove.bottom + 4 : sigBottom - 44;
-    sigH = clamp(Math.min(38, sigBottom - ceiling), 22, 46);
-    sigTop = Math.max(0, sigBottom - sigH);
-    const sameRowDate = dateSeg && Math.abs(dateSeg.baselineY - sigSeg.baselineY) <= Math.max(10, sigSeg.fontH * 1.4) && dateSeg.left > sigLeft + 80;
-    sigW = sameRowDate ? Math.min(230, Math.max(90, dateSeg.left - sigLeft - 18)) : Math.min(220, Math.max(90, pageWidth - sigLeft - 90));
-  }
-
-  const sigFrac = { x: sigLeft / pageWidth, y: sigTop / pageHeight, w: sigW / pageWidth, h: sigH / pageHeight };
-  if (!dateSeg) return { sigFrac, dateFrac: null };
-
+function computeDateBox({ dateSeg, segments, dividers, pageWidth, pageHeight }) {
   const inlineDate = INLINE_RE.test(dateSeg.text);
   const dateH = 18;
   const dateLeft = inlineDate ? labelTextEndX(dateSeg) + 6 : dateSeg.left;
   const dateBottom = inlineDate ? dateSeg.baselineY + 2 : Math.max(dateH, dateSeg.top - 2);
   const dateTop = Math.max(0, dateBottom - dateH);
-  const dateW = Math.max(40, Math.min(120, pageWidth - dateLeft - 18));
+  const colRight = rightColumnBoundary(dateSeg.left, dateTop, dateBottom, {
+    segments,
+    dividers,
+    pageWidth,
+    exclude: [dateSeg],
+  });
+  const dateW = Math.max(36, Math.min(120, colRight - dateLeft));
+  return { x: dateLeft / pageWidth, y: dateTop / pageHeight, w: dateW / pageWidth, h: dateH / pageHeight };
+}
+
+function computeAnchorBoxes({ sigSeg, dateSeg, segments, dividers = [], pageWidth, pageHeight, isClosing = false }) {
+  let sigLeft;
+  let sigTop;
+  let sigW;
+  let sigH;
+
+  if (isClosing) {
+    sigLeft = sigSeg.left;
+    const rawTop = sigSeg.bottom + 6;
+    const below = segments
+      .filter((s) => s !== sigSeg && s !== dateSeg && s.top > sigSeg.bottom + 14 && s.right > sigLeft - 20 && s.left < sigLeft + 240)
+      .sort((a, b) => a.top - b.top);
+    const nextLine = below[0];
+    const maxBottom = nextLine ? nextLine.top - 4 : rawTop + 36;
+    sigH = clamp(maxBottom - rawTop, 24, 44);
+    sigTop = Math.min(Math.max(0, rawTop), Math.max(0, pageHeight - sigH - 6));
+    const colRight = rightColumnBoundary(sigLeft, sigTop, sigTop + sigH, {
+      segments,
+      dividers,
+      pageWidth,
+      exclude: [sigSeg, ...(dateSeg ? [dateSeg] : [])],
+    });
+    const sameRowDate = dateSeg && Math.abs(dateSeg.baselineY - (sigTop + sigH)) <= 16 && dateSeg.left > sigLeft + 60;
+    const maxRight = sameRowDate ? Math.min(colRight, dateSeg.left - 14) : colRight;
+    sigW = Math.min(220, Math.max(70, maxRight - sigLeft));
+  } else {
+    const inlineSig = INLINE_RE.test(sigSeg.text);
+    const inlineStart = labelTextEndX(sigSeg) + 6;
+    const inlineColRight = rightColumnBoundary(sigSeg.left, sigSeg.top - 38, sigSeg.baselineY + 4, {
+      segments,
+      dividers,
+      pageWidth,
+      exclude: [sigSeg, ...(dateSeg ? [dateSeg] : [])],
+    });
+    const preferInline = inlineSig && inlineColRight - inlineStart >= 64;
+
+    if (preferInline) {
+      sigLeft = inlineStart;
+      const sigBottom = sigSeg.baselineY + 2;
+      const above = segments.filter((s) => s !== sigSeg && s.bottom < sigBottom - 8 && s.right > sigLeft - 10 && s.left < inlineColRight);
+      const nearestAbove = above.sort((a, b) => b.bottom - a.bottom)[0];
+      const ceiling = nearestAbove ? nearestAbove.bottom + 4 : sigBottom - 38;
+      sigH = clamp(Math.min(32, sigBottom - ceiling), 20, 42);
+      sigTop = Math.max(0, sigBottom - sigH);
+      const sameRowDate = dateSeg && Math.abs(dateSeg.baselineY - sigSeg.baselineY) <= Math.max(10, sigSeg.fontH * 1.4) && dateSeg.left > sigLeft + 60;
+      const maxRight = sameRowDate ? Math.min(inlineColRight, dateSeg.left - 14) : inlineColRight;
+      sigW = Math.min(220, Math.max(50, maxRight - sigLeft));
+    } else {
+      sigLeft = sigSeg.left;
+      const sigBottom = Math.max(22, sigSeg.top - 2);
+      const colRight = rightColumnBoundary(sigLeft, sigBottom - 44, sigSeg.bottom, {
+        segments,
+        dividers,
+        pageWidth,
+        exclude: [sigSeg, ...(dateSeg ? [dateSeg] : [])],
+      });
+      const above = segments.filter((s) => s !== sigSeg && s.bottom < sigBottom - 8 && s.right > sigLeft - 10 && s.left < colRight);
+      const nearestAbove = above.sort((a, b) => b.bottom - a.bottom)[0];
+      const ceiling = nearestAbove ? nearestAbove.bottom + 4 : sigBottom - 44;
+      sigH = clamp(Math.min(38, sigBottom - ceiling), 22, 46);
+      sigTop = Math.max(0, sigBottom - sigH);
+      const sameRowDate = dateSeg && Math.abs(dateSeg.baselineY - sigSeg.baselineY) <= Math.max(10, sigSeg.fontH * 1.4) && dateSeg.left > sigLeft + 80;
+      const defaultRight = Math.min(pageWidth - 90, colRight);
+      const maxRight = sameRowDate ? Math.min(colRight, dateSeg.left - 14) : Math.min(colRight, colRight < pageWidth - 20 ? colRight : defaultRight);
+      sigW = Math.min(220, Math.max(55, maxRight - sigLeft));
+    }
+  }
+
+  const sigFrac = { x: sigLeft / pageWidth, y: sigTop / pageHeight, w: sigW / pageWidth, h: sigH / pageHeight };
+  if (!dateSeg) return { sigFrac, dateFrac: null };
 
   return {
     sigFrac,
-    dateFrac: { x: dateLeft / pageWidth, y: dateTop / pageHeight, w: dateW / pageWidth, h: dateH / pageHeight },
+    dateFrac: computeDateBox({ dateSeg, segments, dividers, pageWidth, pageHeight }),
   };
 }
 
 async function detectTextAnchorPlacement(pdfBytes) {
   const { doc, close } = await openPdfjs(pdfBytes);
   try {
-    for (let pageIndex = doc.numPages - 1; pageIndex >= 0; pageIndex--) {
-      const { viewport, items } = await pageTextItems(doc, pageIndex);
-      const segments = groupLabelSegments(items);
-      const sigSeg = findSignatureAnchor(segments);
-      if (!sigSeg) continue;
-      const dateSeg = findDateAnchor(segments, sigSeg, viewport.width);
-      const { sigFrac, dateFrac } = computeAnchorBoxes({
-        sigSeg,
-        dateSeg,
-        segments,
-        pageWidth: viewport.width,
-        pageHeight: viewport.height,
-      });
-      return normalizePlacement({
-        ...anchorFor(pageIndex, doc.numPages),
-        ...sigFrac,
-        ...(dateFrac ? { date: dateFrac } : {}),
-      });
+    const pages = [];
+    for (let pageIndex = 0; pageIndex < doc.numPages; pageIndex++) {
+      const [{ viewport, items }, dividers] = await Promise.all([
+        pageTextItems(doc, pageIndex),
+        extractVerticalDividers(doc, pageIndex),
+      ]);
+      pages.push({ pageIndex, viewport, segments: groupLabelSegments(items), dividers });
     }
-    return null;
+
+    let chosen = null;
+    let isClosing = false;
+    for (let pageIndex = pages.length - 1; pageIndex >= 0; pageIndex--) {
+      const sigSeg = findSignatureAnchor(pages[pageIndex].segments);
+      if (sigSeg) {
+        chosen = { ...pages[pageIndex], sigSeg };
+        break;
+      }
+    }
+    if (!chosen) {
+      for (let pageIndex = pages.length - 1; pageIndex >= 0; pageIndex--) {
+        const closingSeg = findClosingAnchor(pages[pageIndex].segments);
+        if (closingSeg) {
+          chosen = { ...pages[pageIndex], sigSeg: closingSeg };
+          isClosing = true;
+          break;
+        }
+      }
+    }
+    if (!chosen) return null;
+
+    let dateSeg = findDateAnchor(chosen.segments, chosen.sigSeg, chosen.viewport.width, chosen.dividers);
+    let dateFrac = null;
+
+    const { sigFrac, dateFrac: samePageDate } = computeAnchorBoxes({
+      sigSeg: chosen.sigSeg,
+      dateSeg,
+      segments: chosen.segments,
+      dividers: chosen.dividers,
+      pageWidth: chosen.viewport.width,
+      pageHeight: chosen.viewport.height,
+      isClosing,
+    });
+    dateFrac = samePageDate;
+
+    if (!dateFrac && pages.length > 1) {
+      for (const page of pages) {
+        if (page.pageIndex === chosen.pageIndex) continue;
+        const otherDate = findStandaloneDateAnchor(page.segments, page.viewport.width);
+        if (otherDate) {
+          dateFrac = {
+            ...computeDateBox({
+              dateSeg: otherDate,
+              segments: page.segments,
+              dividers: page.dividers,
+              pageWidth: page.viewport.width,
+              pageHeight: page.viewport.height,
+            }),
+            ...anchorFor(page.pageIndex, doc.numPages),
+          };
+          break;
+        }
+      }
+    }
+
+    return normalizePlacement({
+      ...anchorFor(chosen.pageIndex, doc.numPages),
+      ...sigFrac,
+      ...(dateFrac ? { date: dateFrac } : {}),
+    });
   } finally {
     await close().catch(() => {});
   }

@@ -2,9 +2,10 @@ import { PDFDocument, concatTransformationMatrix, popGraphicsState, pushGraphics
 import { flattenPdfDocument } from '../pdf/flatten.js';
 import { drawSerialStamp, embedStampFonts } from '../pdf/stamp.js';
 import { effectiveCropBox, extractPageTextBoxes } from './detect.js';
-import { placementBox, resolvePageIndex, visualFrame } from './placement.js';
+import { placementBox, resolveDatePageIndex, resolvePageIndex, visualFrame } from './placement.js';
 
 export const MAX_PAGES = 50;
+export const MAX_BATCH_NAME = 120;
 const INK = rgb(0.05, 0.1, 0.45);
 const SERIAL_STAMP = { width: 124, height: 22, right: 18, bottom: 14, top: 12, left: 72 };
 const EXPORT_HINT = 'Export it to PDF first (in Word: File > Save As > PDF), then upload the PDF.';
@@ -29,14 +30,77 @@ export function cleanFilename(name) {
   return (base || 'document.pdf').slice(0, 200);
 }
 
-/** `DA-0001_<original-name>.pdf`, safe as a ZIP entry and a download name. */
-export function signedFilename(serial, filename) {
+/** Validate and clean an optional custom batch name (`null` clears it). */
+export function normalizeBatchName(raw) {
+  if (raw === undefined || raw === null) return null;
+  const cleaned = String(raw)
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  if (cleaned.length > MAX_BATCH_NAME) {
+    throw Object.assign(new Error(`Batch name must be ${MAX_BATCH_NAME} characters or fewer`), {
+      status: 400,
+      expose: true,
+      code: 'invalid_name',
+    });
+  }
+  return cleaned;
+}
+
+/** Safe ZIP download filename, using the batch name when set. */
+export function batchZipFilename(batch, dateStr, defaultScope = 'DA') {
+  if (batch?.name) {
+    const safe = String(batch.name)
+      .normalize('NFC')
+      .replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[.-]+|[.-]+$/g, '')
+      .slice(0, 100)
+      .replace(/^[.-]+|[.-]+$/g, '');
+    if (safe) return `${safe}.zip`;
+  }
+  if (batch?.serialEnabled !== false) {
+    const scopeLabel = batch?.serialScope || defaultScope || 'DA';
+    return `${scopeLabel}-batch-${batch.id}-${dateStr}.zip`;
+  }
+  return `batch-${batch.id}-${dateStr}.zip`;
+}
+
+/** Ensure distinct ZIP entry filenames when a no-serial batch holds duplicate upload names. */
+export function uniqueZipFilename(usedLowerSet, candidateName) {
+  const clean = cleanFilename(candidateName);
+  const key = clean.toLowerCase();
+  if (!usedLowerSet.has(key)) {
+    usedLowerSet.add(key);
+    return clean;
+  }
+  const ext = clean.toLowerCase().endsWith('.pdf') ? clean.slice(-4) : '';
+  const stem = ext ? clean.slice(0, -4) : clean;
+  let n = 2;
+  while (true) {
+    const candidate = `${stem} (${n})${ext}`;
+    const cKey = candidate.toLowerCase();
+    if (!usedLowerSet.has(cKey)) {
+      usedLowerSet.add(cKey);
+      return candidate;
+    }
+    n += 1;
+  }
+}
+
+/** `DA-0001_<original-name>.pdf` when serials are on, `<original-name>.pdf` when serials are off, or `VOID_...` if voided. */
+export function signedFilename(serial, filename, { serialEnabled = true } = {}) {
   const base = cleanFilename(filename)
     .replace(/\.pdf$/i, '')
     .replace(/[\\/:*?"<>|]+/g, '_')
     .replace(/\s+/g, ' ')
     .trim();
-  return serial ? `${serial}_${base || 'document'}.pdf` : `VOID_${base || 'document'}.pdf`;
+  if (serial) return `${serial}_${base || 'document'}.pdf`;
+  if (!serialEnabled) return `${base || 'document'}.pdf`;
+  return `VOID_${base || 'document'}.pdf`;
 }
 
 /**
@@ -129,12 +193,12 @@ export function serialStampRect(frame, occupied = []) {
 }
 
 /**
- * Stamp a batch document: the serial in a clear margin of page 1 (default bottom right), and the
- * signature image with the signed date in its date field or beside it. An empty `serial` draws the
- * red DRAFT stamp (previews and the pre-flight check). Returns the new PDF, signature placement,
- * and serial rect.
+ * Stamp a batch document: optionally the serial in a clear margin of page 1 (default bottom right),
+ * and the signature image with the signed date in its date field (on the date's page) or beside the
+ * signature. When `includeSerial` is true and `serial` is empty, draws the red DRAFT stamp
+ * (previews and the pre-flight check). When `includeSerial` is false, draws no serial or DRAFT stamp.
  */
-export async function stampDocument(originalPdf, { serial = '', placement, signaturePng, dateText }) {
+export async function stampDocument(originalPdf, { serial = '', includeSerial = true, placement, signaturePng, dateText }) {
   const doc = await PDFDocument.load(originalPdf, { updateMetadata: false });
   const fonts = await embedStampFonts(doc);
   flattenPdfDocument(doc, { font: fonts.regular });
@@ -142,40 +206,54 @@ export async function stampDocument(originalPdf, { serial = '', placement, signa
 
   let signature = null;
   let sigPageIndex = -1;
+  let datePageIndex = -1;
   let sigBox = null;
-  let sigDateBox = null;
+  let dateBox = null;
   if (placement && signaturePng) {
     sigPageIndex = resolvePageIndex(placement, pages.length);
     const sigFrame = frameOf(pages[sigPageIndex]);
     sigBox = placementBox(sigFrame, placement);
-    if (placement.date) sigDateBox = placementBox(sigFrame, placement.date);
+    if (placement.date) {
+      datePageIndex = resolveDatePageIndex(placement, pages.length);
+      dateBox = placementBox(frameOf(pages[datePageIndex]), placement.date);
+    } else {
+      datePageIndex = sigPageIndex;
+    }
   }
 
-  const occupied = await extractPageTextBoxes(originalPdf, 0).catch(() => []);
-  if (sigPageIndex === 0 && sigBox) {
-    occupied.push(sigBox);
-    if (sigDateBox) occupied.push(sigDateBox);
+  let serialRect = null;
+  if (includeSerial) {
+    const occupied = await extractPageTextBoxes(originalPdf, 0).catch(() => []);
+    if (sigPageIndex === 0 && sigBox) occupied.push(sigBox);
+    if (datePageIndex === 0 && dateBox) occupied.push(dateBox);
+    const first = pages[0];
+    const firstFrame = frameOf(first);
+    serialRect = serialStampRect(firstFrame, occupied);
+    inVisualFrame(first, firstFrame, () => drawSerialStamp(first, serialRect, serial, fonts));
   }
-
-  const first = pages[0];
-  const firstFrame = frameOf(first);
-  const serialRect = serialStampRect(firstFrame, occupied);
-  inVisualFrame(first, firstFrame, () => drawSerialStamp(first, serialRect, serial, fonts));
 
   if (placement && signaturePng) {
-    const page = pages[sigPageIndex];
-    const frame = frameOf(page);
-    const box = sigBox;
+    const sigPage = pages[sigPageIndex];
+    const sigFrame = frameOf(sigPage);
     const png = await doc.embedPng(signaturePng);
-    inVisualFrame(page, frame, () => {
-      const [x, y, w, h] = box;
+    inVisualFrame(sigPage, sigFrame, () => {
+      const [x, y, w, h] = sigBox;
       const scale = Math.min(w / png.width, h / png.height);
       const dw = png.width * scale;
       const dh = png.height * scale;
-      page.drawImage(png, { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh });
-      if (dateText) drawDate(page, frame, box, dateText, fonts.regular, placement.date);
+      sigPage.drawImage(png, { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh });
+      if (dateText && (!placement.date || datePageIndex === sigPageIndex)) {
+        drawDate(sigPage, sigFrame, sigBox, dateText, fonts.regular, placement.date);
+      }
     });
-    signature = { pageIndex: sigPageIndex, box };
+    if (dateText && placement.date && datePageIndex !== sigPageIndex) {
+      const datePage = pages[datePageIndex];
+      const dateFrame = frameOf(datePage);
+      inVisualFrame(datePage, dateFrame, () => {
+        drawDate(datePage, dateFrame, sigBox, dateText, fonts.regular, placement.date);
+      });
+    }
+    signature = { pageIndex: sigPageIndex, box: sigBox };
   }
   return { pdf: Buffer.from(await doc.save()), signature, serialRect };
 }

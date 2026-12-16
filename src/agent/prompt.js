@@ -1,3 +1,5 @@
+import { DEFAULT_AGENT_SCOPES } from '../auth/crypto.js';
+
 export const PROMPT_TEMPLATE_VERSION = '2';
 
 export function buildAgentCurlExample({ registerUrl, code }) {
@@ -25,7 +27,14 @@ export function buildAgentSetupPrompt({
   expiresAt = null,
 } = {}) {
   const urls = normalizePromptUrls({ baseUrl, registerUrl, mcpUrl, apiBaseUrl });
-  const scopeList = Array.isArray(scopes) && scopes.length ? scopes.join(', ') : 'records:read, forms:read, batch:read, bot:read';
+  const scopeArray = Array.isArray(scopes) && scopes.length ? scopes : [...DEFAULT_AGENT_SCOPES];
+  const scopeList = scopeArray.join(', ');
+  const canPrepare = scopeArray.includes('batch:prepare');
+  const canWriteForms = scopeArray.includes('forms:write');
+  const capabilitySummary =
+    canPrepare || canWriteForms
+      ? 'agents can inspect records, build form drafts, stage and place batches, and preview PDFs, but can never sign, approve, release, or void'
+      : 'agents can inspect records, forms, and verify PDFs, but can never sign, approve, release, or void';
   const cleanCode = code ? String(code).trim() : '';
 
   if (cleanCode) {
@@ -36,7 +45,7 @@ export function buildAgentSetupPrompt({
       `- One-time invite code: ${cleanCode}`,
       ...(expiresAt ? [`- Expires at: ${expiresAt} (burns immediately on first use)`] : ['- Single-use invite (burns immediately on first use)']),
       `- Granted scopes: ${scopeList}`,
-      `- Signing authority: NONE (human-locked; agents can inspect records, forms, and verify PDFs, but can never sign, approve, release, or void)`,
+      `- Signing authority: NONE (human-locked; ${capabilitySummary})`,
       '',
       'Steps:',
       `1. Exchange the one-time invite code for your scoped Bearer token:`,
@@ -45,8 +54,8 @@ export function buildAgentSetupPrompt({
       `   {"code":"${cleanCode}","agent_name":"<your-agent-name>"}`,
       `   (Or via CLI: \`r4f auth register --url ${urls.baseUrl} --code ${cleanCode} --agent-name "<your-agent-name>" --save\`)`,
       `2. Store the returned \`r4f_...\` Bearer token securely in your environment variables, OS keyring, \`0600\` config file, or MCP client config (e.g., \`R4F_TOKEN\` and \`R4F_URL=${urls.baseUrl}\`). NEVER commit it to files or print the raw token in chat.`,
-      `3. Connect using Remote MCP (Streamable HTTP) at \`${urls.mcpUrl}\` with \`Authorization: Bearer <R4F_TOKEN>\`, the REST API under \`${urls.apiBaseUrl}\`, or the deterministic \`r4f\` CLI (\`r4f health\`, \`r4f forms list\`, \`r4f records list\`, \`r4f records verify <id>\`, \`r4f audit verify\`).`,
-      `4. Run a read-only smoke test (\`r4f health\` / \`GET ${urls.baseUrl}/healthz\` and either \`r4f forms list\`, \`GET ${urls.apiBaseUrl}/records?limit=1\`, or the MCP \`workspace_summary\` tool), then confirm you are connected and tell me what active forms you see.`,
+      `3. Connect using Remote MCP (Streamable HTTP) at \`${urls.mcpUrl}\` with \`Authorization: Bearer <R4F_TOKEN>\`, the REST API under \`${urls.apiBaseUrl}\`, or the deterministic \`r4f\` CLI (\`r4f health\`, \`r4f forms list\`, \`r4f records list\`, \`r4f records verify <id>\`, \`r4f batch status\`, \`r4f audit verify\`).`,
+      `4. Run a smoke test (\`r4f health\` / \`GET ${urls.baseUrl}/healthz\` and either \`r4f forms list\`, \`GET ${urls.apiBaseUrl}/records?limit=1\`, or the MCP \`workspace_summary\` tool), then confirm you are connected and tell me what active forms you see.`,
     ].join('\n');
   }
 
@@ -57,8 +66,8 @@ export function buildAgentSetupPrompt({
     `- Remote MCP (Streamable HTTP): ${urls.mcpUrl}`,
     `- REST API base: ${urls.apiBaseUrl}`,
     `- One-time agent registration endpoint: ${urls.registerUrl}`,
-    `- Recommended read-only scopes: ${scopeList}`,
-    `- Signing authority: NONE (human-locked; agents can inspect records, forms, and verify PDFs, but can never sign, approve, release, or void)`,
+    `- Default non-signing scopes: ${scopeList}`,
+    `- Signing authority: NONE (human-locked; ${capabilitySummary})`,
     '',
     'Setup & deterministic commands:',
     `1. Configure \`R4F_URL=${urls.baseUrl}\` and store your scoped \`r4f_...\` token in \`R4F_TOKEN\`, OS keyring, or a \`0600\` config file (obtain a token from an admin via \`/admin/#agent-invites\` or \`r4f auth register --url ${urls.baseUrl} --code <ONE_TIME_CODE> --save\`).`,

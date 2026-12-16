@@ -346,7 +346,7 @@ for (const backend of batchBackends()) {
       assert.equal((await call(`/api/bot/batches/${b}/documents`)).headers.get('allow'), 'POST');
     });
 
-    it('stays off the main port: a Bearer token with every scope cannot sign, skip, download or zip there, and the bot routes do not exist there', async () => {
+    it('stays off the main port: a Bearer token with every scope cannot sign, skip, set signature, or complete there, while read/download works and bot routes 404', async () => {
       const mainConfig = loadConfig({});
       const app = createServer({ config: mainConfig, registry, repo, authService, logger: silentLogger });
       const url = await listen(app);
@@ -356,11 +356,16 @@ for (const backend of batchBackends()) {
         for (const [method, p] of [
           ['POST', `/api/batch/batches/${signedBatch}/documents/${pendingDoc.id}/sign`],
           ['POST', `/api/batch/batches/${signedBatch}/documents/${pendingDoc.id}/skip`],
-          ['GET', `/api/batch/batches/${signedBatch}/documents/${signedDoc.id}/signed.pdf`],
-          ['GET', `/api/batch/batches/${signedBatch}/download.zip`],
+          ['PUT', `/api/batch/batches/${signedBatch}/signature`],
+          ['POST', `/api/batch/batches/${signedBatch}/complete`],
+          ['POST', `/api/batch/batches/${signedBatch}/deliver`],
         ]) {
-          assert.equal((await c.req(method, p, { bearer, json: method === 'POST' ? {} : undefined })).status, 403, `${method} ${p}`);
+          const r = await c.req(method, p, { bearer, json: {} });
+          assert.equal(r.status, 403, `${method} ${p}`);
+          assert.equal((await r.json()).code, 'human_session_required', `${method} ${p}`);
         }
+        assert.equal((await c.req('GET', `/api/batch/batches/${signedBatch}/documents/${signedDoc.id}/signed.pdf`, { bearer })).status, 200);
+        assert.equal((await c.req('GET', `/api/batch/batches/${signedBatch}/download.zip`, { bearer })).status, 200);
         // the bot routes themselves do not exist on the main listener
         assert.equal((await c.get('/api/bot/status', { bearer })).status, 404);
         assert.equal((await c.req('POST', '/api/bot/batches', { bearer, json: {} })).status, 404);

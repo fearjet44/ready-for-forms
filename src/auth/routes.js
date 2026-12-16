@@ -1,7 +1,7 @@
 import { json } from '../http.js';
 import { getOrgBrandingSettings } from '../forms/org-settings.js';
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
-import { API_TOKEN_SCOPES, hashToken } from './crypto.js';
+import { API_TOKEN_SCOPES, DEFAULT_AGENT_SCOPES, hashToken } from './crypto.js';
 import { SESSION_COOKIE } from './service.js';
 
 const MAX_BAD_ATTEMPTS = 5; // per IP (or IP+user) per window
@@ -860,7 +860,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
     [
       'GET',
       /^\/api\/admin\/tokens$/,
-      adminHuman(async () => json(200, { tokens: await repo.listApiTokens(), scopes: API_TOKEN_SCOPES })),
+      adminHuman(async () => json(200, { tokens: await repo.listApiTokens(), scopes: API_TOKEN_SCOPES, defaultScopes: DEFAULT_AGENT_SCOPES })),
     ],
     [
       'POST',

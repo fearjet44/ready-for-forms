@@ -2765,11 +2765,45 @@ export class SqliteRepository {
 
   // Batch signing: batches
 
-  async createBatch({ serialScope, timezone = 'UTC', createdBy = null, via = null }) {
-    const scope = normalizeScope(serialScope);
+  async createBatch({ kind = 'generic', name = null, serialEnabled = true, serialScope = '', timezone = 'UTC', createdBy = null, via = null }) {
+    const cleanKind = String(kind || 'generic').trim().toLowerCase();
+    const useSerial = Boolean(serialEnabled);
+    const scope = useSerial ? normalizeScope(serialScope) : '';
+    const cleanName = name == null || String(name).trim() === '' ? null : String(name).trim();
     return this.tx(() => {
-      const { id } = this.get('INSERT INTO batches (serial_scope, timezone, created_by) VALUES (?, ?, ?) RETURNING id', scope, timezone, createdBy);
-      this.insertAudit({ actorUserId: createdBy, action: 'batch.create', entityType: 'batch', entityId: id, details: { serialScope: scope, ...(via ? { via } : {}) } });
+      const { id } = this.get(
+        'INSERT INTO batches (kind, name, serial_enabled, serial_scope, timezone, created_by) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+        cleanKind,
+        cleanName,
+        useSerial ? 1 : 0,
+        scope,
+        timezone,
+        createdBy,
+      );
+      this.insertAudit({
+        actorUserId: createdBy,
+        action: 'batch.create',
+        entityType: 'batch',
+        entityId: id,
+        details: { kind: cleanKind, name: cleanName, serialEnabled: useSerial, serialScope: useSerial ? scope : null, ...(via ? { via } : {}) },
+      });
+      return this.batchIn(id);
+    });
+  }
+
+  async renameBatch(id, name, { actorUserId = null, via = null } = {}) {
+    const cleanName = name == null || String(name).trim() === '' ? null : String(name).trim();
+    return this.tx(() => {
+      const prev = this.get('SELECT name FROM batches WHERE id = ?', id);
+      if (!prev) throw notFound('Batch', id);
+      this.db.prepare(`UPDATE batches SET name = ?, updated_at = ${NOW} WHERE id = ?`).run(cleanName, id);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.rename',
+        entityType: 'batch',
+        entityId: id,
+        details: { previousName: prev.name ?? null, name: cleanName, ...(via ? { via } : {}) },
+      });
       return this.batchIn(id);
     });
   }
@@ -2807,11 +2841,11 @@ export class SqliteRepository {
     });
   }
 
-  async setBatchPlacement(id, placement, { actorUserId = null } = {}) {
+  async setBatchPlacement(id, placement, { actorUserId = null, via = null } = {}) {
     return this.tx(() => {
       const { changes } = this.db.prepare(`UPDATE batches SET placement = ?, updated_at = ${NOW} WHERE id = ?`).run(JSON.stringify(placement), id);
       if (!changes) throw notFound('Batch', id);
-      this.insertAudit({ actorUserId, action: 'batch.placement', entityType: 'batch', entityId: id, details: { placement } });
+      this.insertAudit({ actorUserId, action: 'batch.placement', entityType: 'batch', entityId: id, details: { placement, ...(via ? { via } : {}) } });
       return this.batchIn(id);
     });
   }
@@ -2905,13 +2939,13 @@ export class SqliteRepository {
     return toBuffer(this.get(`SELECT ${column} AS pdf FROM batch_documents WHERE id = ?`, id)?.pdf);
   }
 
-  async setDocumentPlacement(id, placement, { actorUserId = null } = {}) {
+  async setDocumentPlacement(id, placement, { actorUserId = null, via = null } = {}) {
     return this.tx(() => {
       const { changes } = this.db
         .prepare(`UPDATE batch_documents SET placement = ?, updated_at = ${NOW} WHERE id = ? AND status IN ('pending', 'skipped')`)
         .run(placement == null ? null : JSON.stringify(placement), id);
       if (!changes) throw this.unchangeable(id);
-      this.insertAudit({ actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement } });
+      this.insertAudit({ actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement, ...(via ? { via } : {}) } });
       return this.docIn(id);
     });
   }
@@ -2929,19 +2963,23 @@ export class SqliteRepository {
     });
   }
 
-  async claimDocumentSerial({ documentId, scope, prefix = '', padding = 5, startNumber = 1, claimedAt, staleBefore, issuedBy = null }) {
-    const s = normalizeScope(scope);
-    const settings = validateScopeSettings({ prefix, padding, startNumber });
+  async claimDocumentSerial({ documentId, serialEnabled = true, scope, prefix = '', padding = 5, startNumber = 1, claimedAt, staleBefore, issuedBy = null }) {
+    const useSerial = Boolean(serialEnabled);
+    const s = useSerial ? normalizeScope(scope) : '';
+    const settings = useSerial ? validateScopeSettings({ prefix, padding, startNumber }) : null;
     return this.tx(() => {
       const row = this.get('SELECT status, claimed_at FROM batch_documents WHERE id = ?', documentId);
       if (!row) throw notFound('Batch document', documentId);
       if (row.status === 'signed') return { state: 'signed', document: this.docIn(documentId) };
       if (row.status === 'signing') {
         if (new Date(row.claimed_at) > new Date(staleBefore)) return { state: 'busy', document: this.docIn(documentId) };
-        this.voidDocumentSerialsIn(documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
+        if (useSerial) this.voidDocumentSerialsIn(documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
       }
-      this.ensureScopeIn(s, settings, issuedBy);
-      const serial = this.allocateIn({ scope: s, issuedBy, batchDocumentId: documentId });
+      let serial = null;
+      if (useSerial) {
+        this.ensureScopeIn(s, settings, issuedBy);
+        serial = this.allocateIn({ scope: s, issuedBy, batchDocumentId: documentId });
+      }
       this.db
         .prepare(`UPDATE batch_documents SET status = 'signing', claimed_at = ?, last_error = NULL, updated_at = ${NOW} WHERE id = ?`)
         .run(claimedAt, documentId);
@@ -2951,7 +2989,7 @@ export class SqliteRepository {
 
   async completeDocumentSigning({
     documentId,
-    serialId,
+    serialId = null,
     signedPdf,
     signedSha256,
     signedAt,
@@ -2962,25 +3000,43 @@ export class SqliteRepository {
     actorUserId = null,
   }) {
     return this.tx(() => {
-      const { changes } = this.db
-        .prepare(
-          `UPDATE batch_documents SET status = 'signed', signed_pdf = ?3, signed_sha256 = ?4, signed_at = ?5, signer_name = ?6,
-             signature_sha256 = ?7, signature_intent = ?8, placement = ?9, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
-           WHERE id = ?1 AND status = 'signing'
-             AND EXISTS (SELECT 1 FROM serials WHERE id = ?2 AND batch_document_id = ?1 AND status = 'issued')`,
-        )
-        .run(
-          documentId,
-          serialId,
-          Buffer.from(signedPdf),
-          signedSha256,
-          signedAt,
-          signerName,
-          signatureSha256,
-          signatureIntent,
-          JSON.stringify(placement),
-        );
-      if (!changes) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
+      const res =
+        serialId != null
+          ? this.db
+              .prepare(
+                `UPDATE batch_documents SET status = 'signed', signed_pdf = ?3, signed_sha256 = ?4, signed_at = ?5, signer_name = ?6,
+                   signature_sha256 = ?7, signature_intent = ?8, placement = ?9, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
+                 WHERE id = ?1 AND status = 'signing'
+                   AND EXISTS (SELECT 1 FROM serials WHERE id = ?2 AND batch_document_id = ?1 AND status = 'issued')`,
+              )
+              .run(
+                documentId,
+                serialId,
+                Buffer.from(signedPdf),
+                signedSha256,
+                signedAt,
+                signerName,
+                signatureSha256,
+                signatureIntent,
+                JSON.stringify(placement),
+              )
+          : this.db
+              .prepare(
+                `UPDATE batch_documents SET status = 'signed', signed_pdf = ?2, signed_sha256 = ?3, signed_at = ?4, signer_name = ?5,
+                   signature_sha256 = ?6, signature_intent = ?7, placement = ?8, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
+                 WHERE id = ?1 AND status = 'signing'`,
+              )
+              .run(
+                documentId,
+                Buffer.from(signedPdf),
+                signedSha256,
+                signedAt,
+                signerName,
+                signatureSha256,
+                signatureIntent,
+                JSON.stringify(placement),
+              );
+      if (!res.changes) throw new StorageError(`Batch document ${documentId} is no longer being signed with that serial`, { code: 'claim_lost', status: 409 });
       const doc = this.docIn(documentId);
       this.insertAudit({
         actorUserId,
@@ -2989,7 +3045,7 @@ export class SqliteRepository {
         entityId: documentId,
         details: {
           batchId: doc.batchId,
-          serial: doc.serial,
+          serial: doc.serial ?? null,
           originalSha256: doc.originalSha256,
           signedSha256,
           signatureSha256,
@@ -3001,9 +3057,9 @@ export class SqliteRepository {
     });
   }
 
-  async abandonDocumentSigning({ documentId, serialId, reason, actorUserId = null }) {
+  async abandonDocumentSigning({ documentId, serialId = null, reason, actorUserId = null }) {
     return this.tx(() => {
-      const voided = this.voidDocumentSerialsIn(documentId, reason, actorUserId, serialId);
+      const voided = serialId != null ? this.voidDocumentSerialsIn(documentId, reason, actorUserId, serialId) : [];
       this.db
         .prepare(`UPDATE batch_documents SET status = 'pending', claimed_at = NULL, last_error = ?, updated_at = ${NOW} WHERE id = ? AND status = 'signing'`)
         .run(reason, documentId);

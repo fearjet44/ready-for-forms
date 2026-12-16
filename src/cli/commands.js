@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildAgentSetupPrompt, normalizePromptUrls, PROMPT_TEMPLATE_VERSION } from '../agent/prompt.js';
-import { API_TOKEN_SCOPES, DEFAULT_AGENT_READ_SCOPES } from '../auth/crypto.js';
+import { API_TOKEN_SCOPES, DEFAULT_AGENT_SCOPES } from '../auth/crypto.js';
 import { parseArgs, parseNonNegativeInt, parsePositiveInt } from './args.js';
 import { createHttpClient, sanitizeFilename } from './client.js';
 import { createOsKeyring, normalizeBaseUrl, readConfigFile, resolveCliConfig, writeConfigFile } from './config.js';
@@ -429,7 +429,7 @@ export async function cmdAgentPrompt(argv, ctx) {
   if (positionals.length) throw usageError(`Unexpected argument: ${positionals[0]}`);
 
   const cfg = resolveCliConfig({ flags, env: ctx.env, platform: ctx.platform, keyring: ctx.keyring });
-  let scopes = [...DEFAULT_AGENT_READ_SCOPES];
+  let scopes = [...DEFAULT_AGENT_SCOPES];
   if (flags.scopes !== undefined) {
     const parsed = String(flags.scopes)
       .split(',')

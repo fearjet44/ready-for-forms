@@ -21,26 +21,26 @@ export function clampBox({ x, y, w, h }) {
   };
 }
 
-const stripDate = (box) => {
-  if (!box?.date) return box;
+const stripSamePageDate = (box) => {
+  if (!box?.date || box.date.page != null) return box;
   const { date: _date, ...rest } = box;
   return rest;
 };
 
 /** Move the box by a fraction of the page, keeping its size. */
 export function moveBox(box, dx, dy) {
-  return { ...stripDate(box), ...clampBox({ ...box, x: box.x + dx, y: box.y + dy }) };
+  return { ...stripSamePageDate(box), ...clampBox({ ...box, x: box.x + dx, y: box.y + dy }) };
 }
 
 /** Center the box on a tap, keeping its size. */
 export function placeBoxAt(box, fx, fy) {
-  return { ...stripDate(box), ...clampBox({ ...box, x: fx - box.w / 2, y: fy - box.h / 2 }) };
+  return { ...stripSamePageDate(box), ...clampBox({ ...box, x: fx - box.w / 2, y: fy - box.h / 2 }) };
 }
 
 /** Resize from the top-left corner, which stays put. The pointer is the new bottom-right. */
 export function resizeBox(box, right, bottom) {
   return {
-    ...stripDate(box),
+    ...stripSamePageDate(box),
     ...clampBox({
       x: box.x,
       y: box.y,
@@ -63,12 +63,38 @@ export function pageOf(placement, pageCount) {
   return placement.anchor === 'end' ? Math.max(last - placement.page, 0) : Math.min(placement.page, last);
 }
 
-/** The same box, retargeted at a page the signer tapped. */
-export function placementOnPage(placement, pageIndex, pageCount) {
-  return { ...stripDate(placement), ...anchorFor(pageIndex, pageCount) };
+/** 0-based page the date box lands on (defaults to the signature page). */
+export function datePageOf(placement, pageCount) {
+  if (placement?.date?.page != null) {
+    return pageOf({ page: placement.date.page, anchor: placement.date.anchor || 'start' }, pageCount);
+  }
+  return pageOf(placement, pageCount);
 }
 
-const sameRect = (a, b) => Boolean(a && b) && ['x', 'y', 'w', 'h'].every((k) => a[k] === b[k]);
+/** The same box, retargeted at a page the signer tapped. */
+export function placementOnPage(placement, pageIndex, pageCount) {
+  return { ...stripSamePageDate(placement), ...anchorFor(pageIndex, pageCount) };
+}
+
+/** Move only the date box onto `pageIndex` (preserving the signature page and coordinates). */
+export function dateOnPage(placement, pageIndex, pageCount) {
+  const target = anchorFor(pageIndex, pageCount);
+  const baseDate = placement.date
+    ? { x: placement.date.x, y: placement.date.y, w: placement.date.w, h: placement.date.h }
+    : {
+        x: round4(Math.min(Math.max(placement.x + placement.w + 0.02, 0), 0.82)),
+        y: round4(placement.y),
+        w: 0.16,
+        h: round4(Math.max(0.025, Math.min(placement.h, 0.04))),
+      };
+  return { ...placement, date: { ...baseDate, ...target } };
+}
+
+const sameRect = (a, b) =>
+  Boolean(a && b) &&
+  ['x', 'y', 'w', 'h'].every((k) => a[k] === b[k]) &&
+  (a.page ?? null) === (b.page ?? null) &&
+  (a.anchor ?? null) === (b.anchor ?? null);
 
 export const sameBox = (a, b) =>
   Boolean(a && b) &&

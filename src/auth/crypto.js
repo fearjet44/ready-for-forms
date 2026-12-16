@@ -15,7 +15,9 @@ export const API_TOKEN_SCOPES = Object.freeze([
   'forms:read',
   'forms:write',
 ]);
-/** Default read-only scopes for one-click agent self-registration invites. */
+/** Default max non-signing scopes for one-click agent invites and API tokens. */
+export const DEFAULT_AGENT_SCOPES = Object.freeze([...API_TOKEN_SCOPES]);
+/** Legacy strict read-only scope subset (kept exported for tests and explicit read-only callers). */
 export const DEFAULT_AGENT_READ_SCOPES = Object.freeze(['records:read', 'forms:read', 'batch:read', 'bot:read']);
 /** Scopes that mean anything on the bot listener (port 3412); a token with none of them is refused there. */
 export const BOT_LISTENER_SCOPES = Object.freeze(['bot:read', 'batch:read', 'batch:prepare', 'batch:download']);
