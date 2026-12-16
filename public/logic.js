@@ -155,9 +155,9 @@ export function displayRecordStatus(recordOrStatus) {
   return String(status || '—');
 }
 
-export function stageSignerHint(stage, user, allStages = []) {
+export function stageSignerHint(stage, user, allStages = [], { soloNoRoles = false } = {}) {
   if (!stage) return { canSign: false, reason: 'No active stage.' };
-  if (Array.isArray(stage.roles) && user?.role && !stage.roles.includes(user.role)) {
+  if (!soloNoRoles && Array.isArray(stage.roles) && user?.role && !stage.roles.includes(user.role)) {
     return { canSign: false, reason: `Your role (${user.role}) cannot sign this stage. Required: ${stage.roles.join(', ')}.` };
   }
   if (stage.allowSameSigner === false && user?.id != null) {
@@ -178,7 +178,8 @@ export function instanceProgressText(inst) {
   return `${signed} / ${total} signed${next}`;
 }
 
-export function canContinueInstance(user) {
+export function canContinueInstance(user, { soloNoRoles = false } = {}) {
+  if (soloNoRoles) return Boolean(user);
   return ['admin', 'pilot', 'mechanic'].includes(user?.role);
 }
 

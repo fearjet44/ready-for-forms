@@ -74,7 +74,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
   };
 
   const isMfaAdmin = (sessionAuth) =>
-    sessionAuth.user.role === 'admin' &&
+    (config.auth?.plan === 'solo' || sessionAuth.user.role === 'admin') &&
     Boolean(
       (sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified) ||
         // Solo plan (#72): an administrator without 2FA enrolled has the same admin rights.
@@ -121,6 +121,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           send,
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,
+          soloNoRoles: config.auth?.plan === 'solo',
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,
@@ -174,6 +175,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           send,
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,
+          soloNoRoles: config.auth?.plan === 'solo',
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,
@@ -199,6 +201,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           logger,
           actorUserId: sessionAuth.user.id,
           actorRole: sessionAuth.user.role,
+          soloNoRoles: config.auth?.plan === 'solo',
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,

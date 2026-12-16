@@ -514,7 +514,7 @@ async function init() {
     }
 
     renderNav(authState.user);
-    if (authState.user.role !== 'admin') {
+    if (authState.plan !== 'solo' && authState.user.role !== 'admin') {
       setMsg($('vaultErr'), 'err', 'Administrator access is required for the Forms Vault.');
       return;
     }

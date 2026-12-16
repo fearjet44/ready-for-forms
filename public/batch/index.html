@@ -80,7 +80,7 @@
         <p class="hint">Draw once or upload a signature image for the whole batch. Each PDF is stamped with the signature image, date, and sequential serial, and your PIN check, intent, signer, and file SHA-256 are recorded in the audit log — it does not add a PDF digital certificate or Signature Certificate page. For records that need an embedded Signature Certificate, use a signed form on the <a href="/">Forms</a> page.</p>
         <div class="field" style="margin-bottom: 12px">
           <label for="signerName">Signer</label>
-          <input id="signerName" type="text" autocomplete="name" placeholder="A. Testpilot" />
+          <input id="signerName" type="text" autocomplete="name" placeholder="Alex Morgan" />
         </div>
         <div class="field" id="profileField" style="margin-bottom: 12px" hidden>
           <label for="profile">Saved signature</label>
@@ -143,9 +143,9 @@
         <button type="button" class="secondary" id="moveDateHere" hidden>Date on this page</button>
         <span id="pagePlacementHint" class="badge" hidden></span>
         <span class="spacer"></span>
-        <label class="per-letter-toggle"><input type="checkbox" id="perLetterPin" /><span>PIN every letter</span></label>
-        <button type="button" class="secondary" id="applyAll" aria-pressed="true">Every letter</button>
-        <button type="button" class="secondary" id="onlyThis" aria-pressed="false">Only this letter</button>
+        <label class="per-letter-toggle"><input type="checkbox" id="perLetterPin" /><span>PIN every document</span></label>
+        <button type="button" class="secondary" id="applyAll" aria-pressed="true">Every document</button>
+        <button type="button" class="secondary" id="onlyThis" aria-pressed="false">Only this document</button>
       </div>
       <footer class="q-bar">
         <button type="button" class="secondary" id="docPrev">Back</button>
@@ -159,7 +159,7 @@
 
     <dialog id="pinGate" class="gate" aria-labelledby="pinGateTitle">
       <div class="card">
-        <div class="micro">AC 120-78A Signature Control</div>
+        <div class="micro">Electronic Signature Control</div>
         <h2 id="pinGateTitle">Confirm signing PIN</h2>
         <p id="batchPinHint" class="hint" hidden>No signing PIN configured yet. <a href="/account.html">Set your PIN on Account</a> before signing.</p>
         <form id="pinGateForm" autocomplete="off" novalidate>

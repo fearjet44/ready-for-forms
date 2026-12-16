@@ -2,6 +2,7 @@ import { json } from '../http.js';
 import {
   getOrgBrandingSettings,
   getOrgCrewSettings,
+  getOrgLabelSettings,
   getOrgLogoBinary,
   getOrgMaintenanceSettings,
   getOrgStageRoleOverrides,
@@ -9,6 +10,7 @@ import {
   resolveCrewPickList,
   updateOrgBrandingSettings,
   updateOrgCrewSettings,
+  updateOrgLabelSettings,
   updateOrgMaintenanceSettings,
   updateOrgStageRoleOverrides,
 } from './org-settings.js';
@@ -22,12 +24,13 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
 
   async function loadPayload() {
-    const [maintenance, stageRoles, crewSettings, effectiveCrew, branding] = await Promise.all([
+    const [maintenance, stageRoles, crewSettings, effectiveCrew, branding, labels] = await Promise.all([
       getOrgMaintenanceSettings(repo),
       getOrgStageRoleOverrides(repo, { registry, logger }),
       getOrgCrewSettings(repo),
       resolveCrewPickList(repo),
       getOrgBrandingSettings(repo),
+      getOrgLabelSettings(repo),
     ]);
     return {
       maintenance,
@@ -43,6 +46,7 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
         effectiveCrew,
       },
       branding,
+      labels,
     };
   }
 
@@ -122,6 +126,19 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
           actorUserId: auth.user.id,
         });
         return json(200, { branding });
+      }),
+    ],
+    [
+      'PUT',
+      /^\/api\/admin\/org-settings\/labels$/,
+      adminHuman(async ({ auth, body }) => {
+        const labels = await updateOrgLabelSettings(repo, {
+          batchEyebrow: body?.batchEyebrow,
+          batchTitle: body?.batchTitle,
+          batchDescription: body?.batchDescription,
+          actorUserId: auth.user.id,
+        });
+        return json(200, { labels });
       }),
     ],
   ];

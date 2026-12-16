@@ -1361,7 +1361,7 @@ async function init() {
     }
 
     renderNav(authState.user);
-    if (authState.user.role !== 'admin') {
+    if (authState.plan !== 'solo' && authState.user.role !== 'admin') {
       setMsg($('ctrlErr'), 'err', 'Administrator access is required for per-form controls.');
       return;
     }

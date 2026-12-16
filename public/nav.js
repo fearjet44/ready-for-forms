@@ -62,8 +62,9 @@ export function matchNavItem(item, pathname = '/') {
   return path === cleanDir || path.startsWith(`${cleanDir}/`);
 }
 
-export function buildNavSections(user, features = null) {
+export function buildNavSections(user, features = null, plan = null) {
   if (!user) return [];
+  const isSolo = plan === 'solo';
   const workspaceItems = [{ id: 'forms', label: 'Forms', href: '/', icon: 'forms' }];
   if (features?.batch !== false) {
     workspaceItems.push({ id: 'batch', label: 'Batch', href: '/batch/', icon: 'batch' });
@@ -72,13 +73,17 @@ export function buildNavSections(user, features = null) {
   if (features?.logbook !== false) {
     workspaceItems.push({ id: 'logbook', label: 'Logbook', href: '/logbook/', icon: 'logbook' });
   }
-  if (user.role !== 'viewer') {
+  if (isSolo || user.role !== 'viewer') {
     workspaceItems.push({ id: 'guest-links', label: 'Guest Links', href: '/guest-links/', icon: 'guest-links' });
   }
 
   const sections = [{ id: 'workspace', label: 'Workspace', items: workspaceItems }];
 
-  if (user.role === 'admin') {
+  if (isSolo || user.role === 'admin') {
+    const adminItems = [{ id: 'configure', label: 'Configure', href: '/configure/', icon: 'configure' }];
+    if (!isSolo) {
+      adminItems.push({ id: 'admin', label: 'Admin', href: '/admin/', icon: 'admin' });
+    }
     sections.push(
       {
         id: 'form-studio',
@@ -92,10 +97,7 @@ export function buildNavSections(user, features = null) {
       {
         id: 'administration',
         label: 'Administration',
-        items: [
-          { id: 'configure', label: 'Configure', href: '/configure/', icon: 'configure' },
-          { id: 'admin', label: 'Admin', href: '/admin/', icon: 'admin' },
-        ],
+        items: adminItems,
       },
     );
   }
@@ -103,12 +105,12 @@ export function buildNavSections(user, features = null) {
   return sections;
 }
 
-export function findActiveNavItem(user, features = null, pathname = '/') {
+export function findActiveNavItem(user, features = null, pathname = '/', plan = null) {
   if (!user) return null;
   if (matchNavItem(ACCOUNT_NAV_ITEM, pathname)) {
     return { sectionLabel: 'Account', item: ACCOUNT_NAV_ITEM };
   }
-  for (const section of buildNavSections(user, features)) {
+  for (const section of buildNavSections(user, features, plan)) {
     for (const item of section.items) {
       if (matchNavItem(item, pathname)) {
         return { sectionLabel: section.label, item };
@@ -506,11 +508,13 @@ export function renderSidebarShell({
   headerEl = typeof document !== 'undefined' ? document.querySelector('header.top') : null,
   features = null,
   branding = null,
+  plan = null,
   authFetch = typeof fetch === 'function' ? fetch : null,
   onSignOut = null,
   onBrandingUpdated = null,
 } = {}) {
   if (!headerEl || !user) return null;
+  const isSolo = plan === 'solo';
   const doc = headerEl.ownerDocument || document;
   const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
   const pathname = win?.location?.pathname || '/';
@@ -578,7 +582,7 @@ export function renderSidebarShell({
 
   applyHeaderBranding(shellState.branding, headerEl);
 
-  const activeMatch = findActiveNavItem(user, features, pathname);
+  const activeMatch = findActiveNavItem(user, features, pathname, plan);
   let crumb = headerEl.querySelector('.topbar-crumb');
   if (!crumb) {
     crumb = el(doc, 'span', { className: 'topbar-crumb' });
@@ -689,7 +693,7 @@ export function renderSidebarShell({
   const head = el(doc, 'div', { className: 'sidebar-head' }, headBrand, collapseBtn, closeBtn);
 
   const nav = el(doc, 'nav', { className: 'sidebar-nav', 'aria-label': 'Workspace sections' });
-  for (const section of buildNavSections(user, features)) {
+  for (const section of buildNavSections(user, features, plan)) {
     const label = el(doc, 'div', { className: 'sidebar-section-label', textContent: section.label });
     const sectionBox = el(doc, 'div', { className: 'sidebar-section' }, label);
     for (const item of section.items) {
@@ -732,7 +736,7 @@ export function renderSidebarShell({
   });
 
   const footerItems = [accountLink];
-  if (user.role === 'admin') {
+  if (isSolo || user.role === 'admin') {
     const logoLabel = shellState.branding?.hasLogo ? 'Change logo' : 'Upload logo';
     const logoBtn = el(
       doc,
@@ -769,18 +773,17 @@ export function renderSidebarShell({
     if (typeof shellState.onSignOut === 'function') shellState.onSignOut();
   });
 
+  const userMetaChildren = [el(doc, 'div', { className: 'sidebar-user-name', textContent: user.displayName || user.email || 'User' })];
+  if (!isSolo) {
+    userMetaChildren.push(el(doc, 'div', { className: 'sidebar-user-role', textContent: String(user.role || '').toUpperCase() }));
+  }
+
   const userRow = el(
     doc,
     'div',
     { className: 'sidebar-user-row' },
     el(doc, 'span', { className: 'sidebar-avatar', textContent: userInitials(user.displayName), 'aria-hidden': 'true' }),
-    el(
-      doc,
-      'div',
-      { className: 'sidebar-user-meta' },
-      el(doc, 'div', { className: 'sidebar-user-name', textContent: user.displayName || user.email || 'User' }),
-      el(doc, 'div', { className: 'sidebar-user-role', textContent: String(user.role || '').toUpperCase() }),
-    ),
+    el(doc, 'div', { className: 'sidebar-user-meta' }, ...userMetaChildren),
     signOutBtn,
   );
   footerItems.push(userRow);

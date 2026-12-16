@@ -88,8 +88,8 @@
           <span id="guestSigningBadge" class="pill">Disabled</span>
         </div>
         <p class="hint">
-          Off by default so regulated FAA Part 135 / OpSpec A025 workflows require named accounts and signing PINs.
-          Enable per form only for external sign-offs (e.g. patient intake, field service sign-offs, contracts, or one-off Part 91 trips).
+          Off by default so regulated workflows require named accounts and signing PINs.
+          Enable per form only for external sign-offs (e.g. patient intake, field service sign-offs, contracts, or one-off external reviews).
         </p>
         <div id="guestSigningUnsupportedNotice" class="hint" hidden>
           Guest signing links are only available for single-stage forms. Multi-stage forms require authenticated role handoffs.
@@ -254,8 +254,8 @@
         <form id="serialLineForm" autocomplete="off" novalidate>
           <div class="fields">
             <div class="field">
-              <label for="lineKey">Line key (1–32 chars, e.g. N602AB or DR-SMITH)</label>
-              <input id="lineKey" type="text" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="DR-SMITH" required disabled />
+              <label for="lineKey">Line key (1–32 chars, e.g. UNIT-01 or DEPT-A)</label>
+              <input id="lineKey" type="text" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="UNIT-01" required disabled />
             </div>
             <div class="field">
               <label for="lineLabel">Display label (e.g. Dr. Alice Smith)</label>

@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 
 let canVoid = false;
 let currentUser = null;
+let soloNoRoles = false;
 let activeDetailId = null;
 let voidModalState = null;
 
@@ -164,7 +165,7 @@ function renderRecords(records) {
     viewBtn.addEventListener('click', () => openDetail(r.id));
     actTd.append(viewBtn);
 
-    if ((r.status === 'draft' || r.status === 'in_progress') && canContinueInstance(currentUser)) {
+    if ((r.status === 'draft' || r.status === 'in_progress') && canContinueInstance(currentUser, { soloNoRoles })) {
       const contBtn = document.createElement('button');
       contBtn.type = 'button';
       contBtn.className = 'secondary small';
@@ -246,7 +247,7 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
   const voidedAtVal = record.voidedAt || record.serialVoidedAt;
   const pairs = [
     ['Status', displayRecordStatus(record)],
-    ['Tail', record.tail || '—'],
+    ['Identifier', record.tail || '—'],
     ['Serial', record.serial ? `${record.serial}${record.serialStatus === 'void' ? ' (void)' : ''}` : '—'],
     ...(record.serialStatus === 'void' || record.status === 'void'
       ? [
@@ -274,7 +275,7 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
       label.startsWith('PDF SHA-256') ||
       label === 'Signature SHA-256' ||
       label === 'Serial' ||
-      label === 'Tail' ||
+      label === 'Identifier' ||
       label === 'Signed at' ||
       label === 'Voided at'
         ? 'readonly-val mono'
@@ -302,7 +303,7 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
       viewBtn.textContent = 'Details';
       viewBtn.addEventListener('click', () => openDetail(rel.id));
       actTd.append(viewBtn);
-      if ((rel.status === 'draft' || rel.status === 'in_progress') && canContinueInstance(currentUser)) {
+      if ((rel.status === 'draft' || rel.status === 'in_progress') && canContinueInstance(currentUser, { soloNoRoles })) {
         const contBtn = document.createElement('button');
         contBtn.type = 'button';
         contBtn.className = 'secondary small';
@@ -561,6 +562,7 @@ async function init() {
     }
 
     canVoid = canVoidSerial(authState);
+    soloNoRoles = authState.plan === 'solo';
     currentUser = authState.user;
     renderNav(authState.user);
     await loadFormsFilter();

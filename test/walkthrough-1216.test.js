@@ -192,14 +192,17 @@ for (const backend of batchBackends()) {
         const me = await (await c.get('/api/auth/me')).json();
         assert.equal(me.adminMfaWaived, true);
         assert.equal(me.mfaEnrollmentRequired, false);
-        assert.equal((await c.get('/api/admin/users')).status, 200);
+        assert.equal((await c.get('/api/admin/users')).status, 404);
+        assert.equal((await c.get('/api/admin/tokens')).status, 200);
+        assert.equal((await c.get('/api/admin/org-settings')).status, 200);
         assert.equal((await c.get('/api/audit/verify')).status, 200);
 
         const c2 = createAuthClient(ctx.base);
         const login = await c2.login('founder@acme.example', 'very-strong-founder-password');
         assert.equal(login.status, 200);
         assert.notEqual((await login.json()).mfaRequired, true);
-        assert.equal((await c2.get('/api/admin/users')).status, 200);
+        assert.equal((await c2.get('/api/admin/tokens')).status, 200);
+        assert.equal((await c2.get('/api/admin/org-settings')).status, 200);
 
         const start = await c2.post('/api/auth/mfa/email/enroll/start', { currentPassword: 'very-strong-founder-password' });
         assert.equal(start.status, 200, await start.clone().text());
@@ -212,7 +215,8 @@ for (const backend of batchBackends()) {
         const c3 = createAuthClient(ctx.base);
         const login2 = await c3.login('founder@acme.example', 'very-strong-founder-password');
         assert.equal((await login2.json()).mfaRequired, true);
-        assert.equal((await c3.get('/api/admin/users')).status, 401);
+        assert.equal((await c3.get('/api/admin/tokens')).status, 401);
+        assert.equal((await c3.get('/api/admin/org-settings')).status, 401);
       } finally {
         ctx.server.close();
         await ctx.repo.close?.();

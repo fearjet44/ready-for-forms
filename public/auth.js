@@ -4,9 +4,19 @@ export const CSRF_HEADERS = Object.freeze({ 'X-R4F-CSRF': '1' });
 
 let latestFeatures = null;
 let latestBranding = null;
+let latestPlan = null;
+let latestLabels = null;
 
 export function getLatestBranding() {
   return latestBranding;
+}
+
+export function getLatestPlan() {
+  return latestPlan;
+}
+
+export function getLatestLabels() {
+  return latestLabels;
 }
 
 export { applyHeaderBranding };
@@ -31,6 +41,12 @@ export async function fetchAuthState() {
     }
     if (data && data.branding && typeof data.branding === 'object') {
       latestBranding = data.branding;
+    }
+    if (data && 'plan' in data) {
+      latestPlan = data.plan || null;
+    }
+    if (data && data.labels && typeof data.labels === 'object') {
+      latestLabels = data.labels;
     }
     return data;
   } catch {
@@ -78,6 +94,7 @@ export function renderNav(user, headerEl = document.querySelector('header.top'),
     headerEl,
     features: opts.features ?? latestFeatures,
     branding: opts.branding ?? latestBranding,
+    plan: opts.plan ?? latestPlan,
     authFetch,
     onSignOut: signOut,
     onBrandingUpdated: (nextBranding) => {

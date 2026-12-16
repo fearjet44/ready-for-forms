@@ -1,5 +1,11 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
-import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
+import {
+  DEFAULT_AGENT_SCOPES,
+  formatAdminApiError,
+  formatInviteStatus,
+  parseApiResponse,
+  validateCreateInviteInput,
+} from '/admin/admin-logic.js';
 import {
   CONFIGURABLE_STAGE_ROLES,
   validateCrewListInput,
@@ -419,11 +425,306 @@ async function refreshOrgSettings() {
       return false;
     }
     renderOrgSettings(parsed.data);
+    renderLabelSettings(parsed.data.labels);
     return true;
   } catch (err) {
     if (!err.authRequired) {
       setMsg($('cfgErr'), 'err', err.message || 'Could not load maintenance & form configuration.');
     }
+    return false;
+  }
+}
+
+let cfgPlan = 'team';
+let cfgCurrentUser = null;
+const EXTRA_CONTROL_IDS = [
+  'lblBatchEyebrow',
+  'lblBatchTitle',
+  'lblBatchDesc',
+  'saveLabelsBtn',
+  'quickAgentPromptBtn',
+  'invLabel',
+  'invUser',
+  'invTtl',
+  'createInviteBtn',
+  'tName',
+  'tUser',
+  'tExpires',
+  'createTokenBtn',
+  'verifyAuditBtn',
+];
+
+function setExtraControlsEnabled(enabled) {
+  for (const id of EXTRA_CONTROL_IDS) {
+    if ($(id)) $(id).disabled = !enabled;
+  }
+  for (const box of document.querySelectorAll('#invScopes input[type="checkbox"], #tScopes input[type="checkbox"]')) {
+    box.disabled = !enabled;
+  }
+}
+
+function checkedValues(containerId) {
+  return [...document.querySelectorAll(`#${containerId} input[type="checkbox"]:checked`)].map((b) => b.value);
+}
+
+function formatDateCell(iso, fallback = '—') {
+  if (!iso) return fallback;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? fallback : d.toLocaleString();
+}
+
+function renderLabelSettings(labels) {
+  if ($('lblBatchEyebrow')) $('lblBatchEyebrow').value = labels?.batchEyebrow || '';
+  if ($('lblBatchTitle')) $('lblBatchTitle').value = labels?.batchTitle || '';
+  if ($('lblBatchDesc')) $('lblBatchDesc').value = labels?.batchDescription || '';
+}
+
+function populateUserSelects(users, currentUser) {
+  const list = Array.isArray(users) && users.length ? users : currentUser ? [currentUser] : [];
+  const active = list.filter((u) => u && u.active !== false);
+  const source = active.length ? active : list;
+  for (const selId of ['invUser', 'tUser']) {
+    const sel = $(selId);
+    if (!sel) continue;
+    const prev = sel.value;
+    sel.replaceChildren();
+    for (const u of source) {
+      const text = cfgPlan === 'solo' ? u.displayName || u.email : `${u.displayName || u.email} (${u.role})`;
+      sel.append(Object.assign(document.createElement('option'), { value: String(u.id), textContent: text }));
+    }
+    if (prev && [...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else if (currentUser && [...sel.options].some((o) => o.value === String(currentUser.id))) {
+      sel.value = String(currentUser.id);
+    }
+  }
+}
+
+function showInviteReveal(data) {
+  $('invitePromptText').value = data?.agent_prompt || '';
+  $('inviteCurlText').textContent = data?.curl_example || '';
+  const ttlMin = data?.invite?.expiresAt
+    ? Math.max(1, Math.round((new Date(data.invite.expiresAt).getTime() - Date.now()) / 60000))
+    : 15;
+  $('inviteRevealMeta').textContent = `Expires in ~${ttlMin}m`;
+  $('inviteReveal').hidden = false;
+}
+
+function renderInvites(invites) {
+  const body = $('invitesBody');
+  body.replaceChildren();
+  if (!invites?.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 6;
+    td.className = 'hint';
+    td.textContent = 'No agent invites generated yet.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const inv of invites) {
+    const tr = document.createElement('tr');
+    const st = formatInviteStatus(inv);
+    const actTd = document.createElement('td');
+    if (st.status === 'pending') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'danger small';
+      btn.textContent = 'Revoke';
+      btn.addEventListener('click', () => revokeInvite(inv, btn));
+      actTd.append(btn);
+    } else {
+      const span = document.createElement('span');
+      span.className = 'hint';
+      span.textContent = '—';
+      actTd.append(span);
+    }
+    const scopesText = Array.isArray(inv.scopes) ? inv.scopes.join(', ') : '';
+    const userLabel = inv.targetUserDisplayName || inv.targetUserEmail || (inv.targetUserId ? `#${inv.targetUserId}` : '—');
+    tr.append(
+      cell(inv.label || 'AI Agent'),
+      cell(userLabel),
+      cell(scopesText),
+      cell(formatDateCell(inv.expiresAt)),
+      pillCell(st.label, st.kind),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+function renderTokens(tokens) {
+  const body = $('tokensBody');
+  body.replaceChildren();
+  if (!tokens?.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 6;
+    td.className = 'hint';
+    td.textContent = 'No API tokens created yet.';
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const tok of tokens) {
+    const tr = document.createElement('tr');
+    const expired = tok.expiresAt && new Date(tok.expiresAt).getTime() <= Date.now();
+    const statusLabel = tok.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active';
+    const statusKind = tok.revokedAt ? 'red' : expired ? '' : 'green';
+    const actTd = document.createElement('td');
+    if (!tok.revokedAt) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'danger small';
+      btn.textContent = 'Revoke';
+      btn.addEventListener('click', () => revokeToken(tok, btn));
+      actTd.append(btn);
+    } else {
+      const span = document.createElement('span');
+      span.className = 'hint';
+      span.textContent = '—';
+      actTd.append(span);
+    }
+    const userLabel = tok.userDisplayName || tok.userEmail || (tok.userId ? `#${tok.userId}` : '—');
+    tr.append(
+      cell(tok.name || `#${tok.id}`),
+      cell(userLabel),
+      cell(Array.isArray(tok.scopes) ? tok.scopes.join(', ') : ''),
+      cell(formatDateCell(tok.expiresAt, 'Never')),
+      pillCell(statusLabel, statusKind),
+      actTd,
+    );
+    body.append(tr);
+  }
+}
+
+async function copyTextToClipboard(text, statusEl, okMessage, fallbackEl) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      setMsg(statusEl, 'ok', okMessage);
+      return;
+    }
+  } catch {
+    // Fall back to selecting the field below.
+  }
+  if (fallbackEl && typeof fallbackEl.select === 'function') {
+    fallbackEl.focus();
+    fallbackEl.select();
+  }
+  setMsg(statusEl, 'ok', 'Select and copy the revealed text.');
+}
+
+async function refreshUsersForSelects() {
+  try {
+    const res = await authFetch('/api/admin/users');
+    const parsed = await parseApiResponse(res);
+    if (parsed.ok && parsed.isJson && Array.isArray(parsed.data?.users)) {
+      populateUserSelects(parsed.data.users, cfgCurrentUser);
+      return true;
+    }
+  } catch {
+    // Fall back to current user option on error.
+  }
+  populateUserSelects([], cfgCurrentUser);
+  return false;
+}
+
+async function refreshInvites() {
+  try {
+    const res = await authFetch('/api/admin/agent-invites');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !Array.isArray(parsed.data?.invites)) {
+      setMsg($('inviteMsg'), 'err', formatAdminApiError(parsed, 'Could not load agent invites'));
+      return false;
+    }
+    renderInvites(parsed.data.invites);
+    return true;
+  } catch (err) {
+    if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message || 'Could not load agent invites');
+    return false;
+  }
+}
+
+async function refreshTokens() {
+  try {
+    const res = await authFetch('/api/admin/tokens');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !Array.isArray(parsed.data?.tokens)) {
+      setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not load API tokens'));
+      return false;
+    }
+    renderTokens(parsed.data.tokens);
+    return true;
+  } catch (err) {
+    if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message || 'Could not load API tokens');
+    return false;
+  }
+}
+
+async function revokeInvite(inv, btn) {
+  if (!cfgReady) return;
+  setMsg($('inviteMsg'), '', '');
+  btn.disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/agent-invites/${inv.id}`, { method: 'DELETE' });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok) {
+      setMsg($('inviteMsg'), 'err', formatAdminApiError(parsed, 'Could not revoke agent invite'), { scroll: true });
+      return;
+    }
+    setMsg($('inviteMsg'), 'ok', `Revoked agent invite "${inv.label || inv.id}".`);
+    await refreshInvites();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message || 'Could not revoke agent invite', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+}
+
+async function revokeToken(tok, btn) {
+  if (!cfgReady) return;
+  setMsg($('tokenMsg'), '', '');
+  btn.disabled = true;
+  try {
+    const res = await authFetch(`/api/admin/tokens/${tok.id}/revoke`, { method: 'POST' });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok) {
+      setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not revoke token'), { scroll: true });
+      return;
+    }
+    setMsg($('tokenMsg'), 'ok', `Revoked token "${tok.name || tok.id}".`);
+    await refreshTokens();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message || 'Could not revoke token', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+}
+
+async function verifyAuditChain() {
+  setMsg($('auditVerifyMsg'), '', '');
+  try {
+    const res = await authFetch('/api/audit/verify');
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson) {
+      setMsg($('auditVerifyMsg'), 'err', formatAdminApiError(parsed, 'Could not verify audit chain'));
+      return false;
+    }
+    const d = parsed.data;
+    const verifiedCount = d.checked ?? d.total ?? 0;
+    if (d.ok) {
+      setMsg($('auditVerifyMsg'), 'ok', `Audit chain intact (${verifiedCount} verified entries).`);
+    } else {
+      setMsg($('auditVerifyMsg'), 'err', `Audit chain verification reported an error at entry ${d.brokenAt?.id ?? d.brokenAtId ?? 'unknown'}.`);
+    }
+    if ($('auditVerifySummary')) {
+      $('auditVerifySummary').textContent = `Checked ${verifiedCount} entries; head hash: ${d.headHash ? String(d.headHash).slice(0, 16) + '…' : 'empty'}.`;
+    }
+    return true;
+  } catch (err) {
+    if (!err.authRequired) setMsg($('auditVerifyMsg'), 'err', err.message || 'Could not verify audit chain');
     return false;
   }
 }
@@ -507,6 +808,199 @@ $('voidSerialModal').addEventListener('cancel', (e) => {
 });
 
 $('melBasisUtc').addEventListener('change', syncMelTimeZoneEnabled);
+
+$('workspaceLabelsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('labelsMsg'), '', '');
+  if (!cfgReady) {
+    setMsg($('labelsMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  const btn = $('saveLabelsBtn');
+  btn.disabled = true;
+  try {
+    const res = await authFetch('/api/admin/org-settings/labels', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        batchEyebrow: $('lblBatchEyebrow').value,
+        batchTitle: $('lblBatchTitle').value,
+        batchDescription: $('lblBatchDesc').value,
+      }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.labels) {
+      setMsg($('labelsMsg'), 'err', formatAdminApiError(parsed, 'Could not save workspace labels'), { scroll: true });
+      return;
+    }
+    renderLabelSettings(parsed.data.labels);
+    setMsg($('labelsMsg'), 'ok', 'Workspace labels saved. Reload or return home to see updated card wording.', { scroll: true });
+  } catch (err) {
+    if (!err.authRequired) setMsg($('labelsMsg'), 'err', err.message || 'Could not save workspace labels', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+});
+
+$('quickAgentPromptBtn').addEventListener('click', async () => {
+  setMsg($('inviteMsg'), '', '');
+  if (!cfgReady || !cfgCurrentUser) {
+    setMsg($('inviteMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  const btn = $('quickAgentPromptBtn');
+  btn.disabled = true;
+  try {
+    const targetUserId = Number($('invUser').value || cfgCurrentUser.id);
+    const res = await authFetch('/api/admin/agent-invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: 'Quick AI Agent',
+        userId: targetUserId,
+        ttlMinutes: 15,
+        scopes: [...DEFAULT_AGENT_SCOPES],
+      }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.agent_prompt) {
+      setMsg($('inviteMsg'), 'err', formatAdminApiError(parsed, 'Could not create quick agent prompt'), { scroll: true });
+      return;
+    }
+    showInviteReveal(parsed.data);
+    setMsg($('inviteMsg'), 'ok', 'Quick agent onboarding prompt generated. Paste it into your AI assistant.', { scroll: true });
+    await refreshInvites();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message || 'Could not create quick agent prompt', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+});
+
+$('createInviteForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('inviteMsg'), '', '');
+  clearFieldInvalid('invLabel');
+  clearFieldInvalid('invUser');
+  clearFieldInvalid('invTtl');
+  clearFieldInvalid('invScopes');
+  if (!cfgReady) {
+    setMsg($('inviteMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  const userIdVal = $('invUser').value || (cfgCurrentUser ? String(cfgCurrentUser.id) : '');
+  const check = validateCreateInviteInput({
+    label: $('invLabel').value,
+    userId: userIdVal,
+    ttlMinutes: $('invTtl').value,
+    scopes: checkedValues('invScopes'),
+  });
+  if (!check.ok) {
+    markFieldInvalid(check.field);
+    setMsg($('inviteMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+  const btn = $('createInviteBtn');
+  btn.disabled = true;
+  try {
+    const res = await authFetch('/api/admin/agent-invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.agent_prompt) {
+      setMsg($('inviteMsg'), 'err', formatAdminApiError(parsed, 'Could not generate agent prompt'), { scroll: true });
+      return;
+    }
+    showInviteReveal(parsed.data);
+    setMsg($('inviteMsg'), 'ok', `Agent onboarding prompt generated for "${check.value.label}".`, { scroll: true });
+    await refreshInvites();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message || 'Could not generate agent prompt', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+});
+
+$('copyInvitePromptBtn').addEventListener('click', () => {
+  void copyTextToClipboard($('invitePromptText').value, $('inviteMsg'), 'Copied agent prompt to clipboard.', $('invitePromptText'));
+});
+
+$('copyInviteCurlBtn').addEventListener('click', () => {
+  void copyTextToClipboard($('inviteCurlText').textContent, $('inviteMsg'), 'Copied bootstrap command to clipboard.');
+});
+
+$('createTokenForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('tokenMsg'), '', '');
+  clearFieldInvalid('tName');
+  clearFieldInvalid('tUser');
+  clearFieldInvalid('tExpires');
+  clearFieldInvalid('tScopes');
+  if (!cfgReady) {
+    setMsg($('tokenMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  const name = $('tName').value.trim();
+  const userId = Number($('tUser').value || cfgCurrentUser?.id);
+  const scopes = checkedValues('tScopes');
+  const expRaw = $('tExpires').value.trim();
+  const expiresInDays = expRaw ? Number(expRaw) : null;
+  if (!name) {
+    markFieldInvalid('tName');
+    setMsg($('tokenMsg'), 'err', 'Enter a token name.', { scroll: true });
+    return;
+  }
+  if (!Number.isInteger(userId) || userId <= 0) {
+    markFieldInvalid('tUser');
+    setMsg($('tokenMsg'), 'err', 'Select an active user for the token.', { scroll: true });
+    return;
+  }
+  if (!scopes.length) {
+    markFieldInvalid('tScopes');
+    setMsg($('tokenMsg'), 'err', 'Select at least one allowed scope.', { scroll: true });
+    return;
+  }
+  if (expiresInDays !== null && (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 3650)) {
+    markFieldInvalid('tExpires');
+    setMsg($('tokenMsg'), 'err', 'Expiry must be 1–3650 days (or blank for never).', { scroll: true });
+    return;
+  }
+
+  const btn = $('createTokenBtn');
+  btn.disabled = true;
+  try {
+    const res = await authFetch('/api/admin/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, userId, scopes, ...(expiresInDays ? { expiresInDays } : {}) }),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.token) {
+      setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not create API token'), { scroll: true });
+      return;
+    }
+    $('tokenPlaintext').textContent = parsed.data.token;
+    $('tokenReveal').hidden = false;
+    $('tName').value = '';
+    setMsg($('tokenMsg'), 'ok', `Created API token "${name}". Copy it now — it will not be shown again.`, { scroll: true });
+    await refreshTokens();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message || 'Could not create API token', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+});
+
+$('copyTokenBtn').addEventListener('click', () => {
+  void copyTextToClipboard($('tokenPlaintext').textContent, $('tokenMsg'), 'Copied API token to clipboard.');
+});
+
+$('verifyAuditBtn').addEventListener('click', () => {
+  if (!cfgReady) return;
+  void verifyAuditChain();
+});
 $('melBasisLocal').addEventListener('change', syncMelTimeZoneEnabled);
 $('melTimeZone').addEventListener('input', () => clearFieldInvalid('melTimeZone'));
 
@@ -628,8 +1122,11 @@ async function init() {
     }
 
     const currentUser = authState.user;
+    const isSolo = authState.plan === 'solo';
+    cfgPlan = authState.plan || 'team';
+    cfgCurrentUser = currentUser;
     renderNav(currentUser);
-    if (currentUser.role !== 'admin') {
+    if (!isSolo && currentUser.role !== 'admin') {
       setMsg($('cfgErr'), 'err', 'Administrator access is required for this page.');
       return;
     }
@@ -647,9 +1144,23 @@ async function init() {
       return;
     }
 
+    if (isSolo) {
+      if ($('stageRolesCard')) $('stageRolesCard').hidden = true;
+      if ($('invUserWrap')) $('invUserWrap').hidden = true;
+      if ($('tUserWrap')) $('tUserWrap').hidden = true;
+    }
     cfgReady = true;
     setControlsEnabled(true);
-    await Promise.all([refreshVaultDirectory(), refreshSerialLedger(), refreshOrgSettings()]);
+    setExtraControlsEnabled(true);
+    await Promise.all([
+      refreshVaultDirectory(),
+      refreshSerialLedger(),
+      refreshOrgSettings(),
+      isSolo ? Promise.resolve(populateUserSelects([currentUser], currentUser)) : refreshUsersForSelects(),
+      refreshInvites(),
+      refreshTokens(),
+      verifyAuditChain(),
+    ]);
   } catch (err) {
     setMsg($('cfgErr'), 'err', err.message || 'Failed to initialize Org Configure.');
   }

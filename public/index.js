@@ -71,8 +71,15 @@ async function init() {
     return;
   }
   const user = authState.user;
+  const isSolo = authState.plan === 'solo';
   renderNav(user);
   if ($('batchSection')) $('batchSection').hidden = !authState.features?.batch;
+  if (authState.labels) {
+    if ($('batchCardEyebrow') && authState.labels.batchEyebrow) $('batchCardEyebrow').textContent = authState.labels.batchEyebrow;
+    if ($('batchCardTitle') && authState.labels.batchTitle) $('batchCardTitle').textContent = authState.labels.batchTitle;
+    if ($('batchCardLinkTitle') && authState.labels.batchTitle) $('batchCardLinkTitle').textContent = authState.labels.batchTitle;
+    if ($('batchCardDesc') && authState.labels.batchDescription) $('batchCardDesc').textContent = authState.labels.batchDescription;
+  }
 
   let hideWelcome = false;
   try {
@@ -80,7 +87,7 @@ async function init() {
   } catch {
     hideWelcome = false;
   }
-  if (user.role === 'admin' && authState.mfaVerified && !hideWelcome) {
+  if ((isSolo || user.role === 'admin') && (authState.mfaVerified || authState.adminMfaWaived) && !hideWelcome) {
     authFetch('/api/admin/tokens')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -134,11 +141,11 @@ async function init() {
     const p = document.createElement('div');
     p.className = 'card-desc';
     p.textContent =
-      user.role === 'admin'
+      isSolo || user.role === 'admin'
         ? 'Open the Forms Vault to activate shipped or custom forms for your organization.'
         : 'Ask an administrator to activate forms in the Forms Vault.';
     card.append(h, p);
-    if (user.role === 'admin') {
+    if (isSolo || user.role === 'admin') {
       const a = document.createElement('a');
       a.href = '/vault/';
       a.className = 'meta';

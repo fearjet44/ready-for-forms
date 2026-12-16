@@ -18,7 +18,7 @@
     <main>
       <div class="title-row">
         <div>
-          <div class="micro">Automated Dispatch &amp; Durable Outbox</div>
+          <div class="micro">Automated Delivery &amp; Outbox</div>
           <h1>Delivery Destinations</h1>
         </div>
         <div class="actions">
@@ -37,7 +37,7 @@
           </div>
         </div>
         <p class="hint">
-          Route signed forms and completed duty-assignment batches automatically to email recipients, HMAC-SHA256 signed webhooks, S3-compatible buckets (AWS S3 / Cloudflare R2 / Backblaze B2 / MinIO), or Dropbox folders. Failed deliveries retry with exponential backoff (30s → 2m → 10m → 30m → 2h) and can always be retried manually.
+          Route signed forms and completed signed batches automatically to email recipients, HMAC-SHA256 signed webhooks, S3-compatible buckets (AWS S3 / Cloudflare R2 / Backblaze B2 / MinIO), or Dropbox folders. Failed deliveries retry with exponential backoff (30s → 2m → 10m → 30m → 2h) and can always be retried manually.
         </p>
 
         <div class="table-wrap">
@@ -147,7 +147,7 @@
           <div id="s3ConfigFields" class="fields" style="margin-top: 12px" hidden>
             <div class="field">
               <label for="destS3Bucket">Bucket name <span class="req">*</span></label>
-              <input id="destS3Bucket" type="text" maxlength="63" placeholder="e.g. my-flight-records" disabled />
+              <input id="destS3Bucket" type="text" maxlength="63" placeholder="e.g. my-signed-records" disabled />
             </div>
             <div class="field">
               <label for="destS3Region">Region</label>

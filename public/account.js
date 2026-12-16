@@ -56,16 +56,20 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
-function formatPinStatus(u) {
+function formatPinStatus(u, state) {
   if (u.pinLockedUntil && new Date(u.pinLockedUntil).getTime() > Date.now()) {
-    return `Locked until ${new Date(u.pinLockedUntil).toLocaleString()} (contact an admin to unlock)`;
+    const suffix = state?.plan === 'solo' ? '' : ' (contact an admin to unlock)';
+    return `Locked until ${new Date(u.pinLockedUntil).toLocaleString()}${suffix}`;
   }
   return u.hasPin ? 'Configured' : 'Not set (required before signing)';
 }
 
 function formatMfaSummary(state) {
   const u = state.user;
-  if (!u.mfaEnabled) return u.role === 'admin' ? 'Required (not yet enrolled)' : 'Not enrolled';
+  if (!u.mfaEnabled) {
+    if (state.plan === 'solo' || state.adminMfaOptional) return 'Optional (not enrolled)';
+    return u.role === 'admin' ? 'Required (not yet enrolled)' : 'Not enrolled';
+  }
   const labels = (u.mfaMethods || []).map((m) => (m === 'email' ? 'Email' : m === 'passkey' ? 'Passkey' : 'TOTP'));
   const rem = state.remainingRecoveryCodes ?? 0;
   return `${labels.join(' + ') || 'Enabled'} (${rem} recovery code${rem === 1 ? '' : 's'} remaining)`;
@@ -73,12 +77,13 @@ function formatMfaSummary(state) {
 
 function renderProfile(state) {
   const u = state.user;
+  const isSolo = state.plan === 'solo';
   const items = [
     ['Name', u.displayName],
     ['Email', u.email],
-    ['Role', u.role],
+    ...(isSolo ? [] : [['Role', u.role]]),
     ['Two-Factor Auth', formatMfaSummary(state)],
-    ['Signing PIN', formatPinStatus(u)],
+    ['Signing PIN', formatPinStatus(u, state)],
     ['Last sign-in', u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Current session'],
   ];
   const wrap = $('profileInfo');
@@ -174,16 +179,19 @@ function renderMfaSection(state, passkeys = []) {
       $('mfaPendingExpiresNote').textContent = `Pending authenticator setup expires at ${new Date(state.mfaEnrollmentPendingExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
       $('mfaPendingExpiresNote').hidden = false;
     }
-    $('mfaAdminNotice').hidden = u.role !== 'admin';
-    if (u.role === 'admin' && state.adminMfaOptional) {
+    const isSolo = state.plan === 'solo';
+    $('mfaAdminNotice').hidden = !isSolo && u.role !== 'admin';
+    if (isSolo || (u.role === 'admin' && state.adminMfaOptional)) {
       $('mfaAdminNotice').textContent =
         'Two-factor authentication is optional on Solo plans. You can turn on an email code, a passkey, or an authenticator app whenever you like.';
     }
   } else {
+    const isSolo = state.plan === 'solo';
     const rem = Number(state.remainingRecoveryCodes ?? 0);
     $('recoveryCountText').textContent = `Unused recovery codes remaining: ${rem} of 8.`;
-    $('mfaAdminLockNote').hidden = u.role !== 'admin' || Boolean(state.adminMfaOptional);
-    $('mfaDisableSection').hidden = u.role === 'admin' && !state.adminMfaOptional;
+    const requireAdminMfaLock = !isSolo && u.role === 'admin' && !state.adminMfaOptional;
+    $('mfaAdminLockNote').hidden = !requireAdminMfaLock;
+    $('mfaDisableSection').hidden = requireAdminMfaLock;
     syncMethodSelect($('regenMethodSelect'), $('regenCodeWrap'), $('regenSendEmailBtn'), u.mfaMethods);
     syncMethodSelect($('disableMethodSelect'), $('disableCodeWrap'), $('disableSendEmailBtn'), u.mfaMethods);
   }
@@ -240,7 +248,7 @@ function showRecoveryCodes(codes, user) {
     grid.append(box);
   }
   if ($('recoverySavedAck')) $('recoverySavedAck').checked = false;
-  $('adminUnlockLink').hidden = user?.role !== 'admin';
+  $('adminUnlockLink').hidden = authState?.plan === 'solo' || user?.role !== 'admin';
   $('recoveryReveal').hidden = false;
   updateRecoveryAckControls();
 }
@@ -249,7 +257,22 @@ function renderAgentOnboardSection(state) {
   const card = $('agentOnboardCard');
   if (!card) return;
   const u = state?.user;
-  card.hidden = !(u && u.role === 'admin' && u.mfaEnabled && state.mfaVerified);
+  const isSolo = state?.plan === 'solo';
+  card.hidden = !(u && (isSolo || u.role === 'admin') && (state.mfaVerified || state.adminMfaWaived));
+}
+
+function renderDataExportSection(state) {
+  const card = $('dataExportCard');
+  if (!card) return;
+  card.hidden = !state?.user;
+}
+
+function renderBillingSection(state) {
+  const pill = $('billingPlanPill');
+  if (!pill) return;
+  const plan = String(state?.plan || 'team').toUpperCase();
+  pill.textContent = plan;
+  pill.className = state?.plan === 'solo' ? 'pill green' : 'pill';
 }
 
 function showMsg(el, kind, text) {
@@ -272,6 +295,8 @@ async function refreshAccountUi({ recoveryCodes = null } = {}) {
   renderProfile(authState);
   renderMfaSection(authState, passkeys);
   renderAgentOnboardSection(authState);
+  renderDataExportSection(authState);
+  renderBillingSection(authState);
   if (recoveryCodes?.length) showRecoveryCodes(recoveryCodes, authState.user);
 }
 
@@ -724,6 +749,34 @@ $('acctQuickAgentBtn')?.addEventListener('click', async () => {
 
 $('acctCopyPromptBtn')?.addEventListener('click', () => {
   navigator.clipboard?.writeText($('acctInvitePromptText').value || '').catch(() => {});
+});
+
+$('downloadDataExportBtn')?.addEventListener('click', async () => {
+  showMsg($('dataExportMsg'), '', '');
+  const btn = $('downloadDataExportBtn');
+  btn.disabled = true;
+  try {
+    const res = await authFetch('/api/account/export');
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      showMsg($('dataExportMsg'), 'err', body.error || `Could not export data (HTTP ${res.status}).`);
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ready-for-forms-export-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showMsg($('dataExportMsg'), 'ok', 'Workspace JSON export downloaded.');
+  } catch (err) {
+    if (!err.authRequired) showMsg($('dataExportMsg'), 'err', err.message || 'Could not download export.');
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 async function init() {

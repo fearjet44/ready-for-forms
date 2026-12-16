@@ -787,7 +787,7 @@ async function sign() {
     else {
       await openDoc(state.index);
       const signedLabel = out.document.serial ? `Signed ${out.document.serial}.` : 'Signed.';
-      msg($('qMsg'), `${signedLabel} That's the last letter — tap Done to return to the menu, or download the ZIP.`, 'ok');
+      msg($('qMsg'), `${signedLabel} That's the last document — tap Done to return to the menu, or download the ZIP.`, 'ok');
       $('qZip').hidden = false;
     }
   } catch (err) {
@@ -824,7 +824,7 @@ function closePinGate(result = null) {
 
 function promptPinGate({ mode = 'sitting', initialError = '' } = {}) {
   pinGateMode = mode;
-  $('pinGateTitle').textContent = mode === 'per-letter' ? 'Confirm PIN for this letter' : 'Unlock batch signing sitting';
+  $('pinGateTitle').textContent = mode === 'per-letter' ? 'Confirm PIN for this document' : 'Unlock batch signing sitting';
   $('batchPinSubmit').textContent = mode === 'per-letter' ? 'Verify & sign' : 'Unlock & sign';
   $('batchIntentText').textContent =
     state.signingIntent || 'I intend to sign these batch documents and attest that my signature is authentic.';

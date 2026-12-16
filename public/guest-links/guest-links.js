@@ -475,7 +475,7 @@ async function init() {
       return;
     }
     renderNav(authState.user);
-    if (!['admin', 'pilot', 'mechanic'].includes(authState.user.role)) {
+    if (authState.plan !== 'solo' && !['admin', 'pilot', 'mechanic'].includes(authState.user.role)) {
       setMsg($('guestPageErr'), 'err', 'Operator access (admin, pilot, or mechanic) is required to manage guest signing links.');
       return;
     }

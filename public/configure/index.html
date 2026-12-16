@@ -47,10 +47,10 @@
       </section>
 
       <section class="card" id="serialLedgerCard">
-        <div class="micro">Cross-Org &amp; Batch (DA) Ledger</div>
+        <div class="micro">Cross-Org &amp; Batch Ledger</div>
         <h2>Issued &amp; Voided Serials</h2>
         <p class="hint">
-          Inspect issued serials across all scopes (including Batch Duty Assignment <code>DA</code> letters and per-form counters) and permanently void spoiled or mistaken numbers with a required audit reason.
+          Inspect issued serials across all scopes (including Batch ledger codes and per-form counters) and permanently void spoiled or mistaken numbers with a required audit reason.
         </p>
         <form id="ledgerFilterForm" autocomplete="off" novalidate>
           <div class="fields">
@@ -70,7 +70,7 @@
             </div>
             <div class="field">
               <label for="ledgerQuery">Serial search</label>
-              <input id="ledgerQuery" type="text" placeholder="e.g. 2AB 000001 or DA-0001" disabled />
+              <input id="ledgerQuery" type="text" placeholder="e.g. 2AB 000001 or BATCH-0001" disabled />
             </div>
           </div>
           <div class="actions" style="margin-top: 12px">
@@ -174,7 +174,7 @@
             </div>
             <label class="check" for="crewIncludeUsers">
               <input id="crewIncludeUsers" type="checkbox" disabled />
-              <span>Automatically include active Pilot &amp; Admin user display names</span>
+              <span>Automatically include active user display names</span>
             </label>
           </div>
           <div id="crewEffectivePreview" class="hint" style="margin-top: 10px"></div>
@@ -183,6 +183,207 @@
           </div>
           <div id="crewListMsg" class="status" role="status" aria-live="assertive"></div>
         </form>
+      </section>
+
+      <section class="card" id="workspaceLabelsCard">
+        <div class="micro">Workspace — Labels</div>
+        <h2>Workspace Labels</h2>
+        <p class="hint">
+          Customize the batch workspace card wording shown on the home dashboard for your workspace (e.g., Duty Assignments, Work Orders, Inspection Packets, or Batch Signing).
+        </p>
+        <form id="workspaceLabelsForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="lblBatchEyebrow">Batch card eyebrow</label>
+              <input id="lblBatchEyebrow" type="text" maxlength="60" placeholder="Batch Signing" disabled />
+            </div>
+            <div class="field">
+              <label for="lblBatchTitle">Batch card title</label>
+              <input id="lblBatchTitle" type="text" maxlength="80" placeholder="Batch Document Signing" disabled />
+            </div>
+            <div class="field" style="grid-column: 1 / -1">
+              <label for="lblBatchDesc">Batch card description</label>
+              <textarea id="lblBatchDesc" rows="2" maxlength="240" placeholder="Upload, group, review, and sign PDF document packets in one guided workflow." disabled></textarea>
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="saveLabelsBtn" disabled>Save workspace labels</button>
+          </div>
+          <div id="labelsMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card" id="agent-invites">
+        <div class="micro">AI Agent Onboarding</div>
+        <h2>Connect Your AI Agent</h2>
+        <p class="hint">
+          Generate a short-lived bootstrap prompt for an AI assistant (Claude Code, OpenClaw, Codex, Cursor, etc.). Your agent calls a single bootstrap endpoint once, receives a scoped <code>r4f_…</code> bearer token automatically, and never sees your password or PIN. Prompts expire after one use or when the countdown ends.
+        </p>
+
+        <div class="actions" style="margin-bottom: 14px">
+          <button type="button" id="quickAgentPromptBtn" disabled>Create Quick Agent Prompt (15 min)</button>
+        </div>
+
+        <div class="token-reveal" id="inviteReveal" hidden>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+            <strong>Copy and paste this prompt into your AI agent now</strong>
+            <span class="pill amber" id="inviteRevealMeta">Expires in 15m</span>
+          </div>
+          <textarea
+            id="invitePromptText"
+            readonly
+            rows="6"
+            aria-label="Pasteable AI agent onboarding prompt"
+            style="margin-top: 10px; font-family: var(--mono); font-size: 12px"
+          ></textarea>
+          <div class="actions" style="margin-top: 10px">
+            <button type="button" id="copyInvitePromptBtn" class="secondary">Copy prompt</button>
+            <button type="button" id="copyInviteCurlBtn" class="secondary">Copy curl test command</button>
+          </div>
+          <details style="margin-top: 10px">
+            <summary class="hint" style="cursor: pointer">Show raw one-shot bootstrap command</summary>
+            <pre id="inviteCurlText" style="margin: 8px 0 0; white-space: pre-wrap; word-break: break-all; font-size: 12px"></pre>
+          </details>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Label</th>
+              <th>User</th>
+              <th>Scopes</th>
+              <th>Expires</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="invitesBody">
+            <tr>
+              <td colspan="6" class="hint">Loading agent invites…</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3 style="margin-top: 20px; font-size: 14px">Custom agent invite</h3>
+        <form id="createInviteForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="invLabel">Agent label</label>
+              <input id="invLabel" type="text" value="AI Agent" placeholder="Claude Code / Ops Agent" required disabled />
+            </div>
+            <div class="field" id="invUserWrap">
+              <label for="invUser">Act as user</label>
+              <select id="invUser" required disabled></select>
+            </div>
+            <div class="field">
+              <label for="invTtl">Expires in (minutes, 1–1440)</label>
+              <input id="invTtl" type="number" min="1" max="1440" value="15" required disabled />
+            </div>
+          </div>
+
+          <div class="field" style="margin-top: 12px">
+            <label>Granted capabilities</label>
+            <div class="checkboxes" id="invScopes">
+              <label class="check"><input type="checkbox" value="bot:read" checked disabled /> <span><code>bot:read</code> (agent discovery &amp; status)</span></label>
+              <label class="check"><input type="checkbox" value="batch:read" checked disabled /> <span><code>batch:read</code> (list batches)</span></label>
+              <label class="check"><input type="checkbox" value="batch:prepare" checked disabled /> <span><code>batch:prepare</code> (stage &amp; preview batch packets)</span></label>
+              <label class="check"><input type="checkbox" value="batch:download" checked disabled /> <span><code>batch:download</code> (download batch ZIPs)</span></label>
+              <label class="check"><input type="checkbox" value="records:read" checked disabled /> <span><code>records:read</code> (read records &amp; PDFs)</span></label>
+              <label class="check"><input type="checkbox" value="forms:read" checked disabled /> <span><code>forms:read</code> (read form schemas &amp; versions)</span></label>
+              <label class="check"><input type="checkbox" value="forms:write" checked disabled /> <span><code>forms:write</code> (draft forms &amp; submissions)</span></label>
+              <label class="check"><input type="checkbox" value="forms:sign" disabled /> <span><code>forms:sign</code> (allow record sign-off with explicit PIN)</span></label>
+            </div>
+          </div>
+
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="createInviteBtn" disabled>Generate agent prompt</button>
+          </div>
+          <div id="inviteMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card" id="api-tokens">
+        <div class="micro">Programmatic Access &amp; Agents</div>
+        <h2>API Tokens</h2>
+        <p class="hint">
+          Bearer tokens grant scoped API access under the chosen user account. The plaintext token is revealed once at creation; revoke any token immediately if compromised.
+        </p>
+
+        <div class="token-reveal" id="tokenReveal" hidden>
+          <div><strong>Copy this API token now — it will never be shown again:</strong></div>
+          <div class="token-box" style="margin-top: 8px">
+            <code id="tokenPlaintext"></code>
+            <button type="button" id="copyTokenBtn" class="secondary">Copy</button>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>User</th>
+              <th>Scopes</th>
+              <th>Expires</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="tokensBody">
+            <tr>
+              <td colspan="6" class="hint">Loading API tokens…</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3 style="margin-top: 20px; font-size: 14px">Create API token</h3>
+        <form id="createTokenForm" autocomplete="off" novalidate>
+          <div class="fields">
+            <div class="field">
+              <label for="tName">Token name</label>
+              <input id="tName" type="text" placeholder="Records &amp; Forms Agent" required disabled />
+            </div>
+            <div class="field" id="tUserWrap">
+              <label for="tUser">Act as user</label>
+              <select id="tUser" required disabled></select>
+            </div>
+            <div class="field">
+              <label for="tExpires">Expires in (days, blank = never)</label>
+              <input id="tExpires" type="number" min="1" max="3650" value="90" disabled />
+            </div>
+          </div>
+
+          <div class="field" style="margin-top: 12px">
+            <label>Allowed scopes</label>
+            <div class="checkboxes" id="tScopes">
+              <label class="check"><input type="checkbox" value="bot:read" checked disabled /> <span><code>bot:read</code> (agent discovery &amp; status)</span></label>
+              <label class="check"><input type="checkbox" value="batch:read" checked disabled /> <span><code>batch:read</code> (list batches)</span></label>
+              <label class="check"><input type="checkbox" value="batch:prepare" checked disabled /> <span><code>batch:prepare</code> (stage batch packets)</span></label>
+              <label class="check"><input type="checkbox" value="batch:download" checked disabled /> <span><code>batch:download</code> (download batch ZIPs)</span></label>
+              <label class="check"><input type="checkbox" value="records:read" checked disabled /> <span><code>records:read</code> (read records &amp; PDFs)</span></label>
+              <label class="check"><input type="checkbox" value="forms:read" checked disabled /> <span><code>forms:read</code> (read form schemas &amp; versions)</span></label>
+              <label class="check"><input type="checkbox" value="forms:write" checked disabled /> <span><code>forms:write</code> (draft forms &amp; submissions)</span></label>
+              <label class="check"><input type="checkbox" value="forms:sign" disabled /> <span><code>forms:sign</code> (allow record sign-off with explicit PIN)</span></label>
+            </div>
+          </div>
+
+          <div class="actions" style="margin-top: 14px">
+            <button type="submit" id="createTokenBtn" disabled>Generate token</button>
+          </div>
+          <div id="tokenMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
+      <section class="card" id="auditVerifyCard">
+        <div class="micro">Tamper-Evident Audit Ledger</div>
+        <h2>Audit Chain Integrity</h2>
+        <p class="hint">
+          Every login, user change, token creation, and signature appends a SHA-256 hash-chained row. Verify the cryptographic chain at any time.
+        </p>
+        <div class="actions">
+          <button type="button" id="verifyAuditBtn" class="secondary" disabled>Verify audit chain</button>
+        </div>
+        <div id="auditVerifyMsg" class="status" role="status" aria-live="assertive"></div>
+        <div id="auditVerifySummary" class="hint" style="margin-top: 8px"></div>
       </section>
     </main>
 
@@ -198,7 +399,7 @@
           <div class="fields single-col">
             <div class="field">
               <label for="voidReason">Reason for voiding <span class="req">*</span></label>
-              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry, wrong tail selected, or spoiled logbook page" required></textarea>
+              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry, wrong record identifier, or spoiled sheet" required></textarea>
             </div>
           </div>
           <div id="voidModalMsg" class="status" role="alert" aria-live="assertive"></div>

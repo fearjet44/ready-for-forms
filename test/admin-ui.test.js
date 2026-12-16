@@ -46,10 +46,6 @@ describe('Admin page markup, CSP, autofill protection, and synchronous bindings'
 
     // Buttons start disabled until init() finishes auth/MFA checks
     assert.match(html, /<button[^>]*id="createUserBtn"[^>]*\bdisabled\b/);
-    assert.match(html, /<button[^>]*id="quickAgentPromptBtn"[^>]*\bdisabled\b/);
-    assert.match(html, /<button[^>]*id="createInviteBtn"[^>]*\bdisabled\b/);
-    assert.match(html, /<button[^>]*id="createTokenBtn"[^>]*\bdisabled\b/);
-    assert.match(html, /<button[^>]*id="verifyAuditBtn"[^>]*\bdisabled\b/);
 
     // Autofill hardening on #createUserForm
     assert.match(html, /<input[^>]*id="uEmail"[^>]*\bautocomplete="off"/);
@@ -84,19 +80,29 @@ describe('Admin page markup, CSP, autofill protection, and synchronous bindings'
     assert.doesNotMatch(adminJs, /(?:^|\n)(?:(?:const|let|var)\s+[^;\n]*=\s*)?(?:await|for\s+await)\b/);
 
     const createUserBind = adminJs.indexOf("$('createUserForm').addEventListener('submit'");
-    const quickInviteBind = adminJs.indexOf("$('quickAgentPromptBtn').addEventListener('click'");
-    const createInviteBind = adminJs.indexOf("$('createInviteForm').addEventListener('submit'");
-    const createTokenBind = adminJs.indexOf("$('createTokenForm').addEventListener('submit'");
     const initCall = adminJs.indexOf('void init();');
     assert.ok(createUserBind !== -1, 'createUserForm submit listener exists');
-    assert.ok(quickInviteBind !== -1, 'quickAgentPromptBtn click listener exists');
-    assert.ok(createInviteBind !== -1, 'createInviteForm submit listener exists');
-    assert.ok(createTokenBind !== -1, 'createTokenForm submit listener exists');
     assert.ok(initCall !== -1, 'init() invocation exists');
     assert.ok(createUserBind < initCall, 'createUserForm listener registered before init()');
-    assert.ok(quickInviteBind < initCall, 'quickAgentPromptBtn listener registered before init()');
-    assert.ok(createInviteBind < initCall, 'createInviteForm listener registered before init()');
-    assert.ok(createTokenBind < initCall, 'createTokenForm listener registered before init()');
+
+    // Agent onboarding, API tokens, and audit verify live on Configure (#81)
+    const cfgHtml = await readFile(new URL('../public/configure/index.html', import.meta.url), 'utf8');
+    const cfgJs = await readFile(new URL('../public/configure/configure.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(cfgHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+    assert.match(cfgHtml, /<button[^>]*id="quickAgentPromptBtn"[^>]*\bdisabled\b/);
+    assert.match(cfgHtml, /<button[^>]*id="createInviteBtn"[^>]*\bdisabled\b/);
+    assert.match(cfgHtml, /<button[^>]*id="createTokenBtn"[^>]*\bdisabled\b/);
+    assert.match(cfgHtml, /<button[^>]*id="verifyAuditBtn"[^>]*\bdisabled\b/);
+    assert.doesNotMatch(cfgJs, /(?:window\.)?(?:prompt|alert|confirm)\s*\(/);
+    const quickInviteBind = cfgJs.indexOf("$('quickAgentPromptBtn').addEventListener('click'");
+    const createInviteBind = cfgJs.indexOf("$('createInviteForm').addEventListener('submit'");
+    const createTokenBind = cfgJs.indexOf("$('createTokenForm').addEventListener('submit'");
+    const verifyAuditBind = cfgJs.indexOf("$('verifyAuditBtn').addEventListener('click'");
+    const cfgInitCall = cfgJs.indexOf('void init();');
+    assert.ok(quickInviteBind !== -1 && quickInviteBind < cfgInitCall, 'quickAgentPromptBtn listener registered before init()');
+    assert.ok(createInviteBind !== -1 && createInviteBind < cfgInitCall, 'createInviteForm listener registered before init()');
+    assert.ok(createTokenBind !== -1 && createTokenBind < cfgInitCall, 'createTokenForm listener registered before init()');
+    assert.ok(verifyAuditBind !== -1 && verifyAuditBind < cfgInitCall, 'verifyAuditBtn listener registered before init()');
   });
 });
 

@@ -16,7 +16,7 @@
       <span class="spacer"></span>
     </header>
     <main>
-      <div class="micro">Crew Credentials &amp; Security</div>
+      <div class="micro">Account Credentials &amp; Security</div>
       <h1>Account</h1>
       <section class="card">
         <div class="micro">Identity</div>
@@ -301,10 +301,10 @@
       <section class="card onboarding-card" id="agentOnboardCard" hidden>
         <div class="micro">60-Second Agent Setup</div>
         <h2>Connect Your AI Agent</h2>
-        <p class="hint">Generate a one-time, single-use setup prompt to connect Claude Code, Codex, Antigravity, Cursor, or OpenCode to query your records and verify signed PDFs (read-only; agents can never sign or void).</p>
+        <p class="hint">Generate a one-time, single-use setup prompt to connect Claude Code, Codex, Antigravity, Cursor, or OpenCode using your workspace agent scopes.</p>
         <div class="actions">
           <button type="button" id="acctQuickAgentBtn">Generate &amp; Copy Setup Prompt</button>
-          <a class="button-link" href="/admin/#agent-invites">Manage agent invites →</a>
+          <a class="button-link" href="/configure/#agent-invites">Manage agent invites →</a>
         </div>
         <div id="acctAgentMsg" class="status" role="status" aria-live="polite"></div>
         <div id="acctInviteReveal" class="invite-reveal" hidden>
@@ -364,6 +364,30 @@
           </div>
           <div id="pinMsg" class="status" role="status" aria-live="polite"></div>
         </form>
+      </section>
+
+      <section class="card" id="dataExportCard" hidden>
+        <div class="micro">Portability &amp; Backup</div>
+        <h2>Export Workspace Data</h2>
+        <p class="hint">Download a complete JSON snapshot of your account profile, form definitions, records, batches, and audit verification status.</p>
+        <div class="actions">
+          <button type="button" class="secondary" id="downloadDataExportBtn">Download JSON export</button>
+        </div>
+        <div id="dataExportMsg" class="status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Billing integration stub (#81): wire Stripe/Paddle checkout & customer portal here -->
+      <section class="card" id="billingCard">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
+          <div>
+            <div class="micro">Subscription &amp; Plan</div>
+            <h2>Plan &amp; Billing</h2>
+          </div>
+          <span class="pill" id="billingPlanPill">PLAN</span>
+        </div>
+        <p class="hint" id="billingHint">
+          Billing management and plan upgrades are coming soon. Manage invoices, payment methods, and workspace capacity here once billing is enabled.
+        </p>
       </section>
     </main>
     <script type="module" src="/account.js"></script>

@@ -70,7 +70,7 @@ export function buildAgentSetupPrompt({
     `- Signing authority: NONE (human-locked; ${capabilitySummary})`,
     '',
     'Setup & deterministic commands:',
-    `1. Configure \`R4F_URL=${urls.baseUrl}\` and store your scoped \`r4f_...\` token in \`R4F_TOKEN\`, OS keyring, or a \`0600\` config file (obtain a token from an admin via \`/admin/#agent-invites\` or \`r4f auth register --url ${urls.baseUrl} --code <ONE_TIME_CODE> --save\`).`,
+    `1. Configure \`R4F_URL=${urls.baseUrl}\` and store your scoped \`r4f_...\` token in \`R4F_TOKEN\`, OS keyring, or a \`0600\` config file (obtain a token from an admin via \`/configure/#agent-invites\` or \`r4f auth register --url ${urls.baseUrl} --code <ONE_TIME_CODE> --save\`).`,
     `2. For hosted / non-shell assistants, configure Remote MCP at \`${urls.mcpUrl}\` with header \`Authorization: Bearer <R4F_TOKEN>\`.`,
     `3. For terminal / coding agents and scripts, use the deterministic \`r4f\` CLI:`,
     `   - \`r4f health\``,

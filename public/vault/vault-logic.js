@@ -56,7 +56,7 @@ export function filterVaultCatalog(catalog, { query = '', status = 'all', origin
 export function validateSerialLineInput({ lineKey, label = '', prefix = '', padding, startNumber, active = true } = {}) {
   const rawKey = String(lineKey ?? '').trim();
   if (!rawKey) {
-    return { ok: false, field: 'lineKey', message: 'Enter a serial line key (e.g. N602AB or DR-SMITH).' };
+    return { ok: false, field: 'lineKey', message: 'Enter a serial line key (e.g. UNIT-01 or DEPT-A).' };
   }
   const lower = rawKey.toLowerCase();
   if (lower === 'default' || lower === 'global') {

@@ -29,13 +29,13 @@
       <div id="forms" class="form-list" aria-live="polite"></div>
       <section id="batchSection" hidden>
         <div class="section-heading">
-          <div class="micro">Duty Assignment Queue</div>
-          <h2>Batch signing</h2>
+          <div class="micro" id="batchCardEyebrow">Batch Signing</div>
+          <h2 id="batchCardTitle">Batch signing</h2>
         </div>
         <div class="form-list">
           <a class="card" href="/batch/">
-            <h2>Duty assignment letters</h2>
-            <div class="card-desc">Sign a stack of exported PDFs, one tap each, and download the signed set as one ZIP.</div>
+            <h2 id="batchCardLinkTitle">Open batch queue</h2>
+            <div class="card-desc" id="batchCardDesc">Sign a stack of PDFs, one tap each, and download the signed set as one ZIP.</div>
             <div class="meta">Open batch workspace →</div>
           </a>
         </div>
@@ -46,10 +46,10 @@
             <span class="micro">60-Second Agent Setup</span>
             <h2 style="margin: 4px 0 0">Connect Your AI Agent</h2>
           </summary>
-          <p class="hint" style="margin-top: 10px">The form is the database: generate a single-use setup prompt so your AI assistant can query signed records and verify PDFs in read-only mode (it can never sign or void).</p>
+          <p class="hint" style="margin-top: 10px">The form is the database: generate a single-use setup prompt so your AI assistant can inspect records, draft forms, and prepare batches (it can never sign or void).</p>
           <div class="actions">
             <button type="button" id="homeQuickAgentBtn">Generate &amp; Copy Setup Prompt</button>
-            <a class="button-link" href="/admin/#agent-invites">Invite settings →</a>
+            <a class="button-link" href="/configure/#agent-invites">Invite settings →</a>
             <button type="button" class="secondary small" id="dismissAgentWelcomeBtn">Dismiss</button>
           </div>
           <div id="homeAgentMsg" class="status" role="status" aria-live="polite"></div>

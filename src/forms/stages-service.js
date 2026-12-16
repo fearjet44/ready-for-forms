@@ -405,6 +405,7 @@ export async function signStage({
   send,
   actorUserId = null,
   actorRole = null,
+  soloNoRoles = false,
   signerName = null,
   signerEmail = null,
   authService = null,
@@ -419,7 +420,7 @@ export async function signStage({
   if (!stage || stage.id !== stageId) throw fail(409, 'That stage is not the active stage', 'stage_out_of_order');
   const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
   const effectiveRoles = effectiveStageRoles(def.id, stage, overrides);
-  if (!effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot sign the ${stage.title} stage`, 'stage_role_forbidden');
+  if (!soloNoRoles && !effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot sign the ${stage.title} stage`, 'stage_role_forbidden');
   if (!stage.allowSameSigner && signatures.some((s) => s.signerUserId != null && s.signerUserId === actorUserId)) {
     throw fail(403, `${stage.title} must be signed by a different person than the earlier stages`, 'same_signer_forbidden');
   }
@@ -725,6 +726,7 @@ export async function skipStage({
   logger = null,
   actorUserId = null,
   actorRole = null,
+  soloNoRoles = false,
   signerName = null,
   signerEmail = null,
   authService = null,
@@ -742,7 +744,7 @@ export async function skipStage({
   }
   const { overrides } = await getOrgStageRoleOverrides(repo, { registry, logger });
   const effectiveRoles = effectiveStageRoles(def.id, stage, overrides);
-  if (!effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot skip the ${stage.title} stage`, 'stage_role_forbidden');
+  if (!soloNoRoles && !effectiveRoles.includes(actorRole)) throw fail(403, `Your role cannot skip the ${stage.title} stage`, 'stage_role_forbidden');
   if (!stage.allowSameSigner && signatures.some((s) => s.signerUserId != null && s.signerUserId === actorUserId)) {
     throw fail(403, `${stage.title} must be completed by a different person than the earlier stages`, 'same_signer_forbidden');
   }

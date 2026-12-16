@@ -204,7 +204,7 @@ export function validateVoidSerialInput({ scope, number, reason } = {}) {
 export function canVoidSerial(authState) {
   return Boolean(
     authState?.authenticated &&
-      authState?.user?.role === 'admin' &&
+      (authState?.plan === 'solo' || authState?.user?.role === 'admin') &&
       (authState?.adminMfaWaived ||
         (authState?.mfaConfigured && authState?.mfaVerified && !authState?.mfaEnrollmentRequired)),
   );

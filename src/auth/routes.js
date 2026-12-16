@@ -1,5 +1,5 @@
 import { json } from '../http.js';
-import { getOrgBrandingSettings } from '../forms/org-settings.js';
+import { getOrgBrandingSettings, getOrgLabelSettings } from '../forms/org-settings.js';
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { API_TOKEN_SCOPES, DEFAULT_AGENT_SCOPES, hashToken } from './crypto.js';
 import { SESSION_COOKIE } from './service.js';
@@ -22,7 +22,10 @@ export function sessionCookieHeader(req, config, value, maxAge) {
 }
 
 export function authRoutes({ config, authService, repo, registry = null, send = null, logger = console, limited, recentCount, requireAuth }) {
+  const isSolo = config.auth?.plan === 'solo';
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
+  const teamAdminOnly = (fn) => (ctx, params) =>
+    isSolo ? json(404, { error: 'Not available on Solo workspaces', code: 'solo_plan_unavailable' }) : adminHuman(fn)(ctx, params);
   const authedHuman = (fn) => requireAuth({ allowToken: false })(fn);
   const signCapableHuman = (fn) => requireAuth({ roles: ['admin', 'pilot', 'mechanic'], allowToken: false })(fn);
 
@@ -35,10 +38,14 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
       /^\/api\/auth\/me$/,
       async ({ req }) => {
         if (!authService) return json(503, { error: 'Authentication requires a database' });
-        const rawBranding = repo ? await getOrgBrandingSettings(repo) : null;
+        const [rawBranding, rawLabels] = await Promise.all([
+          repo ? getOrgBrandingSettings(repo) : Promise.resolve(null),
+          repo ? getOrgLabelSettings(repo) : getOrgLabelSettings(null),
+        ]);
         const branding = rawBranding
           ? { orgName: rawBranding.orgName, hasLogo: rawBranding.hasLogo, logoUrl: rawBranding.logoUrl }
           : { orgName: null, hasLogo: false, logoUrl: null };
+        const labels = rawLabels.effective;
         const mfaConfigured = authService.isMfaConfigured();
         const email2faAvailable = authService.isEmailMfaAvailable(send);
         const adminMfaOptional = Boolean(config.auth?.adminMfaOptional);
@@ -101,23 +108,24 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           mfaConfigured,
           email2faAvailable,
           mfaVerified,
-          mfaEnrollmentRequired:
-            auth.type === 'session' &&
-            auth.user.role === 'admin' &&
-            !(auth.user.mfaEnabled && mfaVerified) &&
-            !(adminMfaOptional && !auth.user.mfaEnabled),
-          adminMfaOptional,
-          plan: config.auth?.plan ?? null,
-          // True when this admin session may use admin pages without 2FA (Solo plan, no 2FA enrolled).
-          adminMfaWaived:
-            adminMfaOptional && auth.type === 'session' && auth.user.role === 'admin' && !auth.user.mfaEnabled,
-          mfaEnrollmentPending,
-          mfaEnrollmentPendingExpiresAt,
-          remainingRecoveryCodes,
-          batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
-          batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
-          features: { logbook: logbookEnabled, batch: batchEnabled },
-          branding,
+            mfaEnrollmentRequired:
+              auth.type === 'session' &&
+              (isSolo || auth.user.role === 'admin') &&
+              !(auth.user.mfaEnabled && mfaVerified) &&
+              !(adminMfaOptional && !auth.user.mfaEnabled),
+            adminMfaOptional,
+            plan: config.auth?.plan ?? null,
+            // True when this Solo session may use admin controls without 2FA enrolled.
+            adminMfaWaived:
+              adminMfaOptional && auth.type === 'session' && (isSolo || auth.user.role === 'admin') && !auth.user.mfaEnabled,
+            mfaEnrollmentPending,
+            mfaEnrollmentPendingExpiresAt,
+            remainingRecoveryCodes,
+            batchPinVerified: auth.type === 'session' ? authService.isBatchPinValid(auth.session, auth.user) : false,
+            batchPinVerifiedAt: auth.session?.batchPinVerifiedAt ?? null,
+            features: { logbook: logbookEnabled, batch: batchEnabled },
+            branding,
+            labels,
         });
       },
     ],
@@ -778,16 +786,72 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
       }),
     ],
 
-    // Admin routes (human admin session with enrolled + verified TOTP MFA only; Bearer tokens always refused)
+    [
+      'GET',
+      /^\/api\/account\/export$/,
+      authedHuman(async ({ auth }) => {
+        const now = new Date();
+        const canExportWorkspace = isSolo || auth.user.role === 'admin';
+        const submissions = [];
+        for (let page = 0; page < 10; page++) {
+          const chunk = await repo.listSubmissions({ limit: 500, offset: page * 500 });
+          submissions.push(...chunk);
+          if (chunk.length < 500) break;
+        }
+        const visibleSubmissions = canExportWorkspace
+          ? submissions
+          : submissions.filter((s) => s.userId === auth.user.id);
+        const batches = canExportWorkspace ? await repo.listBatches({ limit: 500 }) : [];
+        const forms = canExportWorkspace && registry ? registry.list({ includeInactive: true }) : [];
+        const auditChain = canExportWorkspace ? await repo.verifyAuditChain() : null;
+        await repo.appendAudit({
+          actorUserId: auth.user.id,
+          action: 'account.data_export',
+          entityType: 'user',
+          entityId: String(auth.user.id),
+          details: { scope: canExportWorkspace ? 'workspace' : 'personal', submissionCount: visibleSubmissions.length },
+        });
+        const exportPayload = {
+          exportedAt: now.toISOString(),
+          plan: config.auth?.plan ?? null,
+          account: {
+            id: auth.user.id,
+            email: auth.user.email,
+            displayName: auth.user.displayName,
+            ...(isSolo ? {} : { role: auth.user.role }),
+            hasPin: Boolean(auth.user.hasPin),
+            mfaEnabled: Boolean(auth.user.mfaEnabled),
+            mfaMethods: auth.user.mfaMethods || [],
+            createdAt: auth.user.createdAt,
+            lastLoginAt: auth.user.lastLoginAt,
+          },
+          ...(canExportWorkspace ? { forms, batches, auditChain } : {}),
+          submissions: visibleSubmissions,
+        };
+        const dateTag = now.toISOString().slice(0, 10);
+        return {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Disposition': `attachment; filename="r4f-data-export-${dateTag}.json"`,
+            'Cache-Control': 'no-store',
+          },
+          body: `${JSON.stringify(exportPayload, null, 2)}\n`,
+        };
+      }),
+    ],
+
+    // Admin routes (human admin session with enrolled + verified TOTP MFA only; Bearer tokens always refused).
+    // User/seat/role management routes are disabled on Solo workspaces (#81).
     [
       'GET',
       /^\/api\/admin\/settings$/,
-      adminHuman(async () => json(200, { selfRegistration: await authService.getSelfRegistrationSettings() })),
+      teamAdminOnly(async () => json(200, { selfRegistration: await authService.getSelfRegistrationSettings() })),
     ],
     [
       'PATCH',
       /^\/api\/admin\/settings$/,
-      adminHuman(async ({ auth, body }) => {
+      teamAdminOnly(async ({ auth, body }) => {
         const sr = body?.selfRegistration;
         if (!sr || typeof sr !== 'object' || Array.isArray(sr)) {
           return json(400, { error: 'Missing selfRegistration payload', code: 'invalid_setting' });
@@ -799,11 +863,11 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         return json(200, { selfRegistration });
       }),
     ],
-    ['GET', /^\/api\/admin\/users$/, adminHuman(async () => json(200, { users: await repo.listUsers() }))],
+    ['GET', /^\/api\/admin\/users$/, teamAdminOnly(async () => json(200, { users: await repo.listUsers() }))],
     [
       'POST',
       /^\/api\/admin\/users$/,
-      adminHuman(async ({ auth, body }) => {
+      teamAdminOnly(async ({ auth, body }) => {
         const user = await authService.createUser({ ...body, actorUserId: auth.user.id });
         return json(201, { user });
       }),
@@ -811,7 +875,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
     [
       'PATCH',
       new RegExp(`^/api/admin/users/${ID}$`),
-      adminHuman(async ({ auth, body }, [id]) => {
+      teamAdminOnly(async ({ auth, body }, [id]) => {
         const user = await authService.updateUser(Number(id), { ...body, actorUserId: auth.user.id });
         return json(200, { user });
       }),
@@ -819,23 +883,23 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
     [
       'POST',
       new RegExp(`^/api/admin/users/${ID}/unlock-pin$`),
-      adminHuman(async ({ auth }, [id]) => {
+      teamAdminOnly(async ({ auth }, [id]) => {
         const user = await authService.unlockUserPin(Number(id), { actorUserId: auth.user.id });
         return json(200, { user });
       }),
     ],
     [
       'POST',
-      new RegExp(`^/api/admin/users/${ID}/reset-pin$`),
-      adminHuman(async ({ auth, body }, [id]) => {
+      new RegExp(`^/api\/admin\/users\/${ID}\/reset-pin$`),
+      teamAdminOnly(async ({ auth, body }, [id]) => {
         const user = await authService.resetUserPin(Number(id), { pin: body.pin, actorUserId: auth.user.id });
         return json(200, { user });
       }),
     ],
     [
       'POST',
-      new RegExp(`^/api/admin/users/${ID}/reset-mfa$`),
-      adminHuman(async ({ auth, body, ip, req }, [id]) => {
+      new RegExp(`^/api\/admin\/users\/${ID}\/reset-mfa$`),
+      teamAdminOnly(async ({ auth, body, ip, req }, [id]) => {
         const rlKey = `mfaresetbad:${ip}:${auth.user.id}`;
         if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
         try {
@@ -891,7 +955,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             return json(403, { error: 'Insufficient token scope' });
           }
         } else {
-          if (auth.user.role !== 'admin') return json(403, { error: 'Forbidden' });
+          if (!isSolo && auth.user.role !== 'admin') return json(403, { error: 'Forbidden' });
           const soloMfaOptional = Boolean(config.auth?.adminMfaOptional) && !auth.user.mfaEnabled;
           if (!soloMfaOptional && !authService.isMfaConfigured()) {
             return json(503, { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' });

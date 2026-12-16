@@ -779,7 +779,7 @@ async function init() {
       return;
     }
     renderNav(authState.user);
-    if (authState.user.role !== 'admin') {
+    if (authState.plan !== 'solo' && authState.user.role !== 'admin') {
       setMsg($('deliveryErr'), 'err', 'Administrator access is required for Delivery Destinations.');
       return;
     }

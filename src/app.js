@@ -170,16 +170,15 @@ export function createApp({
           );
         }
       }
-      if (roles && !roles.includes(sessionAuth.user.role)) {
+      if (roles && !(config.auth?.plan === 'solo' && sessionAuth.type === 'session') && !roles.includes(sessionAuth.user.role)) {
         return deny(403, 'forbidden', { error: 'Forbidden' }, actorId);
       }
       if (requireAdminMfa) {
-        // Solo plan (#72): 2FA is optional for administrators who have not enrolled any method.
-        // An administrator who did enroll 2FA must still verify it for this session.
+        // Solo plan (#72, #80): 2FA is optional for the single user when not enrolled.
+        // If 2FA is enrolled, they must still verify it for this session.
         const soloMfaOptional =
           Boolean(config.auth?.adminMfaOptional) &&
           sessionAuth.type === 'session' &&
-          sessionAuth.user.role === 'admin' &&
           !sessionAuth.user.mfaEnabled;
         if (soloMfaOptional) {
           return fn({ ...ctx, auth: sessionAuth }, params);
@@ -379,6 +378,9 @@ export function createApp({
         if (out) return await respond(res, out);
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
+        if (config.auth?.plan === 'solo' && /^\/admin(?:\/(?:index\.html)?)?$/.test(url.pathname)) {
+          return respond(res, { status: 302, headers: { Location: '/configure/', 'Cache-Control': 'no-store' } });
+        }
         const file = await serveStatic(url.pathname);
         if (file) return respond(res, file);
       }

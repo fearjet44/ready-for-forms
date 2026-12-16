@@ -1,4 +1,4 @@
-import { authFetch, renderNav, requireAuth } from '/auth.js';
+import { authFetch, getLatestPlan, renderNav, requireAuth } from '/auth.js';
 import { evaluateFormFormulas } from '/formulas.js';
 import { SIGNATURE_IMAGE_ACCEPT, drawFittedImage, imageFileToSignaturePng } from '/sig-image.js';
 import {
@@ -160,7 +160,7 @@ async function init() {
     showSerial(null);
   }
   const guestBtn = $('sendGuestLinkBtn');
-  if (guestBtn && def.guestSigningEnabled && def.active !== false && user.role !== 'viewer') {
+  if (guestBtn && def.guestSigningEnabled && def.active !== false && (getLatestPlan() === 'solo' || user.role !== 'viewer')) {
     guestBtn.href = `/guest-links/?form=${encodeURIComponent(formId)}`;
     guestBtn.hidden = false;
   }
@@ -772,7 +772,8 @@ function updateStageActionBar() {
   $('saveDraft').hidden = false;
   $('saveDraft').textContent = instance?.status === 'in_progress' ? 'Save progress' : 'Save draft';
 
-  const canDiscard = instance?.status === 'draft' && !instance?.serial && (instance.userId === currentUser?.id || currentUser?.role === 'admin');
+  const soloNoRoles = getLatestPlan() === 'solo';
+  const canDiscard = instance?.status === 'draft' && !instance?.serial && (instance.userId === currentUser?.id || soloNoRoles || currentUser?.role === 'admin');
   $('discardDraft').hidden = !canDiscard;
 
   const showIntent = !skipping && Boolean(active.intent);
@@ -783,7 +784,7 @@ function updateStageActionBar() {
   $('pinRow').hidden = !active.requirePin;
   $('pinMissingHint').hidden = !active.requirePin || Boolean(currentUser?.hasPin);
 
-  const hint = stageSignerHint(active, currentUser, stages);
+  const hint = stageSignerHint(active, currentUser, stages, { soloNoRoles });
   $('signHint').hidden = hint.canSign;
   $('signHint').textContent = hint.reason;
   $('send').hidden = false;

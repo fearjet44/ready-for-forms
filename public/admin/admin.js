@@ -1,12 +1,9 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import {
-  DEFAULT_AGENT_SCOPES,
   formatAdminApiError,
-  formatInviteStatus,
   formatUserMfaBadges,
   parseApiResponse,
   validateAdminResetMfaInput,
-  validateCreateInviteInput,
   validateCreateUserInput,
   validateResetPasswordInput,
   validateResetPinInput,
@@ -19,8 +16,6 @@ const CREATE_USER_FIELDS = ['uEmail', 'uName', 'uRole', 'uPassword', 'uPin'];
 
 let adminReady = false;
 let currentActorUser = null;
-let scopesRendered = false;
-let inviteScopesRendered = false;
 let modalState = null;
 
 function setMsg(el, kind, text, { scroll = false } = {}) {
@@ -38,9 +33,6 @@ function setAdminControlsEnabled(enabled) {
   $('selfRegEnabled').disabled = !enabled;
   $('selfRegDefaultRole').disabled = !enabled;
   $('saveSelfRegBtn').disabled = !enabled;
-  $('quickAgentPromptBtn').disabled = !enabled;
-  $('createInviteBtn').disabled = !enabled;
-  $('createTokenBtn').disabled = !enabled;
   $('verifyAuditBtn').disabled = !enabled;
 }
 
@@ -144,38 +136,21 @@ function closeAdminModal({ restoreFocus = true } = {}) {
 
 async function refreshAll() {
   try {
-    const [uRes, tRes, sRes, iRes] = await Promise.all([
+    const [uRes, sRes] = await Promise.all([
       authFetch('/api/admin/users'),
-      authFetch('/api/admin/tokens'),
       authFetch('/api/admin/settings'),
-      authFetch('/api/admin/agent-invites'),
     ]);
-    const [uParsed, tParsed, sParsed, iParsed] = await Promise.all([
+    const [uParsed, sParsed] = await Promise.all([
       parseApiResponse(uRes),
-      parseApiResponse(tRes),
       parseApiResponse(sRes),
-      parseApiResponse(iRes),
     ]);
 
     const errors = [];
     const usersOk = uParsed.ok && uParsed.isJson && Array.isArray(uParsed.data?.users);
     if (usersOk) {
       renderUsers(uParsed.data.users);
-      renderTokenUsers(uParsed.data.users);
     } else {
       errors.push(`Users: ${formatAdminApiError(uParsed, 'Could not load users')}`);
-    }
-
-    const tokensOk =
-      tParsed.ok &&
-      tParsed.isJson &&
-      Array.isArray(tParsed.data?.tokens) &&
-      Array.isArray(tParsed.data?.scopes);
-    if (tokensOk) {
-      renderTokenScopes(tParsed.data.scopes, tParsed.data.defaultScopes || DEFAULT_AGENT_SCOPES);
-      renderTokens(tParsed.data.tokens);
-    } else {
-      errors.push(`API tokens: ${formatAdminApiError(tParsed, 'Could not load API tokens')}`);
     }
 
     const settingsOk =
@@ -187,18 +162,6 @@ async function refreshAll() {
       renderSelfRegSettings(sParsed.data.selfRegistration);
     } else {
       errors.push(`Settings: ${formatAdminApiError(sParsed, 'Could not load registration settings')}`);
-    }
-
-    const invitesOk =
-      iParsed.ok &&
-      iParsed.isJson &&
-      Array.isArray(iParsed.data?.invites) &&
-      Array.isArray(iParsed.data?.scopes);
-    if (invitesOk) {
-      renderInviteScopes(iParsed.data.scopes, iParsed.data.defaultScopes || DEFAULT_AGENT_SCOPES);
-      renderInvites(iParsed.data.invites);
-    } else {
-      errors.push(`Agent invites: ${formatAdminApiError(iParsed, 'Could not load agent invites')}`);
     }
 
     if (errors.length) {
@@ -355,203 +318,6 @@ async function postUserAction(id, action, payload, okMessage, { announce = true 
       return { ok: false, error: err.message };
     }
     return { ok: false, authRequired: true };
-  }
-}
-
-function renderTokenScopes(scopes, defaults = DEFAULT_AGENT_SCOPES) {
-  if (scopesRendered) return;
-  scopesRendered = true;
-  const wrap = $('tScopes');
-  for (const s of scopes) {
-    const lbl = document.createElement('label');
-    lbl.className = 'check';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.value = s;
-    cb.defaultChecked = defaults.includes(s);
-    cb.checked = cb.defaultChecked;
-    const span = document.createElement('span');
-    span.textContent = s;
-    lbl.append(cb, span);
-    wrap.append(lbl);
-  }
-}
-
-function renderTokenUsers(users) {
-  for (const id of ['tUser', 'invUser']) {
-    const sel = $(id);
-    if (!sel) continue;
-    const prev = sel.value;
-    sel.replaceChildren();
-    for (const u of users.filter((x) => x.active)) {
-      const opt = document.createElement('option');
-      opt.value = String(u.id);
-      opt.textContent = `${u.displayName} (${u.email})`;
-      sel.append(opt);
-    }
-    if (prev) sel.value = prev;
-  }
-}
-
-function renderInviteScopes(scopes, defaults = DEFAULT_AGENT_SCOPES) {
-  if (inviteScopesRendered) return;
-  inviteScopesRendered = true;
-  const wrap = $('invScopes');
-  for (const s of scopes) {
-    const lbl = document.createElement('label');
-    lbl.className = 'check';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.value = s;
-    cb.defaultChecked = defaults.includes(s);
-    cb.checked = cb.defaultChecked;
-    const span = document.createElement('span');
-    span.textContent = s;
-    lbl.append(cb, span);
-    wrap.append(lbl);
-  }
-}
-
-function renderInvites(invites) {
-  const body = $('invitesBody');
-  body.replaceChildren();
-  const nowMs = Date.now();
-  if (!invites.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 6;
-    td.className = 'hint';
-    td.textContent = 'No agent invites generated yet.';
-    tr.append(td);
-    body.append(tr);
-    return;
-  }
-  for (const inv of invites) {
-    const tr = document.createElement('tr');
-    const st = formatInviteStatus(inv, nowMs);
-
-    let detail = `Expires ${new Date(inv.expiresAt).toLocaleString()}`;
-    if (st.status === 'consumed') {
-      detail = `Redeemed by ${inv.consumedAgentName || 'AI Agent'} (${inv.issuedTokenPrefix ? `${inv.issuedTokenPrefix}...` : 'token'}) at ${new Date(inv.consumedAt).toLocaleString()}`;
-    } else if (st.status === 'revoked') {
-      detail = `Revoked at ${new Date(inv.revokedAt).toLocaleString()}`;
-    } else if (st.status === 'expired') {
-      detail = `Expired at ${new Date(inv.expiresAt).toLocaleString()}`;
-    }
-
-    const actTd = document.createElement('td');
-    if (st.status === 'pending') {
-      const revBtn = document.createElement('button');
-      revBtn.type = 'button';
-      revBtn.className = 'secondary small';
-      revBtn.textContent = 'Revoke';
-      revBtn.addEventListener('click', async () => {
-        setMsg($('inviteMsg'), '', '');
-        try {
-          const res = await authFetch(`/api/admin/agent-invites/${inv.id}`, { method: 'DELETE' });
-          const parsed = await parseApiResponse(res);
-          if (!parsed.ok || !parsed.isJson) {
-            setMsg($('inviteMsg'), 'err', formatAdminApiError(parsed, 'Could not revoke invite'), { scroll: true });
-            return;
-          }
-          setMsg($('inviteMsg'), 'ok', `Revoked invite ${inv.codePrefix}....`, { scroll: true });
-          await refreshAll();
-        } catch (err) {
-          if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message, { scroll: true });
-        }
-      });
-      actTd.append(revBtn);
-    }
-
-    tr.append(
-      cell(inv.label),
-      cell(`${inv.codePrefix}...`, 'mono'),
-      cell((inv.scopes || []).join(', '), 'mono'),
-      pillCell(st.label, st.kind),
-      cell(detail),
-      actTd,
-    );
-    body.append(tr);
-  }
-}
-
-async function generateAgentInvite(payload) {
-  setMsg($('inviteMsg'), '', '');
-  const res = await authFetch('/api/admin/agent-invites', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const parsed = await parseApiResponse(res);
-  if (!parsed.ok || !parsed.isJson || !parsed.data?.agent_prompt) {
-    setMsg($('inviteMsg'), 'err', formatAdminApiError(parsed, 'Could not generate agent invite'), { scroll: true });
-    return null;
-  }
-  const data = parsed.data;
-  $('inviteRevealMeta').textContent = `Single-use invite (${data.invite.codePrefix}...) expires ${new Date(data.invite.expiresAt).toLocaleString()} — copy now:`;
-  $('invitePromptText').value = data.agent_prompt;
-  $('inviteCurlText').textContent = data.curl_example || '';
-  $('inviteReveal').hidden = false;
-  let copied = false;
-  try {
-    await navigator.clipboard?.writeText(data.agent_prompt);
-    copied = Boolean(navigator.clipboard?.writeText);
-  } catch {
-    copied = false;
-  }
-  setMsg(
-    $('inviteMsg'),
-    'ok',
-    copied
-      ? 'Generated one-time agent setup prompt and copied it to your clipboard.'
-      : 'Generated one-time agent setup prompt below — copy and paste it into your agent.',
-    { scroll: true },
-  );
-  await refreshAll();
-  return data;
-}
-
-function renderTokens(tokens) {
-  const body = $('tokensBody');
-  body.replaceChildren();
-  for (const t of tokens) {
-    const tr = document.createElement('tr');
-    const expired = t.expiresAt && new Date(t.expiresAt).getTime() <= Date.now();
-    const status = t.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active';
-
-    const actTd = document.createElement('td');
-    if (!t.revokedAt) {
-      const revBtn = document.createElement('button');
-      revBtn.type = 'button';
-      revBtn.className = 'secondary small';
-      revBtn.textContent = 'Revoke';
-      revBtn.addEventListener('click', async () => {
-        try {
-          const res = await authFetch(`/api/admin/tokens/${t.id}/revoke`, { method: 'POST' });
-          const parsed = await parseApiResponse(res);
-          if (!parsed.ok || !parsed.isJson) {
-            setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not revoke token'), { scroll: true });
-            return;
-          }
-          await refreshAll();
-        } catch (err) {
-          if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message, { scroll: true });
-        }
-      });
-      actTd.append(revBtn);
-    }
-
-    const tokenKind = t.revokedAt ? 'red' : expired ? 'amber' : 'green';
-    tr.append(
-      cell(t.name),
-      cell(`${t.tokenPrefix}...`, 'mono'),
-      cell(t.userDisplayName || t.userEmail || String(t.userId)),
-      cell((t.scopes || []).join(', '), 'mono'),
-      cell(t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : 'Never', 'mono'),
-      pillCell(status, tokenKind),
-      actTd,
-    );
-    body.append(tr);
   }
 }
 
@@ -716,106 +482,6 @@ $('createUserForm').addEventListener('submit', async (e) => {
   } finally {
     if (adminReady) $('createUserBtn').disabled = false;
   }
-});
-
-$('quickAgentPromptBtn').addEventListener('click', async () => {
-  if (!adminReady) {
-    setMsg($('inviteMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
-    return;
-  }
-  $('quickAgentPromptBtn').disabled = true;
-  try {
-    const uid = Number($('invUser').value);
-    await generateAgentInvite({
-      label: 'Owner AI Agent',
-      ttlMinutes: 15,
-      ...(Number.isInteger(uid) && uid > 0 ? { userId: uid } : {}),
-    });
-  } catch (err) {
-    if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message, { scroll: true });
-  } finally {
-    if (adminReady) $('quickAgentPromptBtn').disabled = false;
-  }
-});
-
-$('createInviteForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  setMsg($('inviteMsg'), '', '');
-  clearFieldInvalid('invLabel');
-  if (!adminReady) {
-    setMsg($('inviteMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
-    return;
-  }
-  const scopes = [...$('invScopes').querySelectorAll('input:checked')].map((x) => x.value);
-  const check = validateCreateInviteInput({
-    label: $('invLabel').value,
-    ttlMinutes: Number($('invTtl').value),
-    scopes,
-    userId: Number($('invUser').value),
-  });
-  if (!check.ok) {
-    if ($(check.field)) markFieldInvalid(check.field);
-    setMsg($('inviteMsg'), 'err', check.message, { scroll: true });
-    return;
-  }
-  $('createInviteBtn').disabled = true;
-  try {
-    await generateAgentInvite(check.value);
-  } catch (err) {
-    if (!err.authRequired) setMsg($('inviteMsg'), 'err', err.message, { scroll: true });
-  } finally {
-    if (adminReady) $('createInviteBtn').disabled = false;
-  }
-});
-
-$('copyInvitePromptBtn').addEventListener('click', () => {
-  navigator.clipboard?.writeText($('invitePromptText').value || '').catch(() => {});
-});
-
-$('copyInviteCurlBtn').addEventListener('click', () => {
-  navigator.clipboard?.writeText($('inviteCurlText').textContent || '').catch(() => {});
-});
-
-$('createTokenForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  setMsg($('tokenMsg'), '', '');
-  if (!adminReady) {
-    setMsg($('tokenMsg'), 'err', 'Administration controls are still initializing or locked.', { scroll: true });
-    return;
-  }
-  const scopes = [...$('tScopes').querySelectorAll('input:checked')].map((x) => x.value);
-  const expiresRaw = $('tExpires').value.trim();
-  $('createTokenBtn').disabled = true;
-  try {
-    const res = await authFetch('/api/admin/tokens', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: $('tName').value.trim(),
-        userId: Number($('tUser').value),
-        scopes,
-        expiresInDays: expiresRaw ? Number(expiresRaw) : null,
-      }),
-    });
-    const parsed = await parseApiResponse(res);
-    if (!parsed.ok || !parsed.isJson || !parsed.data?.record) {
-      setMsg($('tokenMsg'), 'err', formatAdminApiError(parsed, 'Could not create token'), { scroll: true });
-      return;
-    }
-    $('tokenPlaintext').textContent = parsed.data.token;
-    $('tokenReveal').hidden = false;
-    $('createTokenForm').reset();
-    setMsg($('tokenMsg'), 'ok', `Created token ${parsed.data.record.name}.`, { scroll: true });
-    await refreshAll();
-  } catch (err) {
-    if (!err.authRequired) setMsg($('tokenMsg'), 'err', err.message, { scroll: true });
-  } finally {
-    if (adminReady) $('createTokenBtn').disabled = false;
-  }
-});
-
-$('copyTokenBtn').addEventListener('click', () => {
-  navigator.clipboard?.writeText($('tokenPlaintext').textContent || '').catch(() => {});
 });
 
 $('verifyAuditBtn').addEventListener('click', () => {
@@ -1023,6 +689,10 @@ async function init() {
     }
 
     const currentUser = authState.user;
+    if (authState.plan === 'solo') {
+      location.replace('/configure/');
+      return;
+    }
     currentActorUser = currentUser;
     renderNav(currentUser);
     if (currentUser.role !== 'admin') {

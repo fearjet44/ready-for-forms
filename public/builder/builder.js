@@ -1340,7 +1340,7 @@ function renderStampInspector(body) {
     return makeInputField(`${lbl} (pt)`, inp);
   });
 
-  const schemeSel = el('select', {}, el('option', { value: 'global', textContent: 'global' }), el('option', { value: 'per-tail', textContent: 'per-tail' }));
+  const schemeSel = el('select', {}, el('option', { value: 'global', textContent: 'global' }), el('option', { value: 'per-tail', textContent: 'per-line / asset (per-tail)' }));
   schemeSel.value = s.scheme || 'per-tail';
   schemeSel.addEventListener('change', () => commit(() => { s.scheme = schemeSel.value; }));
 
@@ -2109,7 +2109,7 @@ async function init() {
   state.user = authState.user;
   renderNav(state.user);
 
-  if (state.user.role !== 'admin') {
+  if (state.plan !== 'solo' && state.user.role !== 'admin') {
     setStatus('builderErr', 'err', 'Administrator access is required to open the visual PDF field builder.');
     return;
   }

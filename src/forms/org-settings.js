@@ -6,6 +6,12 @@ export const ORG_MAINTENANCE_SETTING_KEY = 'org.maintenance';
 export const ORG_STAGE_ROLES_SETTING_KEY = 'org.stage_roles';
 export const ORG_CREW_SETTING_KEY = 'org.crew';
 export const ORG_BRANDING_SETTING_KEY = 'org.branding';
+export const ORG_LABELS_SETTING_KEY = 'org.labels';
+export const DEFAULT_WORKSPACE_LABELS = Object.freeze({
+  batchEyebrow: 'Batch Signing',
+  batchTitle: 'Batch signing',
+  batchDescription: 'Sign a stack of PDFs, one tap each, and download the signed set as one ZIP.',
+});
 export const MAX_CREW_ENTRIES = 200;
 export const MAX_CREW_NAME_LENGTH = 60;
 export const MAX_ORG_LOGO_BYTES = 262_144;
@@ -602,4 +608,62 @@ export async function updateOrgBrandingSettings(
     },
   });
   return getOrgBrandingSettings(repo);
+}
+
+function cleanLabelValue(raw, maxLen, fieldLabel) {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maxLen) {
+    throw new StorageError(`${fieldLabel} must be at most ${maxLen} characters`, {
+      code: 'invalid_org_label',
+      status: 400,
+    });
+  }
+  return trimmed;
+}
+
+/**
+ * Read tenant-customizable UI labels alongside generic defaults (#79).
+ */
+export async function getOrgLabelSettings(repo = null) {
+  const stored = repo ? await repo.getAppSetting(ORG_LABELS_SETTING_KEY) : null;
+  const val = stored?.value && typeof stored.value === 'object' ? stored.value : {};
+  const batchEyebrow = typeof val.batchEyebrow === 'string' && val.batchEyebrow.trim() ? val.batchEyebrow.trim() : null;
+  const batchTitle = typeof val.batchTitle === 'string' && val.batchTitle.trim() ? val.batchTitle.trim() : null;
+  const batchDescription = typeof val.batchDescription === 'string' && val.batchDescription.trim() ? val.batchDescription.trim() : null;
+  return {
+    batchEyebrow,
+    batchTitle,
+    batchDescription,
+    effective: {
+      batchEyebrow: batchEyebrow || DEFAULT_WORKSPACE_LABELS.batchEyebrow,
+      batchTitle: batchTitle || DEFAULT_WORKSPACE_LABELS.batchTitle,
+      batchDescription: batchDescription || DEFAULT_WORKSPACE_LABELS.batchDescription,
+    },
+    defaults: { ...DEFAULT_WORKSPACE_LABELS },
+    updatedAt: stored?.updatedAt ?? null,
+    updatedBy: stored?.updatedBy ?? null,
+  };
+}
+
+/**
+ * Persist custom tenant UI labels (blank clears back to default) and append `settings.org_labels` audit.
+ */
+export async function updateOrgLabelSettings(repo, { batchEyebrow, batchTitle, batchDescription, actorUserId = null } = {}) {
+  const current = await getOrgLabelSettings(repo);
+  const next = {
+    batchEyebrow: batchEyebrow !== undefined ? cleanLabelValue(batchEyebrow, 60, 'Batch eyebrow') : current.batchEyebrow,
+    batchTitle: batchTitle !== undefined ? cleanLabelValue(batchTitle, 80, 'Batch title') : current.batchTitle,
+    batchDescription: batchDescription !== undefined ? cleanLabelValue(batchDescription, 240, 'Batch description') : current.batchDescription,
+  };
+  await repo.setAppSetting(ORG_LABELS_SETTING_KEY, next, { updatedBy: actorUserId });
+  await repo.appendAudit({
+    actorUserId,
+    action: 'settings.org_labels',
+    entityType: 'setting',
+    entityId: ORG_LABELS_SETTING_KEY,
+    details: { labels: next },
+  });
+  return getOrgLabelSettings(repo);
 }

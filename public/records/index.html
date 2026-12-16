@@ -16,7 +16,7 @@
       <span class="spacer"></span>
     </header>
     <main>
-      <div class="micro">AC 120-78A Immutable Archive</div>
+      <div class="micro">Immutable Signed Archive</div>
       <h1>Records</h1>
 
       <section class="card">
@@ -31,12 +31,12 @@
               </select>
             </div>
             <div class="field">
-              <label for="fTail">Tail</label>
-              <input id="fTail" type="text" placeholder="e.g. N602AB" />
+              <label for="fTail">Identifier / Tail</label>
+              <input id="fTail" type="text" placeholder="e.g. UNIT-01 or N602AB" />
             </div>
             <div class="field">
               <label for="fSerial">Serial</label>
-              <input id="fSerial" type="text" placeholder="e.g. 2AB 000001" />
+              <input id="fSerial" type="text" placeholder="e.g. REC-000001" />
             </div>
             <div class="field">
               <label for="fStatus">Status</label>
@@ -178,7 +178,7 @@
           <div class="fields single-col">
             <div class="field">
               <label for="voidReason">Reason for voiding <span class="req">*</span></label>
-              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry, wrong tail selected, or spoiled logbook page" required></textarea>
+              <textarea id="voidReason" maxlength="500" rows="3" placeholder="e.g. Duplicate entry, wrong identifier selected, or spoiled sheet" required></textarea>
             </div>
           </div>
           <div id="voidModalMsg" class="status" role="alert" aria-live="assertive"></div>
