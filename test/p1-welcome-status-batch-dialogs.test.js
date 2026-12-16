@@ -106,11 +106,14 @@ async function startMockSmtp() {
 function decodeQuotedPrintable(raw) {
   return String(raw || '')
     .replace(/=\r?\n/g, '')
-    .replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    .replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
 function extractClaimToken(text) {
-  const m = /https?:\/\/[^\s"'<>]+\/login\.html\?claim=([A-Za-z0-9_-]+)/.exec(decodeQuotedPrintable(text));
+  const source = /Content-Transfer-Encoding:\s*quoted-printable/i.test(String(text || ''))
+    ? decodeQuotedPrintable(text)
+    : String(text || '');
+  const m = /https?:\/\/[^\s"'<>]+\/login\.html\?claim=([A-Za-z0-9_-]+)/.exec(source);
   return m ? decodeURIComponent(m[1]) : null;
 }
 
