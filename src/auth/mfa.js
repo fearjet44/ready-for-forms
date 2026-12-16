@@ -6,6 +6,9 @@ export const TOTP_STEP_SEC = 30;
 export const TOTP_DIGITS = 6;
 export const TOTP_SKEW = 1;
 export const RECOVERY_CODE_COUNT = 8;
+export const EMAIL_OTP_DIGITS = 6;
+export const EMAIL_OTP_TTL_MINUTES = 10;
+export const CLAIM_PROOF_TTL_MINUTES = 15;
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const BASE32_LOOKUP = new Map([...BASE32_ALPHABET].map((ch, idx) => [ch, idx]));
@@ -183,4 +186,51 @@ export function hashRecoveryCode(userId, rawCode) {
   const normalized = normalizeRecoveryCode(rawCode);
   if (!normalized) return null;
   return crypto.createHash('sha256').update(`${Number(userId)}:${normalized}`).digest('hex');
+}
+
+/** Generate a 6-digit numeric email verification code using crypto.randomInt. */
+export function generateEmailOtpCode(digits = EMAIL_OTP_DIGITS) {
+  return String(crypto.randomInt(0, 10 ** digits)).padStart(digits, '0');
+}
+
+/** Generate a random hex salt for email OTP code hashing. */
+export function generateEmailOtpSalt() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+/** Normalize an entered 6-digit email OTP code (strips spaces/hyphens) or return null. */
+export function normalizeEmailOtpCode(raw, digits = EMAIL_OTP_DIGITS) {
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/[\s-]+/g, '');
+  if (!/^\d+$/.test(clean) || clean.length !== digits) return null;
+  return clean;
+}
+
+/** Hash an email OTP code bound to salt, purpose, and normalized email. */
+export function hashEmailOtpCode(salt, purpose, email, code) {
+  const normalized = normalizeEmailOtpCode(code);
+  if (!normalized) return null;
+  const cleanEmail = String(email ?? '').trim().toLowerCase();
+  return crypto.createHash('sha256').update(`${salt}:${purpose}:${cleanEmail}:${normalized}`).digest('hex');
+}
+
+/** Constant-time verification of an entered email OTP against stored hash. */
+export function verifyEmailOtpHash(expectedHash, salt, purpose, email, code) {
+  if (!expectedHash || !salt) return false;
+  const candidate = hashEmailOtpCode(salt, purpose, email, code);
+  if (!candidate) return false;
+  const a = Buffer.from(String(expectedHash), 'hex');
+  const b = Buffer.from(candidate, 'hex');
+  return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+}
+
+/** Mask an email address for UI prompts (e.g. "j***@example.com"). */
+export function maskEmailAddress(email) {
+  const clean = String(email ?? '').trim();
+  const at = clean.indexOf('@');
+  if (at <= 0) return clean;
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at);
+  return `${local[0]}***${domain}`;
 }

@@ -70,7 +70,7 @@
             </div>
           </div>
           <div id="adminRoleConfirmWrap" class="warn-banner" style="margin-top: 12px" hidden>
-            <div><strong>Administrator role selected:</strong> Admins can manage users, Forms Vault, Visual Builder, Delivery, and Audit controls (and must enroll TOTP MFA).</div>
+            <div><strong>Administrator role selected:</strong> Admins can manage users, Forms Vault, Visual Builder, Delivery, and Audit controls (and must enroll two-factor authentication).</div>
             <label class="check" style="margin-top: 8px">
               <input id="uRoleAdminConfirm" type="checkbox" />
               <span>I confirm this user should have full Administrator privileges</span>
@@ -258,6 +258,27 @@
             <div class="field" id="modalPinGroup" hidden>
               <label for="modalPin">New signing PIN (4–8 digits)</label>
               <input id="modalPin" name="reset-user-signing-pin" type="text" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" autocomplete="one-time-code" class="pin-masked" />
+            </div>
+            <div id="modalMfaResetGroup" hidden>
+              <div class="field">
+                <label for="modalMfaReason">Audit reason (10+ characters)</label>
+                <input id="modalMfaReason" name="reset-mfa-reason" type="text" maxlength="300" placeholder="e.g. Lost phone and backup recovery codes" />
+              </div>
+              <div class="field" style="margin-top: 10px">
+                <label for="modalActorPassword">Your current administrator password</label>
+                <input id="modalActorPassword" name="actor-password" type="password" autocomplete="current-password" />
+              </div>
+              <div class="field" style="margin-top: 10px">
+                <label for="modalActorMfaMethod">Verify your own 2FA</label>
+                <select id="modalActorMfaMethod"></select>
+              </div>
+              <div class="actions" id="modalSendActorEmailWrap" style="margin-top: 8px" hidden>
+                <button type="button" class="secondary small" id="modalSendActorEmailBtn">Send 6-digit email code to my address</button>
+              </div>
+              <div class="field" id="modalActorMfaCodeWrap" style="margin-top: 10px" hidden>
+                <label for="modalActorMfaCode">Your 6-digit verification code</label>
+                <input id="modalActorMfaCode" name="actor-mfa-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" />
+              </div>
             </div>
           </div>
           <div id="adminModalMsg" class="status" role="alert" aria-live="assertive"></div>

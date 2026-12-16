@@ -262,6 +262,7 @@ for (const backend of batchBackends()) {
           authenticated: false,
           setupRequired: true,
           mfaConfigured: true,
+          email2faAvailable: true,
           claimTokenRequired: true,
           selfRegistrationEnabled: false,
           selfRegistrationPinApplicable: false,
@@ -274,7 +275,7 @@ for (const backend of batchBackends()) {
 
         const goodVerify = await anon.post('/api/auth/claim-admin/verify-code', { claimToken: token1 });
         assert.equal(goodVerify.status, 200);
-        assert.deepEqual(await goodVerify.json(), { ok: true, email: 'founder@example.com', displayName: 'Alex Founder' });
+        assert.deepEqual(await goodVerify.json(), { ok: true, email: 'founder@example.com', displayName: 'Alex Founder', email2faAvailable: true });
 
         // Resend via helper invalidates token1 and issues fresh token2
         const resent = await sendAdminWelcomeEmail({

@@ -19,10 +19,28 @@
       <form class="card auth-card" id="mfaForm" autocomplete="off" novalidate>
         <div class="micro">Multi-Factor Challenge</div>
         <h1>Verify identity</h1>
-        <p class="hint" id="mfaWho">Enter the 6-digit code from your authenticator app or a single-use recovery code.</p>
-        <div class="fields single-col" style="margin-top: 12px">
+        <p class="hint" id="mfaWho">Verify with your two-factor method or a single-use recovery code.</p>
+
+        <div class="mfa-method-tabs" id="mfaMethodTabs" role="tablist" aria-label="Verification method" hidden>
+          <button type="button" class="mfa-method-tab" id="mfaTabEmail" data-method="email" role="tab" aria-selected="false" hidden>Email code</button>
+          <button type="button" class="mfa-method-tab" id="mfaTabPasskey" data-method="passkey" role="tab" aria-selected="false" hidden>Passkey</button>
+          <button type="button" class="mfa-method-tab" id="mfaTabTotp" data-method="totp" role="tab" aria-selected="false" hidden>Authenticator</button>
+          <button type="button" class="mfa-method-tab" id="mfaTabRecovery" data-method="recovery" role="tab" aria-selected="false">Recovery code</button>
+        </div>
+
+        <div id="mfaEmailActions" style="margin-top: 12px" hidden>
+          <p class="hint" id="mfaEmailHint" style="margin: 0 0 8px"></p>
+          <button type="button" class="secondary small" id="mfaSendEmailBtn">Send 6-digit email code</button>
+        </div>
+
+        <div id="mfaPasskeyPanel" style="margin-top: 14px" hidden>
+          <p class="hint" style="margin-top: 0">Use Face ID, Touch ID, Windows Hello, or a hardware security key registered on this account.</p>
+          <button type="button" id="mfaPasskeyBtn" style="width: 100%">Verify with Passkey</button>
+        </div>
+
+        <div class="fields single-col" id="mfaCodeWrap" style="margin-top: 12px">
           <div class="field">
-            <label for="mfaCode">Authenticator or recovery code</label>
+            <label for="mfaCode" id="mfaCodeLabel">Verification or recovery code</label>
             <input
               id="mfaCode"
               type="text"
@@ -31,7 +49,6 @@
               autocorrect="off"
               spellcheck="false"
               placeholder="123456 or XXXXX-XXXXX"
-              required
             />
           </div>
         </div>

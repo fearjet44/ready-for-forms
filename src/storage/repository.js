@@ -188,6 +188,21 @@ export const REPOSITORY_METHODS = [
   'operatorResetMfa',
   'operatorDemoteAdmin',
   'operatorPromoteAdmin',
+  'createMfaEmailCode',
+  'getLatestActiveMfaEmailCode',
+  'incrementMfaEmailCodeAttempts',
+  'consumeMfaEmailCode',
+  'consumeClaimEmailProof',
+  'enableEmailMfa',
+  'removeMfaMethod',
+  'createWebAuthnChallenge',
+  'consumeWebAuthnChallenge',
+  'createPasskey',
+  'listUserPasskeys',
+  'getPasskeyByCredentialId',
+  'touchPasskeySignCount',
+  'deletePasskey',
+  'adminResetUserMfa',
   'getAppSetting',
   'setAppSetting',
   'completeBatch',
@@ -394,8 +409,17 @@ export const mapBatchDocument = (r) =>
     updatedAt: toIso(r.updated_at),
   };
 
-export const mapUser = (r) =>
-  r && {
+export const mapUser = (r) => {
+  if (!r) return r;
+  const mfaTotpEnabled = Boolean(r.mfa_secret);
+  const mfaEmailEnabled = Boolean(r.mfa_email_enabled);
+  const mfaPasskeyCount = Number(r.mfa_passkey_count ?? 0);
+  const mfaPasskeyEnabled = mfaPasskeyCount > 0;
+  const mfaMethods = [];
+  if (mfaEmailEnabled) mfaMethods.push('email');
+  if (mfaTotpEnabled) mfaMethods.push('totp');
+  if (mfaPasskeyEnabled) mfaMethods.push('passkey');
+  return {
     id: Number(r.id),
     email: r.email,
     displayName: r.display_name,
@@ -403,12 +427,18 @@ export const mapUser = (r) =>
     active: Boolean(r.active),
     hasPassword: Boolean(r.password_hash),
     hasPin: Boolean(r.pin_hash),
-    mfaEnabled: Boolean(r.mfa_secret),
+    mfaEnabled: mfaMethods.length > 0,
+    mfaTotpEnabled,
+    mfaEmailEnabled,
+    mfaPasskeyEnabled,
+    mfaPasskeyCount,
+    mfaMethods,
     pinLockedUntil: toIso(r.pin_locked_until),
     lastLoginAt: toIso(r.last_login_at),
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
   };
+};
 
 export const mapUserAuth = (r) =>
   r && {
@@ -453,12 +483,14 @@ export const SESSION_USER_JOIN_COLUMNS = `s.id, s.user_id, s.batch_pin_verified_
   s.expires_at, s.created_at, s.last_seen_at, s.user_agent, s.ip_address,
   u.email AS u_email, u.display_name AS u_display_name, u.role AS u_role, u.active AS u_active,
   u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash, u.pin_locked_until AS u_pin_locked_until,
-  u.mfa_secret AS u_mfa_secret, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
+  u.mfa_secret AS u_mfa_secret, u.mfa_email_enabled AS u_mfa_email_enabled, u.mfa_passkey_count AS u_mfa_passkey_count,
+  u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
 
 export const TOKEN_USER_JOIN_COLUMNS = `t.id, t.user_id, t.name, t.token_prefix, t.scopes, t.expires_at, t.revoked_at, t.last_used_at, t.created_by, t.created_at,
   u.email AS user_email, u.display_name AS user_display_name,
   u.role AS u_role, u.active AS u_active, u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash,
-  u.pin_locked_until AS u_pin_locked_until, u.mfa_secret AS u_mfa_secret, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
+  u.pin_locked_until AS u_pin_locked_until, u.mfa_secret AS u_mfa_secret, u.mfa_email_enabled AS u_mfa_email_enabled,
+  u.mfa_passkey_count AS u_mfa_passkey_count, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at`;
 
 export const AGENT_INVITE_SELECT = `SELECT i.id, i.code_prefix, i.scopes_json, i.label, i.target_user_id, i.created_by_user_id,
     i.expires_at, i.consumed_at, i.consumed_agent_name, i.revoked_at, i.issued_token_id, i.token_expires_in_days, i.created_at,
@@ -502,6 +534,8 @@ export const mapJoinedUser = (r) => ({
   pin_hash: r.u_pin_hash,
   pin_locked_until: r.u_pin_locked_until,
   mfa_secret: r.u_mfa_secret,
+  mfa_email_enabled: r.u_mfa_email_enabled,
+  mfa_passkey_count: r.u_mfa_passkey_count,
   last_login_at: r.u_last_login_at,
   created_at: r.u_created_at,
   updated_at: r.u_updated_at,
@@ -510,9 +544,60 @@ export const mapJoinedUser = (r) => ({
 export const PASSWORD_RESET_JOIN_SELECT = `SELECT p.id, p.user_id, p.expires_at, p.used_at, p.revoked_at, p.requested_ip, p.created_at,
     u.email AS u_email, u.display_name AS u_display_name, u.role AS u_role, u.active AS u_active,
     u.password_hash AS u_password_hash, u.pin_hash AS u_pin_hash, u.pin_locked_until AS u_pin_locked_until,
-    u.mfa_secret AS u_mfa_secret, u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at
+    u.mfa_secret AS u_mfa_secret, u.mfa_email_enabled AS u_mfa_email_enabled, u.mfa_passkey_count AS u_mfa_passkey_count,
+    u.last_login_at AS u_last_login_at, u.created_at AS u_created_at, u.updated_at AS u_updated_at
   FROM password_reset_tokens p
   JOIN users u ON u.id = p.user_id`;
+
+export const mapMfaEmailCode = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: toNum(r.user_id),
+    email: r.email,
+    purpose: r.purpose,
+    codeHash: r.code_hash,
+    salt: r.salt,
+    attempts: Number(r.attempts ?? 0),
+    maxAttempts: Number(r.max_attempts ?? 5),
+    expiresAt: toIso(r.expires_at),
+    usedAt: toIso(r.used_at),
+    revokedAt: toIso(r.revoked_at),
+    proofSha256: r.proof_sha256 ?? null,
+    proofExpiresAt: toIso(r.proof_expires_at),
+    proofUsedAt: toIso(r.proof_used_at),
+    createdAt: toIso(r.created_at),
+  };
+
+export const mapPasskey = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: Number(r.user_id),
+    credentialId: r.credential_id,
+    algorithm: Number(r.algorithm),
+    signCount: Number(r.sign_count ?? 0),
+    transports: Array.isArray(toJson(r.transports)) ? toJson(r.transports) : [],
+    label: r.label || 'Passkey',
+    lastUsedAt: toIso(r.last_used_at),
+    createdAt: toIso(r.created_at),
+  };
+
+export const mapPasskeyAuth = (r) =>
+  r && {
+    ...mapPasskey(r),
+    publicKeySpki: r.public_key_spki,
+  };
+
+export const mapWebAuthnChallenge = (r) =>
+  r && {
+    id: Number(r.id),
+    userId: Number(r.user_id),
+    sessionId: toNum(r.session_id),
+    purpose: r.purpose,
+    challenge: r.challenge,
+    expiresAt: toIso(r.expires_at),
+    usedAt: toIso(r.used_at),
+    createdAt: toIso(r.created_at),
+  };
 
 export const mapPasswordResetToken = (r) =>
   r && {

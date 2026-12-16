@@ -35,7 +35,11 @@ import {
   mapGuestInviteAuth,
   mapJoinedUser,
   mapAdminClaimToken,
+  mapMfaEmailCode,
+  mapPasskey,
+  mapPasskeyAuth,
   mapPasswordResetToken,
+  mapWebAuthnChallenge,
   mapScope,
   mapScopeSummary,
   mapSerial,
@@ -350,7 +354,18 @@ export class SqliteRepository {
     this.db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(lastUsedAt, id);
   }
 
-  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null, claimTokenSha256 = null, nowIso = new Date().toISOString() }) {
+  async claimInitialAdmin({
+    email,
+    displayName,
+    passwordHash,
+    pinHash = null,
+    claimTokenSha256 = null,
+    enableEmailMfa = false,
+    recoveryCodeHashes = null,
+    hashRecoveryCodes = null,
+    claimEmailProofSha256 = null,
+    nowIso = new Date().toISOString(),
+  }) {
     const cleanEmail = String(email ?? '').trim();
     const now = String(nowIso || new Date().toISOString());
     const nowMs = new Date(now).getTime();
@@ -358,6 +373,36 @@ export class SqliteRepository {
       const existing = Number(this.get('SELECT count(*) AS n FROM users').n);
       if (existing > 0) {
         throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      if (enableEmailMfa) {
+        const proofRow = claimEmailProofSha256
+          ? this.get(
+              `SELECT * FROM mfa_email_codes WHERE proof_sha256 = ? AND purpose = 'claim_verify'`,
+              String(claimEmailProofSha256),
+            )
+          : null;
+        if (
+          !proofRow ||
+          proofRow.proof_used_at != null ||
+          proofRow.revoked_at != null ||
+          !proofRow.proof_expires_at ||
+          new Date(proofRow.proof_expires_at).getTime() <= nowMs ||
+          String(proofRow.email).toLowerCase() !== cleanEmail.toLowerCase()
+        ) {
+          throw new StorageError('Email verification expired or does not match the administrator email', {
+            code: 'invalid_email_proof',
+            status: 400,
+          });
+        }
+        const updProof = this.db
+          .prepare('UPDATE mfa_email_codes SET proof_used_at = ?2 WHERE id = ?1 AND proof_used_at IS NULL')
+          .run(proofRow.id, now);
+        if (!updProof.changes) {
+          throw new StorageError('Email verification expired or has already been used', {
+            code: 'invalid_email_proof',
+            status: 400,
+          });
+        }
       }
       let consumedTokenId = null;
       if (claimTokenSha256) {
@@ -393,14 +438,23 @@ export class SqliteRepository {
       }
       const user = mapUser(
         this.get(
-          `INSERT INTO users (email, display_name, role, password_hash, pin_hash, active)
-           VALUES (?, ?, 'admin', ?, ?, 1) RETURNING *`,
+          `INSERT INTO users (email, display_name, role, password_hash, pin_hash, active, mfa_email_enabled)
+           VALUES (?, ?, 'admin', ?, ?, 1, ?) RETURNING *`,
           cleanEmail,
           displayName,
           passwordHash,
           pinHash,
+          enableEmailMfa ? 1 : 0,
         ),
       );
+      const resolvedRecoveryHashes =
+        enableEmailMfa && typeof hashRecoveryCodes === 'function'
+          ? hashRecoveryCodes(user.id)
+          : recoveryCodeHashes;
+      if (enableEmailMfa && Array.isArray(resolvedRecoveryHashes) && resolvedRecoveryHashes.length) {
+        const insCode = this.db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+        for (const h of resolvedRecoveryHashes) insCode.run(user.id, h);
+      }
       this.insertAudit({
         actorUserId: user.id,
         action: 'admin.claim',
@@ -410,6 +464,7 @@ export class SqliteRepository {
           role: 'admin',
           hasPin: user.hasPin,
           ...(consumedTokenId != null ? { via: 'claim_link', claimTokenId: consumedTokenId } : {}),
+          ...(enableEmailMfa ? { mfaMethod: 'email', recoveryCodesCount: resolvedRecoveryHashes?.length || 0 } : {}),
         },
       });
       return user;
@@ -434,14 +489,15 @@ export class SqliteRepository {
 
   async completeMfaEnrollment({
     userId,
-    sessionId,
+    sessionId = null,
     encryptedSecret,
     counter,
-    recoveryCodeHashes,
-    newTokenSha256,
-    newExpiresAt,
+    recoveryCodeHashes = null,
+    newTokenSha256 = null,
+    newExpiresAt = null,
     userAgent = null,
     ipAddress = null,
+    allowAdditional = false,
   }) {
     return this.tx(() => {
       const updated = this.get(
@@ -454,7 +510,18 @@ export class SqliteRepository {
       if (!updated) {
         const exists = this.get('SELECT id, mfa_secret FROM users WHERE id = ?', userId);
         if (!exists) throw notFound('User', userId);
-        throw new StorageError('MFA is already enrolled for this user', { code: 'already_enrolled', status: 409 });
+        throw new StorageError('TOTP authenticator is already enrolled for this user', { code: 'already_enrolled', status: 409 });
+      }
+
+      if (allowAdditional) {
+        this.insertAudit({
+          actorUserId: userId,
+          action: 'mfa.method_add',
+          entityType: 'user',
+          entityId: String(userId),
+          details: { method: 'totp' },
+        });
+        return { user: mapUser(updated), session: null };
       }
 
       this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
@@ -478,7 +545,7 @@ export class SqliteRepository {
         action: 'mfa.enroll',
         entityType: 'user',
         entityId: String(userId),
-        details: { sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: recoveryCodeHashes.length },
+        details: { method: 'totp', sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: recoveryCodeHashes.length },
       });
       return { user: mapUser(updated), session };
     });
@@ -493,6 +560,9 @@ export class SqliteRepository {
     ipAddress = null,
     counter = null,
     recoveryCodeHash = null,
+    method = null,
+    passkeyId = null,
+    passkeySignCount = null,
     usedAt = new Date().toISOString(),
     lastLoginAt = null,
   }) {
@@ -504,6 +574,11 @@ export class SqliteRepository {
         if (!cRes.changes) {
           throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
         }
+      }
+      if (passkeyId != null && passkeySignCount != null) {
+        this.db
+          .prepare('UPDATE mfa_passkeys SET sign_count = ?, last_used_at = ? WHERE id = ? AND user_id = ?')
+          .run(Number(passkeySignCount), usedAt, passkeyId, userId);
       }
       if (recoveryCodeHash !== null) {
         const rRes = this.db
@@ -547,6 +622,7 @@ export class SqliteRepository {
         entityId: String(userId),
         details: {
           sessionId: session.id,
+          ...(method ? { method } : {}),
           ...(recoveryCodeHash !== null ? { remainingRecoveryCodes } : {}),
         },
       });
@@ -554,13 +630,21 @@ export class SqliteRepository {
     });
   }
 
-  async replaceRecoveryCodes({ userId, counter, recoveryCodeHashes, actorUserId = userId }) {
+  async replaceRecoveryCodes({ userId, counter = null, recoveryCodeHashes, actorUserId = userId }) {
     return this.tx(() => {
-      const cRes = this.db
-        .prepare(`UPDATE users SET mfa_counter = ?, updated_at = ${NOW} WHERE id = ? AND mfa_secret IS NOT NULL AND mfa_counter < ?`)
-        .run(counter, userId, counter);
-      if (!cRes.changes) {
-        throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+      if (counter !== null) {
+        const cRes = this.db
+          .prepare(`UPDATE users SET mfa_counter = ?, updated_at = ${NOW} WHERE id = ? AND mfa_secret IS NOT NULL AND mfa_counter < ?`)
+          .run(counter, userId, counter);
+        if (!cRes.changes) {
+          throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+        }
+      } else {
+        const u = this.get(
+          'SELECT id FROM users WHERE id = ? AND (mfa_secret IS NOT NULL OR mfa_email_enabled = 1 OR mfa_passkey_count > 0)',
+          userId,
+        );
+        if (!u) throw new StorageError('MFA is not enabled on this account', { code: 'mfa_not_enabled', status: 400 });
       }
       this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
       const ins = this.db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
@@ -601,10 +685,14 @@ export class SqliteRepository {
         }
       }
       const row = this.get(
-        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, updated_at = ${NOW} WHERE id = ? RETURNING *`,
+        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = 0, mfa_passkey_count = 0, updated_at = ${NOW}
+         WHERE id = ? RETURNING *`,
         userId,
       );
       if (!row) throw notFound('User', userId);
+      this.db.prepare('DELETE FROM mfa_passkeys WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM mfa_email_codes WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM mfa_webauthn_challenges WHERE user_id = ?').run(userId);
       this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
       this.db.prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(revokedAt, userId);
@@ -628,11 +716,14 @@ export class SqliteRepository {
       if (!existing) throw notFound('User', userId);
       const nextRole = existing.role === 'admin' ? demoteRole : existing.role;
       const row = this.get(
-        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, role = ?, updated_at = ${NOW}
+        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = 0, mfa_passkey_count = 0, role = ?, updated_at = ${NOW}
          WHERE id = ? RETURNING *`,
         nextRole,
         userId,
       );
+      this.db.prepare('DELETE FROM mfa_passkeys WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM mfa_email_codes WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM mfa_webauthn_challenges WHERE user_id = ?').run(userId);
       this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
       this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
       this.db.prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(revokedAt, userId);
@@ -642,6 +733,410 @@ export class SqliteRepository {
         entityType: 'user',
         entityId: String(userId),
         details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: nextRole },
+      });
+      return mapUser(row);
+    });
+  }
+
+  async createMfaEmailCode({
+    userId = null,
+    email,
+    purpose,
+    codeHash,
+    salt,
+    expiresAt,
+    maxAttempts = 5,
+    nowIso = new Date().toISOString(),
+  }) {
+    const cleanEmail = String(email ?? '').trim();
+    return this.tx(() => {
+      if (userId != null) {
+        this.db
+          .prepare('UPDATE mfa_email_codes SET revoked_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL AND revoked_at IS NULL')
+          .run(nowIso, userId, purpose);
+      } else {
+        this.db
+          .prepare(
+            'UPDATE mfa_email_codes SET revoked_at = ? WHERE lower(email) = lower(?) AND purpose = ? AND used_at IS NULL AND revoked_at IS NULL',
+          )
+          .run(nowIso, cleanEmail, purpose);
+      }
+      const row = this.get(
+        `INSERT INTO mfa_email_codes (user_id, email, purpose, code_hash, salt, expires_at, max_attempts)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        userId,
+        cleanEmail,
+        purpose,
+        codeHash,
+        salt,
+        expiresAt,
+        maxAttempts,
+      );
+      return mapMfaEmailCode(row);
+    });
+  }
+
+  async getLatestActiveMfaEmailCode({ userId = null, email = null, purpose, nowIso = new Date().toISOString() }) {
+    const row =
+      userId != null
+        ? this.get(
+            `SELECT * FROM mfa_email_codes
+             WHERE user_id = ? AND purpose = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+             ORDER BY id DESC LIMIT 1`,
+            userId,
+            purpose,
+            nowIso,
+          )
+        : this.get(
+            `SELECT * FROM mfa_email_codes
+             WHERE lower(email) = lower(?) AND purpose = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+             ORDER BY id DESC LIMIT 1`,
+            String(email ?? '').trim(),
+            purpose,
+            nowIso,
+          );
+    return mapMfaEmailCode(row) || null;
+  }
+
+  async incrementMfaEmailCodeAttempts(id, nowIso = new Date().toISOString()) {
+    const row = this.get(
+      `UPDATE mfa_email_codes
+       SET attempts = attempts + 1,
+           revoked_at = CASE WHEN attempts + 1 >= max_attempts THEN ?2 ELSE revoked_at END
+       WHERE id = ?1 AND used_at IS NULL AND revoked_at IS NULL
+       RETURNING *`,
+      id,
+      nowIso,
+    );
+    return mapMfaEmailCode(row) || null;
+  }
+
+  async consumeMfaEmailCode({ id, nowIso = new Date().toISOString(), proofSha256 = null, proofExpiresAt = null }) {
+    const row = this.get(
+      `UPDATE mfa_email_codes
+       SET used_at = ?2, proof_sha256 = ?3, proof_expires_at = ?4
+       WHERE id = ?1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?2
+       RETURNING *`,
+      id,
+      nowIso,
+      proofSha256,
+      proofExpiresAt,
+    );
+    return mapMfaEmailCode(row) || null;
+  }
+
+  async consumeClaimEmailProof({ email, proofSha256, nowIso = new Date().toISOString() }) {
+    const row = this.get(
+      `UPDATE mfa_email_codes
+       SET proof_used_at = ?3
+       WHERE proof_sha256 = ?1 AND purpose = 'claim_verify' AND lower(email) = lower(?2)
+         AND proof_used_at IS NULL AND revoked_at IS NULL AND proof_expires_at > ?3
+       RETURNING *`,
+      String(proofSha256),
+      String(email ?? '').trim(),
+      nowIso,
+    );
+    return mapMfaEmailCode(row) || null;
+  }
+
+  async enableEmailMfa({
+    userId,
+    sessionId = null,
+    recoveryCodeHashes = null,
+    newTokenSha256 = null,
+    newExpiresAt = null,
+    userAgent = null,
+    ipAddress = null,
+  }) {
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      if (existing.mfa_email_enabled) {
+        throw new StorageError('Email 2FA is already enabled on this account', { code: 'already_enrolled', status: 409 });
+      }
+      const isFirstMfa = !(existing.mfa_secret || existing.mfa_email_enabled || Number(existing.mfa_passkey_count || 0) > 0);
+      const updated = this.get(
+        `UPDATE users SET mfa_email_enabled = 1, updated_at = ${NOW} WHERE id = ? RETURNING *`,
+        userId,
+      );
+      if (isFirstMfa) {
+        this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+        const insCode = this.db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+        for (const h of recoveryCodeHashes || []) insCode.run(userId, h);
+        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+        const session = mapSession(
+          this.get(
+            `INSERT INTO sessions (token_sha256, user_id, mfa_verified, expires_at, user_agent, ip_address)
+             VALUES (?, ?, 1, ?, ?, ?) RETURNING *`,
+            newTokenSha256,
+            userId,
+            newExpiresAt,
+            userAgent,
+            ipAddress,
+          ),
+        );
+        this.insertAudit({
+          actorUserId: userId,
+          action: 'mfa.enroll',
+          entityType: 'user',
+          entityId: String(userId),
+          details: { method: 'email', sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: (recoveryCodeHashes || []).length },
+        });
+        return { user: mapUser(updated), session };
+      }
+      this.insertAudit({
+        actorUserId: userId,
+        action: 'mfa.method_add',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method: 'email' },
+      });
+      return { user: mapUser(updated), session: null };
+    });
+  }
+
+  async removeMfaMethod({ userId, method, actorUserId = userId }) {
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      const hasTotp = Boolean(existing.mfa_secret);
+      const hasEmail = Boolean(existing.mfa_email_enabled);
+      const passkeyCount = Number(existing.mfa_passkey_count || 0);
+
+      let updated;
+      if (method === 'email') {
+        if (!hasEmail) throw new StorageError('Email 2FA is not enabled on this account', { code: 'mfa_method_not_enabled', status: 400 });
+        if (!hasTotp && passkeyCount <= 0) {
+          throw new StorageError('Add another 2FA method before removing Email 2FA', { code: 'last_mfa_method', status: 400 });
+        }
+        updated = this.get(`UPDATE users SET mfa_email_enabled = 0, updated_at = ${NOW} WHERE id = ? RETURNING *`, userId);
+        this.db.prepare('DELETE FROM mfa_email_codes WHERE user_id = ?').run(userId);
+      } else if (method === 'totp') {
+        if (!hasTotp) throw new StorageError('Authenticator TOTP is not enabled on this account', { code: 'mfa_method_not_enabled', status: 400 });
+        if (!hasEmail && passkeyCount <= 0) {
+          throw new StorageError('Add another 2FA method before removing Authenticator TOTP', { code: 'last_mfa_method', status: 400 });
+        }
+        updated = this.get(`UPDATE users SET mfa_secret = NULL, mfa_counter = -1, updated_at = ${NOW} WHERE id = ? RETURNING *`, userId);
+      } else {
+        throw new StorageError(`Unsupported MFA method "${method}"`, { code: 'invalid_mfa_method', status: 400 });
+      }
+      this.insertAudit({
+        actorUserId,
+        action: 'mfa.method_remove',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method },
+      });
+      return mapUser(updated);
+    });
+  }
+
+  async createWebAuthnChallenge({ userId, sessionId = null, purpose, challenge, expiresAt, nowIso = new Date().toISOString() }) {
+    return this.tx(() => {
+      this.db
+        .prepare('UPDATE mfa_webauthn_challenges SET used_at = ? WHERE user_id = ? AND purpose = ? AND used_at IS NULL')
+        .run(nowIso, userId, purpose);
+      const row = this.get(
+        `INSERT INTO mfa_webauthn_challenges (user_id, session_id, purpose, challenge, expires_at)
+         VALUES (?, ?, ?, ?, ?) RETURNING *`,
+        userId,
+        sessionId,
+        purpose,
+        challenge,
+        expiresAt,
+      );
+      return mapWebAuthnChallenge(row);
+    });
+  }
+
+  async consumeWebAuthnChallenge({ userId, purpose, challenge, nowIso = new Date().toISOString() }) {
+    const row = this.get(
+      `UPDATE mfa_webauthn_challenges
+       SET used_at = ?4
+       WHERE user_id = ?1 AND purpose = ?2 AND challenge = ?3 AND used_at IS NULL AND expires_at > ?4
+       RETURNING *`,
+      userId,
+      purpose,
+      challenge,
+      nowIso,
+    );
+    return mapWebAuthnChallenge(row) || null;
+  }
+
+  async createPasskey({
+    userId,
+    credentialId,
+    publicKeySpki,
+    algorithm,
+    signCount = 0,
+    transports = [],
+    label = 'Passkey',
+    sessionId = null,
+    recoveryCodeHashes = null,
+    newTokenSha256 = null,
+    newExpiresAt = null,
+    userAgent = null,
+    ipAddress = null,
+  }) {
+    const cleanLabel = String(label || 'Passkey').trim().slice(0, 80) || 'Passkey';
+    const transportsJson = JSON.stringify(Array.isArray(transports) ? transports : []);
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      const isFirstMfa = !(existing.mfa_secret || existing.mfa_email_enabled || Number(existing.mfa_passkey_count || 0) > 0);
+      const passkeyRow = this.get(
+        `INSERT INTO mfa_passkeys (user_id, credential_id, public_key_spki, algorithm, sign_count, transports, label)
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+        userId,
+        credentialId,
+        publicKeySpki,
+        Number(algorithm),
+        Number(signCount || 0),
+        transportsJson,
+        cleanLabel,
+      );
+      const updated = this.get(
+        `UPDATE users
+         SET mfa_passkey_count = (SELECT count(*) FROM mfa_passkeys WHERE user_id = ?), updated_at = ${NOW}
+         WHERE id = ? RETURNING *`,
+        userId,
+        userId,
+      );
+      const passkey = mapPasskey(passkeyRow);
+      if (isFirstMfa) {
+        this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(userId);
+        const insCode = this.db.prepare('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES (?, ?)');
+        for (const h of recoveryCodeHashes || []) insCode.run(userId, h);
+        this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+        const session = mapSession(
+          this.get(
+            `INSERT INTO sessions (token_sha256, user_id, mfa_verified, expires_at, user_agent, ip_address)
+             VALUES (?, ?, 1, ?, ?, ?) RETURNING *`,
+            newTokenSha256,
+            userId,
+            newExpiresAt,
+            userAgent,
+            ipAddress,
+          ),
+        );
+        this.insertAudit({
+          actorUserId: userId,
+          action: 'mfa.enroll',
+          entityType: 'user',
+          entityId: String(userId),
+          details: {
+            method: 'passkey',
+            passkeyId: passkey.id,
+            label: cleanLabel,
+            sessionId: session.id,
+            previousSessionId: sessionId,
+            recoveryCodesCount: (recoveryCodeHashes || []).length,
+          },
+        });
+        return { user: mapUser(updated), passkey, session };
+      }
+      this.insertAudit({
+        actorUserId: userId,
+        action: 'mfa.method_add',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method: 'passkey', passkeyId: passkey.id, label: cleanLabel },
+      });
+      return { user: mapUser(updated), passkey, session: null };
+    });
+  }
+
+  async listUserPasskeys(userId) {
+    return this.all('SELECT * FROM mfa_passkeys WHERE user_id = ? ORDER BY id ASC', userId).map(mapPasskey);
+  }
+
+  async getPasskeyByCredentialId(credentialId, userId = null) {
+    const row =
+      userId != null
+        ? this.get('SELECT * FROM mfa_passkeys WHERE credential_id = ? AND user_id = ?', credentialId, userId)
+        : this.get('SELECT * FROM mfa_passkeys WHERE credential_id = ?', credentialId);
+    return mapPasskeyAuth(row) || null;
+  }
+
+  async touchPasskeySignCount(passkeyId, signCount, lastUsedAt = new Date().toISOString()) {
+    this.db.prepare('UPDATE mfa_passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?').run(Number(signCount), lastUsedAt, passkeyId);
+  }
+
+  async deletePasskey({ userId, passkeyId, actorUserId = userId }) {
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', userId);
+      if (!existing) throw notFound('User', userId);
+      const pk = this.get('SELECT * FROM mfa_passkeys WHERE id = ? AND user_id = ?', passkeyId, userId);
+      if (!pk) throw notFound('Passkey', passkeyId);
+      const totalPasskeys = Number(this.get('SELECT count(*) AS n FROM mfa_passkeys WHERE user_id = ?', userId).n);
+      const hasOther = Boolean(existing.mfa_secret) || Boolean(existing.mfa_email_enabled) || totalPasskeys - 1 > 0;
+      if (!hasOther) {
+        throw new StorageError('Add another 2FA method before removing your last passkey', {
+          code: 'last_mfa_method',
+          status: 400,
+        });
+      }
+      this.db.prepare('DELETE FROM mfa_passkeys WHERE id = ? AND user_id = ?').run(passkeyId, userId);
+      const updated = this.get(
+        `UPDATE users SET mfa_passkey_count = ?, updated_at = ${NOW} WHERE id = ? RETURNING *`,
+        totalPasskeys - 1,
+        userId,
+      );
+      this.insertAudit({
+        actorUserId,
+        action: 'mfa.method_remove',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method: 'passkey', passkeyId: Number(passkeyId), label: pk.label },
+      });
+      return { user: mapUser(updated), passkey: mapPasskey(pk) };
+    });
+  }
+
+  async adminResetUserMfa({
+    targetUserId,
+    actorUserId,
+    reason,
+    actorMfaMethod = 'totp',
+    revokedAt = new Date().toISOString(),
+  }) {
+    const cleanReason = String(reason ?? '').trim();
+    if (cleanReason.length < 10) {
+      throw new StorageError('A reset reason of at least 10 characters is required', { code: 'invalid_reason', status: 400 });
+    }
+    if (Number(targetUserId) === Number(actorUserId)) {
+      throw new StorageError('Administrators cannot reset their own MFA from the web UI', {
+        code: 'cannot_self_reset_mfa',
+        status: 403,
+      });
+    }
+    return this.tx(() => {
+      const existing = this.get('SELECT * FROM users WHERE id = ?', targetUserId);
+      if (!existing) throw notFound('User', targetUserId);
+      const clearedMethods = [];
+      if (existing.mfa_email_enabled) clearedMethods.push('email');
+      if (existing.mfa_secret) clearedMethods.push('totp');
+      if (Number(existing.mfa_passkey_count || 0) > 0) clearedMethods.push('passkey');
+      if (!clearedMethods.length) {
+        throw new StorageError('User does not have two-factor authentication enabled', { code: 'mfa_not_enabled', status: 400 });
+      }
+      const row = this.get(
+        `UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = 0, mfa_passkey_count = 0, updated_at = ${NOW}
+         WHERE id = ? RETURNING *`,
+        targetUserId,
+      );
+      this.db.prepare('DELETE FROM mfa_passkeys WHERE user_id = ?').run(targetUserId);
+      this.db.prepare('DELETE FROM mfa_email_codes WHERE user_id = ?').run(targetUserId);
+      this.db.prepare('DELETE FROM mfa_webauthn_challenges WHERE user_id = ?').run(targetUserId);
+      this.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id = ?').run(targetUserId);
+      this.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetUserId);
+      this.db.prepare('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(revokedAt, targetUserId);
+      this.insertAudit({
+        actorUserId,
+        action: 'user.mfa_reset',
+        entityType: 'user',
+        entityId: String(targetUserId),
+        details: { via: 'admin_web', reason: cleanReason, targetRole: existing.role, clearedMethods, actorMfaMethod },
       });
       return mapUser(row);
     });

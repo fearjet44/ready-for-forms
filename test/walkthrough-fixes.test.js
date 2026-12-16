@@ -190,10 +190,10 @@ describe('HTML, accessibility, favicon, and UI contracts (#44-#54)', () => {
     assert.doesNotMatch(accountHtml, /id="mfaUriCode"/);
     assert.match(accountHtml, /id="recoverySavedAck"/);
     assert.match(accountHtml, /id="mfaReplaceConfirm"/);
-    // All 5 Current password labels carry distinct sr-only context
+    // All 9 Current password labels carry distinct sr-only context
     const curPwLabels = [...accountHtml.matchAll(/<label[^>]*>Current password(.*?)<\/label>/g)].map((m) => m[1]);
-    assert.equal(curPwLabels.length, 5);
-    assert.equal(new Set(curPwLabels).size, 5);
+    assert.equal(curPwLabels.length, 9);
+    assert.equal(new Set(curPwLabels).size, 9);
 
     // account.js must not use top-level await that blocks page load
     const accountJs = await readFile(new URL('../public/account.js', import.meta.url), 'utf8');

@@ -133,8 +133,53 @@
           <div id="claimCodeMsg" class="status err" role="alert" aria-live="assertive"></div>
         </form>
 
+        <!-- Step 1.5: Pre-claim Email 2FA Verification (default when live email delivery is configured) -->
+        <form id="claimStepEmailVerifyForm" autocomplete="on" novalidate style="margin-top: 14px" hidden>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="claimVerifyEmailInput">Administrator email (used for Email 2FA)</label>
+              <input
+                id="claimVerifyEmailInput"
+                name="email"
+                type="email"
+                autocomplete="email"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+                required
+              />
+            </div>
+            <div class="actions" style="margin-top: 4px">
+              <button type="button" class="secondary" id="claimSendEmailCodeBtn" style="width: 100%">Send 6-digit verification code</button>
+            </div>
+            <div id="claimEmailSendStatus" class="status" role="status" aria-live="polite"></div>
+            <div class="field" id="claimEmailCodeWrap" hidden>
+              <label for="claimEmailCode">6-digit email verification code</label>
+              <input
+                id="claimEmailCode"
+                name="emailOtp"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                maxlength="6"
+                autocomplete="one-time-code"
+                placeholder="123456"
+              />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 14px; justify-content: space-between; flex-wrap: wrap">
+            <button type="button" class="secondary" id="claimEmailVerifyBackBtn" hidden>← Back</button>
+            <button type="submit" id="claimVerifyEmailCodeBtn" style="flex: 1" hidden>Verify email &amp; continue →</button>
+          </div>
+          <div class="auth-switch" style="margin-top: 12px">
+            <button type="button" class="link" id="claimSkipEmailVerifyBtn">Use an authenticator app or passkey instead →</button>
+          </div>
+          <div id="claimEmailVerifyMsg" class="status err" role="alert" aria-live="assertive"></div>
+        </form>
+
         <!-- Step 2: Administrator credentials (isolated so browser / password manager captures username + password cleanly) -->
         <form id="claimStepCredsForm" autocomplete="on" novalidate style="margin-top: 14px" hidden>
+          <div class="verified-pill" id="claimEmailVerifiedBadge" hidden>✓ Email verified for Email 2FA</div>
           <div class="fields single-col">
             <div class="field">
               <label for="claimEmail">Administrator email</label>
@@ -237,7 +282,62 @@
           </p>
 
           <div id="claimMfaSetupSection" hidden>
+            <div class="mfa-method-tabs" id="claimMfaMethodTabs" role="tablist" aria-label="Choose 2FA method">
+              <button type="button" class="mfa-method-tab" id="claimMfaTabEmail" data-method="email" role="tab" aria-selected="true">Email code (Recommended)</button>
+              <button type="button" class="mfa-method-tab" id="claimMfaTabPasskey" data-method="passkey" role="tab" aria-selected="false">Passkey</button>
+              <button type="button" class="mfa-method-tab" id="claimMfaTabTotp" data-method="totp" role="tab" aria-selected="false">Authenticator app</button>
+            </div>
+
             <div id="claimMfaEnrollMsg" class="status" role="status" aria-live="polite"></div>
+
+            <div id="claimMfaEmailBox" class="sign-block" hidden>
+              <p class="hint" style="margin-top: 0">
+                Receive a 6-digit verification code by email whenever you sign in — no authenticator app needed.
+              </p>
+              <div class="actions" style="margin-top: 10px">
+                <button type="button" class="secondary" id="claimMfaEmailSendBtn">Send 6-digit code to my email</button>
+              </div>
+              <form id="claimMfaEmailConfirmForm" autocomplete="off" novalidate style="margin-top: 12px" hidden>
+                <div class="fields single-col">
+                  <div class="field">
+                    <label for="claimMfaEmailConfirmCode">6-digit email code</label>
+                    <input
+                      id="claimMfaEmailConfirmCode"
+                      type="text"
+                      inputmode="numeric"
+                      pattern="[0-9]*"
+                      maxlength="6"
+                      autocomplete="one-time-code"
+                      placeholder="123456"
+                      required
+                    />
+                  </div>
+                </div>
+                <div class="actions" style="margin-top: 12px">
+                  <button type="submit" id="claimMfaEmailConfirmBtn">Verify &amp; enable Email 2FA</button>
+                </div>
+                <div id="claimMfaEmailConfirmMsg" class="status" role="status" aria-live="polite"></div>
+              </form>
+            </div>
+
+            <div id="claimMfaPasskeyBox" class="sign-block" hidden>
+              <p class="hint" style="margin-top: 0">
+                Register Face ID, Touch ID, Windows Hello, or a hardware security key as your second factor.
+              </p>
+              <form id="claimMfaPasskeyForm" autocomplete="off" novalidate>
+                <div class="fields single-col">
+                  <div class="field">
+                    <label for="claimMfaPasskeyLabel">Passkey name (optional)</label>
+                    <input id="claimMfaPasskeyLabel" type="text" maxlength="80" placeholder="MacBook Touch ID / iPhone" />
+                  </div>
+                </div>
+                <div class="actions" style="margin-top: 12px">
+                  <button type="submit" id="claimMfaPasskeyBtn">Register Passkey &amp; enable 2FA</button>
+                </div>
+                <div id="claimMfaPasskeyMsg" class="status" role="status" aria-live="polite"></div>
+              </form>
+            </div>
+
             <div id="claimMfaPendingBox" class="sign-block" hidden>
               <div class="mfa-setup-grid">
                 <div class="qr-frame">

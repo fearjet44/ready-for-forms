@@ -35,7 +35,11 @@ import {
   mapGuestInviteAuth,
   mapJoinedUser,
   mapAdminClaimToken,
+  mapMfaEmailCode,
+  mapPasskey,
+  mapPasskeyAuth,
   mapPasswordResetToken,
+  mapWebAuthnChallenge,
   mapScope,
   mapScopeSummary,
   mapSerial,
@@ -326,7 +330,18 @@ export class PostgresRepository {
     await this.run('UPDATE api_tokens SET last_used_at = $2 WHERE id = $1', [id, lastUsedAt]);
   }
 
-  async claimInitialAdmin({ email, displayName, passwordHash, pinHash = null, claimTokenSha256 = null, nowIso = new Date().toISOString() }) {
+  async claimInitialAdmin({
+    email,
+    displayName,
+    passwordHash,
+    pinHash = null,
+    claimTokenSha256 = null,
+    enableEmailMfa = false,
+    recoveryCodeHashes = null,
+    hashRecoveryCodes = null,
+    claimEmailProofSha256 = null,
+    nowIso = new Date().toISOString(),
+  }) {
     const cleanEmail = String(email ?? '').trim();
     const now = String(nowIso || new Date().toISOString());
     const nowMs = new Date(now).getTime();
@@ -334,6 +349,38 @@ export class PostgresRepository {
       const countRes = await c.query('SELECT count(*)::int AS n FROM users');
       if (Number(countRes.rows[0].n) > 0) {
         throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
+      }
+      if (enableEmailMfa) {
+        const { rows: proofRows } = claimEmailProofSha256
+          ? await c.query(
+              `SELECT * FROM mfa_email_codes WHERE proof_sha256 = $1 AND purpose = 'claim_verify' FOR UPDATE`,
+              [String(claimEmailProofSha256)],
+            )
+          : { rows: [] };
+        const proofRow = proofRows[0];
+        if (
+          !proofRow ||
+          proofRow.proof_used_at != null ||
+          proofRow.revoked_at != null ||
+          !proofRow.proof_expires_at ||
+          new Date(proofRow.proof_expires_at).getTime() <= nowMs ||
+          String(proofRow.email).toLowerCase() !== cleanEmail.toLowerCase()
+        ) {
+          throw new StorageError('Email verification expired or does not match the administrator email', {
+            code: 'invalid_email_proof',
+            status: 400,
+          });
+        }
+        const updProof = await c.query(
+          'UPDATE mfa_email_codes SET proof_used_at = $2::timestamptz WHERE id = $1 AND proof_used_at IS NULL',
+          [proofRow.id, now],
+        );
+        if (!updProof.rowCount) {
+          throw new StorageError('Email verification expired or has already been used', {
+            code: 'invalid_email_proof',
+            status: 400,
+          });
+        }
       }
       let consumedTokenId = null;
       if (claimTokenSha256) {
@@ -375,11 +422,20 @@ export class PostgresRepository {
         );
       }
       const { rows } = await c.query(
-        `INSERT INTO users (email, display_name, role, password_hash, pin_hash, active)
-         VALUES ($1, $2, 'admin', $3, $4, TRUE) RETURNING *`,
-        [cleanEmail, displayName, passwordHash, pinHash],
+        `INSERT INTO users (email, display_name, role, password_hash, pin_hash, active, mfa_email_enabled)
+         VALUES ($1, $2, 'admin', $3, $4, TRUE, $5) RETURNING *`,
+        [cleanEmail, displayName, passwordHash, pinHash, Boolean(enableEmailMfa)],
       );
       const user = mapUser(rows[0]);
+      const resolvedRecoveryHashes =
+        enableEmailMfa && typeof hashRecoveryCodes === 'function'
+          ? hashRecoveryCodes(user.id)
+          : recoveryCodeHashes;
+      if (enableEmailMfa && Array.isArray(resolvedRecoveryHashes) && resolvedRecoveryHashes.length) {
+        for (const h of resolvedRecoveryHashes) {
+          await c.query('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES ($1, $2)', [user.id, h]);
+        }
+      }
       await insertAudit(c, {
         actorUserId: user.id,
         action: 'admin.claim',
@@ -389,6 +445,7 @@ export class PostgresRepository {
           role: 'admin',
           hasPin: user.hasPin,
           ...(consumedTokenId != null ? { via: 'claim_link', claimTokenId: consumedTokenId } : {}),
+          ...(enableEmailMfa ? { mfaMethod: 'email', recoveryCodesCount: resolvedRecoveryHashes?.length || 0 } : {}),
         },
       });
       return user;
@@ -415,14 +472,15 @@ export class PostgresRepository {
 
   async completeMfaEnrollment({
     userId,
-    sessionId,
+    sessionId = null,
     encryptedSecret,
     counter,
-    recoveryCodeHashes,
-    newTokenSha256,
-    newExpiresAt,
+    recoveryCodeHashes = null,
+    newTokenSha256 = null,
+    newExpiresAt = null,
     userAgent = null,
     ipAddress = null,
+    allowAdditional = false,
   }) {
     return this.tx(async (c) => {
       const { rows } = await c.query(
@@ -433,7 +491,18 @@ export class PostgresRepository {
       if (!rows.length) {
         const exists = await c.query('SELECT id FROM users WHERE id = $1', [userId]);
         if (!exists.rows.length) throw notFound('User', userId);
-        throw new StorageError('MFA is already enrolled for this user', { code: 'already_enrolled', status: 409 });
+        throw new StorageError('TOTP authenticator is already enrolled for this user', { code: 'already_enrolled', status: 409 });
+      }
+
+      if (allowAdditional) {
+        await insertAudit(c, {
+          actorUserId: userId,
+          action: 'mfa.method_add',
+          entityType: 'user',
+          entityId: String(userId),
+          details: { method: 'totp' },
+        });
+        return { user: mapUser(rows[0]), session: null };
       }
 
       await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [userId]);
@@ -453,7 +522,7 @@ export class PostgresRepository {
         action: 'mfa.enroll',
         entityType: 'user',
         entityId: String(userId),
-        details: { sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: recoveryCodeHashes.length },
+        details: { method: 'totp', sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: recoveryCodeHashes.length },
       });
       return { user: mapUser(rows[0]), session };
     });
@@ -468,6 +537,9 @@ export class PostgresRepository {
     ipAddress = null,
     counter = null,
     recoveryCodeHash = null,
+    method = null,
+    passkeyId = null,
+    passkeySignCount = null,
     usedAt = new Date().toISOString(),
     lastLoginAt = null,
   }) {
@@ -480,6 +552,12 @@ export class PostgresRepository {
         if (!cRes.rowCount) {
           throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
         }
+      }
+      if (passkeyId != null && passkeySignCount != null) {
+        await c.query(
+          'UPDATE mfa_passkeys SET sign_count = $1, last_used_at = $2::timestamptz WHERE id = $3 AND user_id = $4',
+          [Number(passkeySignCount), usedAt, passkeyId, userId],
+        );
       }
       if (recoveryCodeHash !== null) {
         const rRes = await c.query(
@@ -519,6 +597,7 @@ export class PostgresRepository {
         entityId: String(userId),
         details: {
           sessionId: session.id,
+          ...(method ? { method } : {}),
           ...(recoveryCodeHash !== null ? { remainingRecoveryCodes } : {}),
         },
       });
@@ -526,14 +605,22 @@ export class PostgresRepository {
     });
   }
 
-  async replaceRecoveryCodes({ userId, counter, recoveryCodeHashes, actorUserId = userId }) {
+  async replaceRecoveryCodes({ userId, counter = null, recoveryCodeHashes, actorUserId = userId }) {
     return this.tx(async (c) => {
-      const cRes = await c.query(
-        'UPDATE users SET mfa_counter = $2, updated_at = now() WHERE id = $1 AND mfa_secret IS NOT NULL AND mfa_counter < $2',
-        [userId, counter],
-      );
-      if (!cRes.rowCount) {
-        throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+      if (counter !== null) {
+        const cRes = await c.query(
+          'UPDATE users SET mfa_counter = $2, updated_at = now() WHERE id = $1 AND mfa_secret IS NOT NULL AND mfa_counter < $2',
+          [userId, counter],
+        );
+        if (!cRes.rowCount) {
+          throw new StorageError('Verification code has already been used; wait for the next code', { code: 'totp_replay', status: 401 });
+        }
+      } else {
+        const uRes = await c.query(
+          'SELECT id FROM users WHERE id = $1 AND (mfa_secret IS NOT NULL OR mfa_email_enabled = TRUE OR mfa_passkey_count > 0)',
+          [userId],
+        );
+        if (!uRes.rows.length) throw new StorageError('MFA is not enabled on this account', { code: 'mfa_not_enabled', status: 400 });
       }
       await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [userId]);
       for (const h of recoveryCodeHashes) {
@@ -573,10 +660,13 @@ export class PostgresRepository {
         }
       }
       const { rows } = await c.query(
-        'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, updated_at = now() WHERE id = $1 RETURNING *',
+        'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = FALSE, mfa_passkey_count = 0, updated_at = now() WHERE id = $1 RETURNING *',
         [userId],
       );
       if (!rows.length) throw notFound('User', userId);
+      await c.query('DELETE FROM mfa_passkeys WHERE user_id = $1', [userId]);
+      await c.query('DELETE FROM mfa_email_codes WHERE user_id = $1', [userId]);
+      await c.query('DELETE FROM mfa_webauthn_challenges WHERE user_id = $1', [userId]);
       await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [userId]);
       await c.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
       await c.query('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1', [userId, revokedAt]);
@@ -601,9 +691,12 @@ export class PostgresRepository {
       const existing = exRes.rows[0];
       const nextRole = existing.role === 'admin' ? demoteRole : existing.role;
       const { rows } = await c.query(
-        'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, role = $2, updated_at = now() WHERE id = $1 RETURNING *',
+        'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = FALSE, mfa_passkey_count = 0, role = $2, updated_at = now() WHERE id = $1 RETURNING *',
         [userId, nextRole],
       );
+      await c.query('DELETE FROM mfa_passkeys WHERE user_id = $1', [userId]);
+      await c.query('DELETE FROM mfa_email_codes WHERE user_id = $1', [userId]);
+      await c.query('DELETE FROM mfa_webauthn_challenges WHERE user_id = $1', [userId]);
       await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [userId]);
       await c.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
       await c.query('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1', [userId, revokedAt]);
@@ -613,6 +706,387 @@ export class PostgresRepository {
         entityType: 'user',
         entityId: String(userId),
         details: { via: 'operator_cli', reason, previousRole: existing.role, newRole: nextRole },
+      });
+      return mapUser(rows[0]);
+    });
+  }
+
+  async createMfaEmailCode({
+    userId = null,
+    email,
+    purpose,
+    codeHash,
+    salt,
+    expiresAt,
+    maxAttempts = 5,
+    nowIso = new Date().toISOString(),
+  }) {
+    const cleanEmail = String(email ?? '').trim();
+    return this.tx(async (c) => {
+      if (userId != null) {
+        await c.query(
+          'UPDATE mfa_email_codes SET revoked_at = $1::timestamptz WHERE user_id = $2 AND purpose = $3 AND used_at IS NULL AND revoked_at IS NULL',
+          [nowIso, userId, purpose],
+        );
+      } else {
+        await c.query(
+          'UPDATE mfa_email_codes SET revoked_at = $1::timestamptz WHERE lower(email) = lower($2) AND purpose = $3 AND used_at IS NULL AND revoked_at IS NULL',
+          [nowIso, cleanEmail, purpose],
+        );
+      }
+      const { rows } = await c.query(
+        `INSERT INTO mfa_email_codes (user_id, email, purpose, code_hash, salt, expires_at, max_attempts)
+         VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7) RETURNING *`,
+        [userId, cleanEmail, purpose, codeHash, salt, expiresAt, maxAttempts],
+      );
+      return mapMfaEmailCode(rows[0]);
+    });
+  }
+
+  async getLatestActiveMfaEmailCode({ userId = null, email = null, purpose, nowIso = new Date().toISOString() }) {
+    const { rows } =
+      userId != null
+        ? await this.run(
+            `SELECT * FROM mfa_email_codes
+             WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $3::timestamptz
+             ORDER BY id DESC LIMIT 1`,
+            [userId, purpose, nowIso],
+          )
+        : await this.run(
+            `SELECT * FROM mfa_email_codes
+             WHERE lower(email) = lower($1) AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $3::timestamptz
+             ORDER BY id DESC LIMIT 1`,
+            [String(email ?? '').trim(), purpose, nowIso],
+          );
+    return mapMfaEmailCode(rows[0]) || null;
+  }
+
+  async incrementMfaEmailCodeAttempts(id, nowIso = new Date().toISOString()) {
+    const { rows } = await this.run(
+      `UPDATE mfa_email_codes
+       SET attempts = attempts + 1,
+           revoked_at = CASE WHEN attempts + 1 >= max_attempts THEN $2::timestamptz ELSE revoked_at END
+       WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL
+       RETURNING *`,
+      [id, nowIso],
+    );
+    return mapMfaEmailCode(rows[0]) || null;
+  }
+
+  async consumeMfaEmailCode({ id, nowIso = new Date().toISOString(), proofSha256 = null, proofExpiresAt = null }) {
+    const { rows } = await this.run(
+      `UPDATE mfa_email_codes
+       SET used_at = $2::timestamptz, proof_sha256 = $3, proof_expires_at = $4::timestamptz
+       WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2::timestamptz
+       RETURNING *`,
+      [id, nowIso, proofSha256, proofExpiresAt],
+    );
+    return mapMfaEmailCode(rows[0]) || null;
+  }
+
+  async consumeClaimEmailProof({ email, proofSha256, nowIso = new Date().toISOString() }) {
+    const { rows } = await this.run(
+      `UPDATE mfa_email_codes
+       SET proof_used_at = $3::timestamptz
+       WHERE proof_sha256 = $1 AND purpose = 'claim_verify' AND lower(email) = lower($2)
+         AND proof_used_at IS NULL AND revoked_at IS NULL AND proof_expires_at > $3::timestamptz
+       RETURNING *`,
+      [String(proofSha256), String(email ?? '').trim(), nowIso],
+    );
+    return mapMfaEmailCode(rows[0]) || null;
+  }
+
+  async enableEmailMfa({
+    userId,
+    sessionId = null,
+    recoveryCodeHashes = null,
+    newTokenSha256 = null,
+    newExpiresAt = null,
+    userAgent = null,
+    ipAddress = null,
+  }) {
+    return this.tx(async (c) => {
+      const exRes = await c.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      if (!exRes.rows.length) throw notFound('User', userId);
+      const existing = exRes.rows[0];
+      if (existing.mfa_email_enabled) {
+        throw new StorageError('Email 2FA is already enabled on this account', { code: 'already_enrolled', status: 409 });
+      }
+      const isFirstMfa = !(existing.mfa_secret || existing.mfa_email_enabled || Number(existing.mfa_passkey_count || 0) > 0);
+      const { rows } = await c.query(
+        'UPDATE users SET mfa_email_enabled = TRUE, updated_at = now() WHERE id = $1 RETURNING *',
+        [userId],
+      );
+      if (isFirstMfa) {
+        await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [userId]);
+        for (const h of recoveryCodeHashes || []) {
+          await c.query('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES ($1, $2)', [userId, h]);
+        }
+        await c.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+        const sRes = await c.query(
+          `INSERT INTO sessions (token_sha256, user_id, mfa_verified, expires_at, user_agent, ip_address)
+           VALUES ($1, $2, TRUE, $3, $4, $5) RETURNING *`,
+          [newTokenSha256, userId, newExpiresAt, userAgent, ipAddress],
+        );
+        const session = mapSession(sRes.rows[0]);
+        await insertAudit(c, {
+          actorUserId: userId,
+          action: 'mfa.enroll',
+          entityType: 'user',
+          entityId: String(userId),
+          details: { method: 'email', sessionId: session.id, previousSessionId: sessionId, recoveryCodesCount: (recoveryCodeHashes || []).length },
+        });
+        return { user: mapUser(rows[0]), session };
+      }
+      await insertAudit(c, {
+        actorUserId: userId,
+        action: 'mfa.method_add',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method: 'email' },
+      });
+      return { user: mapUser(rows[0]), session: null };
+    });
+  }
+
+  async removeMfaMethod({ userId, method, actorUserId = userId }) {
+    return this.tx(async (c) => {
+      const exRes = await c.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      if (!exRes.rows.length) throw notFound('User', userId);
+      const existing = exRes.rows[0];
+      const hasTotp = Boolean(existing.mfa_secret);
+      const hasEmail = Boolean(existing.mfa_email_enabled);
+      const passkeyCount = Number(existing.mfa_passkey_count || 0);
+
+      let updatedRows;
+      if (method === 'email') {
+        if (!hasEmail) throw new StorageError('Email 2FA is not enabled on this account', { code: 'mfa_method_not_enabled', status: 400 });
+        if (!hasTotp && passkeyCount <= 0) {
+          throw new StorageError('Add another 2FA method before removing Email 2FA', { code: 'last_mfa_method', status: 400 });
+        }
+        ({ rows: updatedRows } = await c.query(
+          'UPDATE users SET mfa_email_enabled = FALSE, updated_at = now() WHERE id = $1 RETURNING *',
+          [userId],
+        ));
+        await c.query('DELETE FROM mfa_email_codes WHERE user_id = $1', [userId]);
+      } else if (method === 'totp') {
+        if (!hasTotp) throw new StorageError('Authenticator TOTP is not enabled on this account', { code: 'mfa_method_not_enabled', status: 400 });
+        if (!hasEmail && passkeyCount <= 0) {
+          throw new StorageError('Add another 2FA method before removing Authenticator TOTP', { code: 'last_mfa_method', status: 400 });
+        }
+        ({ rows: updatedRows } = await c.query(
+          'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, updated_at = now() WHERE id = $1 RETURNING *',
+          [userId],
+        ));
+      } else {
+        throw new StorageError(`Unsupported MFA method "${method}"`, { code: 'invalid_mfa_method', status: 400 });
+      }
+      await insertAudit(c, {
+        actorUserId,
+        action: 'mfa.method_remove',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method },
+      });
+      return mapUser(updatedRows[0]);
+    });
+  }
+
+  async createWebAuthnChallenge({ userId, sessionId = null, purpose, challenge, expiresAt, nowIso = new Date().toISOString() }) {
+    return this.tx(async (c) => {
+      await c.query(
+        'UPDATE mfa_webauthn_challenges SET used_at = $1::timestamptz WHERE user_id = $2 AND purpose = $3 AND used_at IS NULL',
+        [nowIso, userId, purpose],
+      );
+      const { rows } = await c.query(
+        `INSERT INTO mfa_webauthn_challenges (user_id, session_id, purpose, challenge, expires_at)
+         VALUES ($1, $2, $3, $4, $5::timestamptz) RETURNING *`,
+        [userId, sessionId, purpose, challenge, expiresAt],
+      );
+      return mapWebAuthnChallenge(rows[0]);
+    });
+  }
+
+  async consumeWebAuthnChallenge({ userId, purpose, challenge, nowIso = new Date().toISOString() }) {
+    const { rows } = await this.run(
+      `UPDATE mfa_webauthn_challenges
+       SET used_at = $4::timestamptz
+       WHERE user_id = $1 AND purpose = $2 AND challenge = $3 AND used_at IS NULL AND expires_at > $4::timestamptz
+       RETURNING *`,
+      [userId, purpose, challenge, nowIso],
+    );
+    return mapWebAuthnChallenge(rows[0]) || null;
+  }
+
+  async createPasskey({
+    userId,
+    credentialId,
+    publicKeySpki,
+    algorithm,
+    signCount = 0,
+    transports = [],
+    label = 'Passkey',
+    sessionId = null,
+    recoveryCodeHashes = null,
+    newTokenSha256 = null,
+    newExpiresAt = null,
+    userAgent = null,
+    ipAddress = null,
+  }) {
+    const cleanLabel = String(label || 'Passkey').trim().slice(0, 80) || 'Passkey';
+    const transportsJson = JSON.stringify(Array.isArray(transports) ? transports : []);
+    return this.tx(async (c) => {
+      const exRes = await c.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      if (!exRes.rows.length) throw notFound('User', userId);
+      const existing = exRes.rows[0];
+      const isFirstMfa = !(existing.mfa_secret || existing.mfa_email_enabled || Number(existing.mfa_passkey_count || 0) > 0);
+      const pkRes = await c.query(
+        `INSERT INTO mfa_passkeys (user_id, credential_id, public_key_spki, algorithm, sign_count, transports, label)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [userId, credentialId, publicKeySpki, Number(algorithm), Number(signCount || 0), transportsJson, cleanLabel],
+      );
+      const { rows } = await c.query(
+        'UPDATE users SET mfa_passkey_count = (SELECT count(*)::int FROM mfa_passkeys WHERE user_id = $1), updated_at = now() WHERE id = $1 RETURNING *',
+        [userId],
+      );
+      const passkey = mapPasskey(pkRes.rows[0]);
+      if (isFirstMfa) {
+        await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [userId]);
+        for (const h of recoveryCodeHashes || []) {
+          await c.query('INSERT INTO mfa_recovery_codes (user_id, code_hash) VALUES ($1, $2)', [userId, h]);
+        }
+        await c.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
+        const sRes = await c.query(
+          `INSERT INTO sessions (token_sha256, user_id, mfa_verified, expires_at, user_agent, ip_address)
+           VALUES ($1, $2, TRUE, $3, $4, $5) RETURNING *`,
+          [newTokenSha256, userId, newExpiresAt, userAgent, ipAddress],
+        );
+        const session = mapSession(sRes.rows[0]);
+        await insertAudit(c, {
+          actorUserId: userId,
+          action: 'mfa.enroll',
+          entityType: 'user',
+          entityId: String(userId),
+          details: {
+            method: 'passkey',
+            passkeyId: passkey.id,
+            label: cleanLabel,
+            sessionId: session.id,
+            previousSessionId: sessionId,
+            recoveryCodesCount: (recoveryCodeHashes || []).length,
+          },
+        });
+        return { user: mapUser(rows[0]), passkey, session };
+      }
+      await insertAudit(c, {
+        actorUserId: userId,
+        action: 'mfa.method_add',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method: 'passkey', passkeyId: passkey.id, label: cleanLabel },
+      });
+      return { user: mapUser(rows[0]), passkey, session: null };
+    });
+  }
+
+  async listUserPasskeys(userId) {
+    const { rows } = await this.run('SELECT * FROM mfa_passkeys WHERE user_id = $1 ORDER BY id ASC', [userId]);
+    return rows.map(mapPasskey);
+  }
+
+  async getPasskeyByCredentialId(credentialId, userId = null) {
+    const { rows } =
+      userId != null
+        ? await this.run('SELECT * FROM mfa_passkeys WHERE credential_id = $1 AND user_id = $2', [credentialId, userId])
+        : await this.run('SELECT * FROM mfa_passkeys WHERE credential_id = $1', [credentialId]);
+    return mapPasskeyAuth(rows[0]) || null;
+  }
+
+  async touchPasskeySignCount(passkeyId, signCount, lastUsedAt = new Date().toISOString()) {
+    await this.run('UPDATE mfa_passkeys SET sign_count = $1, last_used_at = $2::timestamptz WHERE id = $3', [
+      Number(signCount),
+      lastUsedAt,
+      passkeyId,
+    ]);
+  }
+
+  async deletePasskey({ userId, passkeyId, actorUserId = userId }) {
+    return this.tx(async (c) => {
+      const exRes = await c.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      if (!exRes.rows.length) throw notFound('User', userId);
+      const existing = exRes.rows[0];
+      const pkRes = await c.query('SELECT * FROM mfa_passkeys WHERE id = $1 AND user_id = $2', [passkeyId, userId]);
+      if (!pkRes.rows.length) throw notFound('Passkey', passkeyId);
+      const pk = pkRes.rows[0];
+      const cntRes = await c.query('SELECT count(*)::int AS n FROM mfa_passkeys WHERE user_id = $1', [userId]);
+      const totalPasskeys = Number(cntRes.rows[0].n);
+      const hasOther = Boolean(existing.mfa_secret) || Boolean(existing.mfa_email_enabled) || totalPasskeys - 1 > 0;
+      if (!hasOther) {
+        throw new StorageError('Add another 2FA method before removing your last passkey', {
+          code: 'last_mfa_method',
+          status: 400,
+        });
+      }
+      await c.query('DELETE FROM mfa_passkeys WHERE id = $1 AND user_id = $2', [passkeyId, userId]);
+      const { rows } = await c.query(
+        'UPDATE users SET mfa_passkey_count = $2, updated_at = now() WHERE id = $1 RETURNING *',
+        [userId, totalPasskeys - 1],
+      );
+      await insertAudit(c, {
+        actorUserId,
+        action: 'mfa.method_remove',
+        entityType: 'user',
+        entityId: String(userId),
+        details: { method: 'passkey', passkeyId: Number(passkeyId), label: pk.label },
+      });
+      return { user: mapUser(rows[0]), passkey: mapPasskey(pk) };
+    });
+  }
+
+  async adminResetUserMfa({
+    targetUserId,
+    actorUserId,
+    reason,
+    actorMfaMethod = 'totp',
+    revokedAt = new Date().toISOString(),
+  }) {
+    const cleanReason = String(reason ?? '').trim();
+    if (cleanReason.length < 10) {
+      throw new StorageError('A reset reason of at least 10 characters is required', { code: 'invalid_reason', status: 400 });
+    }
+    if (Number(targetUserId) === Number(actorUserId)) {
+      throw new StorageError('Administrators cannot reset their own MFA from the web UI', {
+        code: 'cannot_self_reset_mfa',
+        status: 403,
+      });
+    }
+    return this.tx(async (c) => {
+      const exRes = await c.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [targetUserId]);
+      if (!exRes.rows.length) throw notFound('User', targetUserId);
+      const existing = exRes.rows[0];
+      const clearedMethods = [];
+      if (existing.mfa_email_enabled) clearedMethods.push('email');
+      if (existing.mfa_secret) clearedMethods.push('totp');
+      if (Number(existing.mfa_passkey_count || 0) > 0) clearedMethods.push('passkey');
+      if (!clearedMethods.length) {
+        throw new StorageError('User does not have two-factor authentication enabled', { code: 'mfa_not_enabled', status: 400 });
+      }
+      const { rows } = await c.query(
+        'UPDATE users SET mfa_secret = NULL, mfa_counter = -1, mfa_email_enabled = FALSE, mfa_passkey_count = 0, updated_at = now() WHERE id = $1 RETURNING *',
+        [targetUserId],
+      );
+      await c.query('DELETE FROM mfa_passkeys WHERE user_id = $1', [targetUserId]);
+      await c.query('DELETE FROM mfa_email_codes WHERE user_id = $1', [targetUserId]);
+      await c.query('DELETE FROM mfa_webauthn_challenges WHERE user_id = $1', [targetUserId]);
+      await c.query('DELETE FROM mfa_recovery_codes WHERE user_id = $1', [targetUserId]);
+      await c.query('DELETE FROM sessions WHERE user_id = $1', [targetUserId]);
+      await c.query('UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1', [targetUserId, revokedAt]);
+      await insertAudit(c, {
+        actorUserId,
+        action: 'user.mfa_reset',
+        entityType: 'user',
+        entityId: String(targetUserId),
+        details: { via: 'admin_web', reason: cleanReason, targetRole: existing.role, clearedMethods, actorMfaMethod },
       });
       return mapUser(rows[0]);
     });

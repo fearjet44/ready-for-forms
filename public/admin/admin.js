@@ -3,18 +3,22 @@ import {
   DEFAULT_AGENT_READ_SCOPES,
   formatAdminApiError,
   formatInviteStatus,
+  formatUserMfaBadges,
   parseApiResponse,
+  validateAdminResetMfaInput,
   validateCreateInviteInput,
   validateCreateUserInput,
   validateResetPasswordInput,
   validateResetPinInput,
   validateSelfRegistrationSettingsInput,
 } from '/admin/admin-logic.js';
+import { getPasskeyAssertion, isWebAuthnSupported } from '/webauthn.js';
 
 const $ = (id) => document.getElementById(id);
 const CREATE_USER_FIELDS = ['uEmail', 'uName', 'uRole', 'uPassword', 'uPin'];
 
 let adminReady = false;
+let currentActorUser = null;
 let scopesRendered = false;
 let inviteScopesRendered = false;
 let modalState = null;
@@ -55,32 +59,70 @@ function markFieldInvalid(fieldId) {
   el.focus?.();
 }
 
+const ACTOR_METHOD_LABELS = { email: 'Email 6-digit code', totp: 'Authenticator (TOTP)', passkey: 'Passkey' };
+
+function syncActorMfaResetControls() {
+  const sel = $('modalActorMfaMethod');
+  if (!sel) return;
+  const method = sel.value;
+  $('modalSendActorEmailWrap').hidden = method !== 'email';
+  $('modalActorMfaCodeWrap').hidden = method === 'passkey';
+}
+
 function openAdminModal(mode, user, triggerEl = null) {
   modalState = { mode, user, triggerEl, busy: false };
   $('adminModalForm').reset();
-  clearFieldInvalid('modalPassword');
-  clearFieldInvalid('modalPin');
+  for (const id of ['modalPassword', 'modalPin', 'modalMfaReason', 'modalActorPassword', 'modalActorMfaCode']) {
+    clearFieldInvalid(id);
+  }
   setMsg($('adminModalMsg'), '', '');
 
   const isPw = mode === 'password';
-  $('adminModalMicro').textContent = isPw ? 'Credential Reset' : 'Signing PIN Control';
-  $('adminModalTitle').textContent = isPw ? `Reset password for ${user.displayName}` : `Reset signing PIN for ${user.displayName}`;
-  $('adminModalDesc').textContent = isPw
-    ? `Enter a new password (10+ characters) for ${user.email}. Active sessions for this user will be revoked.`
-    : `Enter a new 4–8 digit signing PIN for ${user.email}, or choose Clear PIN to remove their existing PIN.`;
+  const isPin = mode === 'pin';
+  const isMfaReset = mode === 'mfa-reset';
+
   $('modalPwGroup').hidden = !isPw;
-  $('modalPinGroup').hidden = isPw;
-  $('adminModalClearPinBtn').hidden = isPw;
-  $('adminModalSubmitBtn').textContent = isPw ? 'Save password' : 'Save PIN';
+  $('modalPinGroup').hidden = !isPin;
+  $('modalMfaResetGroup').hidden = !isMfaReset;
+  $('adminModalClearPinBtn').hidden = !isPin;
   $('adminModalSubmitBtn').disabled = false;
   $('adminModalClearPinBtn').disabled = false;
+
+  if (isPw) {
+    $('adminModalMicro').textContent = 'Credential Reset';
+    $('adminModalTitle').textContent = `Reset password for ${user.displayName}`;
+    $('adminModalDesc').textContent = `Enter a new password (10+ characters) for ${user.email}. Active sessions for this user will be revoked.`;
+    $('adminModalSubmitBtn').textContent = 'Save password';
+  } else if (isPin) {
+    $('adminModalMicro').textContent = 'Signing PIN Control';
+    $('adminModalTitle').textContent = `Reset signing PIN for ${user.displayName}`;
+    $('adminModalDesc').textContent = `Enter a new 4–8 digit signing PIN for ${user.email}, or choose Clear PIN to remove their existing PIN.`;
+    $('adminModalSubmitBtn').textContent = 'Save PIN';
+  } else {
+    $('adminModalMicro').textContent = 'Audited 2FA Recovery';
+    $('adminModalTitle').textContent = `Reset 2FA for ${user.displayName}`;
+    $('adminModalDesc').textContent = `Clears all enrolled 2FA methods, passkeys, recovery codes, sessions, and API tokens for ${user.email} while preserving their ${user.role} role. They will re-enroll 2FA on next sign-in.`;
+    $('adminModalSubmitBtn').textContent = 'Reset 2FA';
+
+    const methods = (currentActorUser?.mfaMethods || ['totp']).filter((m) => m !== 'passkey' || isWebAuthnSupported());
+    const sel = $('modalActorMfaMethod');
+    sel.replaceChildren();
+    for (const m of methods.length ? methods : currentActorUser?.mfaMethods || ['totp']) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = ACTOR_METHOD_LABELS[m] || m;
+      sel.append(opt);
+    }
+    syncActorMfaResetControls();
+  }
+
   const dlg = $('adminModal');
   if (typeof dlg.showModal === 'function') {
     if (!dlg.open) dlg.showModal();
   } else {
     dlg.setAttribute('open', '');
   }
-  $(isPw ? 'modalPassword' : 'modalPin').focus?.();
+  $(isPw ? 'modalPassword' : isPin ? 'modalPin' : 'modalMfaReason').focus?.();
 }
 
 function closeAdminModal({ restoreFocus = true } = {}) {
@@ -93,8 +135,9 @@ function closeAdminModal({ restoreFocus = true } = {}) {
     dlg.removeAttribute('open');
   }
   $('adminModalForm').reset();
-  clearFieldInvalid('modalPassword');
-  clearFieldInvalid('modalPin');
+  for (const id of ['modalPassword', 'modalPin', 'modalMfaReason', 'modalActorPassword', 'modalActorMfaCode']) {
+    clearFieldInvalid(id);
+  }
   setMsg($('adminModalMsg'), '', '');
   if (restoreFocus) prev?.focus?.();
 }
@@ -219,12 +262,30 @@ function renderUsers(users) {
     resetPinBtn.textContent = 'Reset PIN';
     resetPinBtn.addEventListener('click', () => openAdminModal('pin', u, resetPinBtn));
 
+    const resetMfaBtn = document.createElement('button');
+    resetMfaBtn.type = 'button';
+    resetMfaBtn.className = 'secondary small';
+    resetMfaBtn.textContent = 'Reset MFA';
+    resetMfaBtn.hidden = !u.mfaEnabled || u.id === currentActorUser?.id;
+    resetMfaBtn.addEventListener('click', () => openAdminModal('mfa-reset', u, resetMfaBtn));
+
     const actTd = document.createElement('td');
     actTd.className = 'row-actions';
-    actTd.append(toggleBtn, resetBtn, unlockPinBtn, resetPinBtn);
+    actTd.append(toggleBtn, resetBtn, unlockPinBtn, resetPinBtn, resetMfaBtn);
 
     const roleTd = document.createElement('td');
     roleTd.append(roleSelect);
+
+    const mfaTd = document.createElement('td');
+    const mfaWrap = document.createElement('div');
+    mfaWrap.className = 'mfa-pill-list';
+    for (const badge of formatUserMfaBadges(u)) {
+      const span = document.createElement('span');
+      span.className = badge.kind ? `pill ${badge.kind}` : 'pill';
+      span.textContent = badge.label;
+      mfaWrap.append(span);
+    }
+    mfaTd.append(mfaWrap);
 
     const pinLabel = isPinLocked ? 'Locked' : u.hasPin ? 'Set' : 'None';
     const pinKind = isPinLocked ? 'red' : u.hasPin ? 'green' : 'amber';
@@ -234,7 +295,7 @@ function renderUsers(users) {
       cell(u.email, 'mono'),
       roleTd,
       pillCell(u.active ? 'Active' : 'Inactive', u.active ? 'green' : 'red'),
-      pillCell(u.mfaEnabled ? 'Enabled' : 'Not set', u.mfaEnabled ? 'green' : 'amber'),
+      mfaTd,
       pillCell(pinLabel, pinKind),
       cell(u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Never', 'mono'),
       actTd,
@@ -581,7 +642,7 @@ function pillCell(text, kind = '') {
 
 // Register all event listeners immediately on module load (before any async init completes)
 // so submitting forms early or during proxy errors never falls back to a native GET reload.
-for (const fieldId of [...CREATE_USER_FIELDS, 'modalPassword', 'modalPin']) {
+for (const fieldId of [...CREATE_USER_FIELDS, 'modalPassword', 'modalPin', 'modalMfaReason', 'modalActorPassword', 'modalActorMfaCode']) {
   const el = $(fieldId);
   el.addEventListener('input', () => clearFieldInvalid(fieldId));
   el.addEventListener('change', () => clearFieldInvalid(fieldId));
@@ -807,15 +868,50 @@ $('selfRegForm').addEventListener('submit', async (e) => {
   }
 });
 
+$('modalActorMfaMethod')?.addEventListener('change', syncActorMfaResetControls);
+
+$('modalSendActorEmailBtn')?.addEventListener('click', async () => {
+  setMsg($('adminModalMsg'), '', '');
+  $('modalSendActorEmailBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/auth/mfa/email/send-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson) {
+      return setMsg($('adminModalMsg'), 'err', formatAdminApiError(parsed, 'Could not send email code'));
+    }
+    setMsg($('adminModalMsg'), 'ok', `Sent 6-digit code to ${parsed.data?.maskedEmail || currentActorUser?.email || 'your email'}.`);
+    $('modalActorMfaCode')?.focus?.();
+  } catch (err) {
+    if (!err.authRequired) setMsg($('adminModalMsg'), 'err', err.message);
+  } finally {
+    $('modalSendActorEmailBtn').disabled = false;
+  }
+});
+
 $('adminModalForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!modalState || modalState.busy) return;
   setMsg($('adminModalMsg'), '', '');
-  clearFieldInvalid('modalPassword');
-  clearFieldInvalid('modalPin');
+  for (const id of ['modalPassword', 'modalPin', 'modalMfaReason', 'modalActorPassword', 'modalActorMfaCode']) {
+    clearFieldInvalid(id);
+  }
 
   const { mode, user } = modalState;
-  const check = mode === 'password' ? validateResetPasswordInput($('modalPassword').value) : validateResetPinInput($('modalPin').value);
+  const check =
+    mode === 'password'
+      ? validateResetPasswordInput($('modalPassword').value)
+      : mode === 'pin'
+        ? validateResetPinInput($('modalPin').value)
+        : validateAdminResetMfaInput({
+            reason: $('modalMfaReason').value,
+            currentPassword: $('modalActorPassword').value,
+            method: $('modalActorMfaMethod').value,
+            code: $('modalActorMfaCode').value,
+          });
   if (!check.ok) {
     markFieldInvalid(check.field);
     setMsg($('adminModalMsg'), 'err', check.message);
@@ -826,17 +922,42 @@ $('adminModalForm').addEventListener('submit', async (e) => {
   $('adminModalSubmitBtn').disabled = true;
   $('adminModalClearPinBtn').disabled = true;
   try {
-    const result =
-      mode === 'password'
-        ? await patchUser(user.id, { password: check.value }, { okMessage: `Updated password for ${user.email}.`, announce: false })
-        : await postUserAction(user.id, 'reset-pin', { pin: check.value }, `Updated PIN for ${user.email}.`, { announce: false });
+    let result;
+    if (mode === 'password') {
+      result = await patchUser(user.id, { password: check.value }, { okMessage: `Updated password for ${user.email}.`, announce: false });
+    } else if (mode === 'pin') {
+      result = await postUserAction(user.id, 'reset-pin', { pin: check.value }, `Updated PIN for ${user.email}.`, { announce: false });
+    } else {
+      const payload = { ...check.value };
+      if (payload.method === 'passkey') {
+        const optRes = await authFetch('/api/auth/mfa/passkey/challenge/options', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ purpose: 'action' }),
+        });
+        const optParsed = await parseApiResponse(optRes);
+        if (!optParsed.ok || !optParsed.isJson || !optParsed.data?.options) {
+          setMsg($('adminModalMsg'), 'err', formatAdminApiError(optParsed, 'Could not start passkey verification'));
+          return;
+        }
+        payload.passkeyResponse = await getPasskeyAssertion(optParsed.data.options);
+      }
+      result = await postUserAction(user.id, 'reset-mfa', payload, `Reset 2FA for ${user.email}.`, { announce: false });
+    }
     if (!result.ok) {
       if (!result.authRequired) setMsg($('adminModalMsg'), 'err', result.error || 'Action failed');
       return;
     }
-    const okMessage = mode === 'password' ? `Updated password for ${user.email}.` : `Updated PIN for ${user.email}.`;
+    const okMessage =
+      mode === 'password'
+        ? `Updated password for ${user.email}.`
+        : mode === 'pin'
+          ? `Updated PIN for ${user.email}.`
+          : `Reset 2FA for ${user.email}. They will enroll a new method on next sign-in.`;
     closeAdminModal();
     setMsg($('userMsg'), 'ok', okMessage, { scroll: true });
+  } catch (err) {
+    setMsg($('adminModalMsg'), 'err', err?.message || 'Verification cancelled or failed.');
   } finally {
     if (modalState) {
       modalState.busy = false;
@@ -900,6 +1021,7 @@ async function init() {
     }
 
     const currentUser = authState.user;
+    currentActorUser = currentUser;
     renderNav(currentUser);
     if (currentUser.role !== 'admin') {
       setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
@@ -913,8 +1035,8 @@ async function init() {
       const errEl = $('adminErr');
       errEl.className = 'status show err';
       errEl.replaceChildren(
-        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing admin controls. '),
-        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+        document.createTextNode('Administrator accounts must enroll two-factor authentication before accessing admin controls. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up 2FA on Account →' }),
       );
       return;
     }

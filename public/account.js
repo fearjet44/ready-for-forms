@@ -1,4 +1,5 @@
 import { CSRF_HEADERS, authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav, signOut } from '/auth.js';
+import { createPasskeyCredential, getPasskeyAssertion, isWebAuthnSupported } from '/webauthn.js';
 
 const $ = (id) => document.getElementById(id);
 let authState = null;
@@ -62,18 +63,21 @@ function formatPinStatus(u) {
   return u.hasPin ? 'Configured' : 'Not set (required before signing)';
 }
 
+function formatMfaSummary(state) {
+  const u = state.user;
+  if (!u.mfaEnabled) return u.role === 'admin' ? 'Required (not yet enrolled)' : 'Not enrolled';
+  const labels = (u.mfaMethods || []).map((m) => (m === 'email' ? 'Email' : m === 'passkey' ? 'Passkey' : 'TOTP'));
+  const rem = state.remainingRecoveryCodes ?? 0;
+  return `${labels.join(' + ') || 'Enabled'} (${rem} recovery code${rem === 1 ? '' : 's'} remaining)`;
+}
+
 function renderProfile(state) {
   const u = state.user;
-  const mfaLabel = u.mfaEnabled
-    ? `Enabled (${state.remainingRecoveryCodes ?? 0} recovery code${state.remainingRecoveryCodes === 1 ? '' : 's'} remaining)`
-    : u.role === 'admin'
-      ? 'Required (not yet enrolled)'
-      : 'Not enrolled';
   const items = [
     ['Name', u.displayName],
     ['Email', u.email],
     ['Role', u.role],
-    ['TOTP MFA', mfaLabel],
+    ['Two-Factor Auth', formatMfaSummary(state)],
     ['Signing PIN', formatPinStatus(u)],
     ['Last sign-in', u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString() : 'Current session'],
   ];
@@ -92,7 +96,61 @@ function renderProfile(state) {
   }
 }
 
-function renderMfaSection(state) {
+const METHOD_DISPLAY = { email: 'Email 6-digit code', totp: 'Authenticator (TOTP)', passkey: 'Passkey' };
+
+function syncMethodSelect(selectEl, codeWrap, sendBtn, methods) {
+  if (!selectEl) return;
+  const usable = (methods || []).filter((m) => m !== 'passkey' || isWebAuthnSupported());
+  const list = usable.length ? usable : methods || [];
+  const prev = selectEl.value;
+  selectEl.replaceChildren();
+  for (const m of list) {
+    const opt = document.createElement('option');
+    opt.value = m;
+    opt.textContent = METHOD_DISPLAY[m] || m;
+    selectEl.append(opt);
+  }
+  if (prev && list.includes(prev)) selectEl.value = prev;
+  const cur = selectEl.value;
+  if (codeWrap) codeWrap.hidden = cur === 'passkey';
+  if (sendBtn) sendBtn.hidden = cur !== 'email';
+}
+
+function renderPasskeysList(passkeys, user) {
+  const wrap = $('passkeyList');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  if (!passkeys.length) return;
+  const canRemovePasskey =
+    user.mfaEmailEnabled || user.mfaTotpEnabled || passkeys.length > 1;
+  for (const pk of passkeys) {
+    const row = document.createElement('div');
+    row.className = 'passkey-item';
+    const info = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = pk.label || 'Passkey';
+    const meta = document.createElement('div');
+    meta.className = 'hint mono';
+    meta.style.margin = '2px 0 0';
+    meta.textContent = pk.lastUsedAt
+      ? `Last used ${new Date(pk.lastUsedAt).toLocaleString()}`
+      : `Added ${new Date(pk.createdAt).toLocaleDateString()}`;
+    info.append(title, meta);
+
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'secondary small';
+    rmBtn.textContent = 'Remove';
+    rmBtn.disabled = !canRemovePasskey;
+    if (!canRemovePasskey) rmBtn.title = 'Add Email 2FA or TOTP before removing your last passkey';
+    rmBtn.addEventListener('click', () => void handleRemovePasskey(pk.id));
+
+    row.append(info, rmBtn);
+    wrap.append(row);
+  }
+}
+
+function renderMfaSection(state, passkeys = []) {
   const u = state.user;
   const pill = $('mfaStatusPill');
   if (u.mfaEnabled) {
@@ -117,18 +175,57 @@ function renderMfaSection(state) {
       $('mfaPendingExpiresNote').hidden = false;
     }
     $('mfaAdminNotice').hidden = u.role !== 'admin';
-    $('mfaStartBtn').disabled = !state.mfaConfigured;
-    $('mfaStartPassword').disabled = !state.mfaConfigured;
   } else {
     const rem = Number(state.remainingRecoveryCodes ?? 0);
     $('recoveryCountText').textContent = `Unused recovery codes remaining: ${rem} of 8.`;
     $('mfaAdminLockNote').hidden = u.role !== 'admin';
     $('mfaDisableSection').hidden = u.role === 'admin';
-    $('mfaRegenBtn').disabled = !state.mfaConfigured;
+    syncMethodSelect($('regenMethodSelect'), $('regenCodeWrap'), $('regenSendEmailBtn'), u.mfaMethods);
+    syncMethodSelect($('disableMethodSelect'), $('disableCodeWrap'), $('disableSendEmailBtn'), u.mfaMethods);
+  }
+
+  // Email 2FA card
+  const emailActive = Boolean(u.mfaEmailEnabled);
+  const emailAvail = Boolean(state.email2faAvailable);
+  $('emailMfaPill').textContent = emailActive ? 'ENABLED' : emailAvail ? 'AVAILABLE' : 'UNAVAILABLE';
+  $('emailMfaPill').className = emailActive ? 'pill green' : 'pill';
+  $('emailMfaUnavailableNote').hidden = emailActive || emailAvail;
+  $('emailMfaStartForm').hidden = emailActive || !emailAvail;
+  $('emailMfaRemoveForm').hidden = !emailActive;
+  if (emailActive) {
+    const hasOther = Boolean(u.mfaTotpEnabled || u.mfaPasskeyEnabled);
+    $('emailMfaOnlyHint').hidden = hasOther;
+    $('emailMfaRemoveControls').hidden = !hasOther;
+  } else {
+    $('emailMfaConfirmForm').hidden = true;
+  }
+
+  // Passkey card
+  const pkCount = Number(u.mfaPasskeyCount ?? passkeys.length ?? 0);
+  $('passkeyMfaPill').textContent = pkCount > 0 ? `${pkCount} ACTIVE` : 'NOT SET';
+  $('passkeyMfaPill').className = pkCount > 0 ? 'pill green' : 'pill';
+  const pkSupported = isWebAuthnSupported();
+  $('passkeyUnsupportedNote').hidden = pkSupported;
+  $('passkeyAddBtn').disabled = !pkSupported;
+  renderPasskeysList(passkeys, u);
+
+  // TOTP card
+  const totpActive = Boolean(u.mfaTotpEnabled);
+  $('totpMfaPill').textContent = totpActive ? 'ENABLED' : 'NOT SET';
+  $('totpMfaPill').className = totpActive ? 'pill green' : 'pill';
+  $('totpEnrollBox').hidden = totpActive;
+  $('totpRemoveForm').hidden = !totpActive;
+  $('mfaStartBtn').disabled = !state.mfaConfigured;
+  $('mfaStartPassword').disabled = !state.mfaConfigured;
+  if (totpActive) {
+    const hasOther = Boolean(u.mfaEmailEnabled || u.mfaPasskeyEnabled);
+    $('totpOnlyHint').hidden = hasOther;
+    $('totpRemoveControls').hidden = !hasOther;
   }
 }
 
 function showRecoveryCodes(codes, user) {
+  if (!Array.isArray(codes) || !codes.length) return;
   latestRecoveryCodes = codes;
   const grid = $('recoveryCodesGrid');
   grid.replaceChildren();
@@ -152,8 +249,26 @@ function renderAgentOnboardSection(state) {
 }
 
 function showMsg(el, kind, text) {
+  if (!el) return;
   el.className = `status${kind ? ` show ${kind}` : ''}`;
-  el.textContent = text;
+  el.textContent = text || '';
+}
+
+async function refreshAccountUi({ recoveryCodes = null } = {}) {
+  authState = await fetchAuthState();
+  if (!authState?.user) return;
+  let passkeys = [];
+  if (authState.user.mfaPasskeyEnabled) {
+    try {
+      const pkRes = await authFetch('/api/auth/mfa/passkeys');
+      if (pkRes.ok) passkeys = (await pkRes.json()).passkeys || [];
+    } catch {}
+  }
+  renderNav(authState.user);
+  renderProfile(authState);
+  renderMfaSection(authState, passkeys);
+  renderAgentOnboardSection(authState);
+  if (recoveryCodes?.length) showRecoveryCodes(recoveryCodes, authState.user);
 }
 
 $('mfaEnrollSignOutBtn')?.addEventListener('click', () => void signOut());
@@ -170,10 +285,139 @@ $('recoveryContinueBtn')?.addEventListener('click', () => {
   updateRecoveryAckControls();
 });
 $('adminUnlockLink')?.addEventListener('click', (e) => {
-  if (!$('recoverySavedAck')?.checked) {
-    e.preventDefault();
+  if (!$('recoverySavedAck')?.checked) e.preventDefault();
+});
+
+$('emailMfaStartForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('emailMfaStartMsg'), '', '');
+  showMsg($('emailMfaConfirmMsg'), '', '');
+  const currentPassword = $('emailMfaStartPassword').value;
+  if (!currentPassword) return showMsg($('emailMfaStartMsg'), 'err', 'Enter your current password.');
+  $('emailMfaStartBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/auth/mfa/email/enroll/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('emailMfaStartMsg'), 'err', body.error || 'Could not send email verification code.');
+    $('emailMfaStartPassword').value = '';
+    $('emailMfaConfirmForm').hidden = false;
+    showMsg($('emailMfaStartMsg'), 'ok', `Sent 6-digit code to ${body.maskedEmail || authState?.user?.email}.`);
+    $('emailMfaConfirmCode').focus();
+  } catch (err) {
+    if (!err.authRequired) showMsg($('emailMfaStartMsg'), 'err', err.message);
+  } finally {
+    $('emailMfaStartBtn').disabled = false;
   }
 });
+
+$('emailMfaConfirmForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('emailMfaConfirmMsg'), '', '');
+  const code = $('emailMfaConfirmCode').value.trim();
+  if (!code) return showMsg($('emailMfaConfirmMsg'), 'err', 'Enter the 6-digit code from your email.');
+  $('emailMfaConfirmBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/auth/mfa/email/enroll/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('emailMfaConfirmMsg'), 'err', body.error || 'Could not verify code.');
+    $('emailMfaConfirmForm').reset();
+    showMsg($('emailMfaStartMsg'), '', '');
+    await refreshAccountUi({ recoveryCodes: body.recoveryCodes || null });
+  } catch (err) {
+    if (!err.authRequired) showMsg($('emailMfaConfirmMsg'), 'err', err.message);
+  } finally {
+    $('emailMfaConfirmBtn').disabled = false;
+  }
+});
+
+$('emailMfaRemoveForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('emailMfaRemoveMsg'), '', '');
+  const currentPassword = $('emailMfaRemovePassword').value;
+  if (!currentPassword) return showMsg($('emailMfaRemoveMsg'), 'err', 'Enter your current password.');
+  $('emailMfaRemoveBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/auth/mfa/email/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('emailMfaRemoveMsg'), 'err', body.error || 'Could not remove Email 2FA.');
+    $('emailMfaRemoveForm').reset();
+    await refreshAccountUi();
+  } catch (err) {
+    if (!err.authRequired) showMsg($('emailMfaRemoveMsg'), 'err', err.message);
+  } finally {
+    $('emailMfaRemoveBtn').disabled = false;
+  }
+});
+
+$('passkeyAddForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('passkeyMsg'), '', '');
+  const currentPassword = $('passkeyPassword').value;
+  const label = $('passkeyLabel').value.trim() || 'Passkey';
+  if (!currentPassword) return showMsg($('passkeyMsg'), 'err', 'Enter your current password.');
+  $('passkeyAddBtn').disabled = true;
+  try {
+    const optRes = await authFetch('/api/auth/mfa/passkey/register/options', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword }),
+    });
+    const optBody = await optRes.json().catch(() => ({}));
+    if (!optRes.ok || !optBody.options) {
+      return showMsg($('passkeyMsg'), 'err', optBody.error || 'Could not start passkey registration.');
+    }
+    const response = await createPasskeyCredential(optBody.options);
+    const verRes = await authFetch('/api/auth/mfa/passkey/register/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, response }),
+    });
+    const verBody = await verRes.json().catch(() => ({}));
+    if (!verRes.ok) return showMsg($('passkeyMsg'), 'err', verBody.error || 'Could not save passkey.');
+    $('passkeyAddForm').reset();
+    await refreshAccountUi({ recoveryCodes: verBody.recoveryCodes || null });
+    showMsg($('passkeyMsg'), 'ok', `Passkey "${verBody.passkey?.label || label}" registered.`);
+  } catch (err) {
+    if (!err.authRequired) showMsg($('passkeyMsg'), 'err', err?.message || 'Passkey registration cancelled or failed.');
+  } finally {
+    $('passkeyAddBtn').disabled = !isWebAuthnSupported();
+  }
+});
+
+async function handleRemovePasskey(passkeyId) {
+  showMsg($('passkeyMsg'), '', '');
+  const currentPassword = $('passkeyPassword').value;
+  if (!currentPassword) {
+    $('passkeyPassword').focus();
+    return showMsg($('passkeyMsg'), 'err', 'Enter your current password above before removing a passkey.');
+  }
+  try {
+    const res = await authFetch(`/api/auth/mfa/passkeys/${passkeyId}/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('passkeyMsg'), 'err', body.error || 'Could not remove passkey.');
+    $('passkeyPassword').value = '';
+    await refreshAccountUi();
+    showMsg($('passkeyMsg'), 'ok', 'Passkey removed.');
+  } catch (err) {
+    if (!err.authRequired) showMsg($('passkeyMsg'), 'err', err.message);
+  }
+}
 
 $('mfaStartForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -229,18 +473,34 @@ $('mfaConfirmForm').addEventListener('submit', async (e) => {
     if (!res.ok) return showMsg($('mfaConfirmMsg'), 'err', body.error || 'Could not verify code');
     $('mfaConfirmForm').reset();
     clearPendingMfaSetup();
-    authState = await fetchAuthState();
-    if (authState?.user) {
-      renderNav(authState.user);
-      renderProfile(authState);
-      renderMfaSection(authState);
-      renderAgentOnboardSection(authState);
-      showRecoveryCodes(body.recoveryCodes || [], authState.user);
-    }
+    await refreshAccountUi({ recoveryCodes: body.recoveryCodes || null });
   } catch (err) {
     if (!err.authRequired) showMsg($('mfaConfirmMsg'), 'err', err.message);
   } finally {
     $('mfaConfirmBtn').disabled = false;
+  }
+});
+
+$('totpRemoveForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('totpRemoveMsg'), '', '');
+  const currentPassword = $('totpRemovePassword').value;
+  if (!currentPassword) return showMsg($('totpRemoveMsg'), 'err', 'Enter your current password.');
+  $('totpRemoveBtn').disabled = true;
+  try {
+    const res = await authFetch('/api/auth/mfa/totp/remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('totpRemoveMsg'), 'err', body.error || 'Could not remove Authenticator app.');
+    $('totpRemoveForm').reset();
+    await refreshAccountUi();
+  } catch (err) {
+    if (!err.authRequired) showMsg($('totpRemoveMsg'), 'err', err.message);
+  } finally {
+    $('totpRemoveBtn').disabled = false;
   }
 });
 
@@ -262,34 +522,77 @@ $('dlRecoveryBtn').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 });
 
+$('regenMethodSelect')?.addEventListener('change', () => {
+  syncMethodSelect($('regenMethodSelect'), $('regenCodeWrap'), $('regenSendEmailBtn'), authState?.user?.mfaMethods);
+});
+$('disableMethodSelect')?.addEventListener('change', () => {
+  syncMethodSelect($('disableMethodSelect'), $('disableCodeWrap'), $('disableSendEmailBtn'), authState?.user?.mfaMethods);
+});
+
+async function sendActionEmail(msgEl, btnEl) {
+  showMsg(msgEl, '', '');
+  btnEl.disabled = true;
+  try {
+    const res = await authFetch('/api/auth/mfa/email/send-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg(msgEl, 'err', body.error || 'Could not send email code.');
+    showMsg(msgEl, 'ok', `Sent 6-digit confirmation code to ${body.maskedEmail || authState?.user?.email}.`);
+  } catch (err) {
+    if (!err.authRequired) showMsg(msgEl, 'err', err.message);
+  } finally {
+    btnEl.disabled = false;
+  }
+}
+
+$('regenSendEmailBtn')?.addEventListener('click', () => void sendActionEmail($('mfaRegenMsg'), $('regenSendEmailBtn')));
+$('disableSendEmailBtn')?.addEventListener('click', () => void sendActionEmail($('mfaDisableMsg'), $('disableSendEmailBtn')));
+
+async function obtainActionPasskeyAssertion() {
+  const optRes = await authFetch('/api/auth/mfa/passkey/challenge/options', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ purpose: 'action' }),
+  });
+  const optBody = await optRes.json().catch(() => ({}));
+  if (!optRes.ok || !optBody.options) {
+    throw new Error(optBody.error || 'Could not start passkey check.');
+  }
+  return getPasskeyAssertion(optBody.options);
+}
+
 $('mfaRegenForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   showMsg($('mfaRegenMsg'), '', '');
   const currentPassword = $('regenPassword').value;
+  const method = $('regenMethodSelect')?.value || 'totp';
   const code = $('regenCode').value.trim();
-  if (!currentPassword || !code) return showMsg($('mfaRegenMsg'), 'err', 'Enter your current password and 6-digit TOTP code.');
+  if (!currentPassword) return showMsg($('mfaRegenMsg'), 'err', 'Enter your current password.');
+  if (method !== 'passkey' && !code) return showMsg($('mfaRegenMsg'), 'err', 'Enter your 6-digit verification code.');
 
   $('mfaRegenBtn').disabled = true;
   try {
+    const payload = { currentPassword, method };
+    if (method === 'passkey') payload.passkeyResponse = await obtainActionPasskeyAssertion();
+    else payload.code = code;
+
     const res = await authFetch('/api/auth/mfa/recovery/regenerate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ currentPassword, code }),
+      body: JSON.stringify(payload),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return showMsg($('mfaRegenMsg'), 'err', body.error || 'Could not regenerate recovery codes');
     $('mfaRegenForm').reset();
-    authState = await fetchAuthState();
-    if (authState?.user) {
-      renderProfile(authState);
-      renderMfaSection(authState);
-      showRecoveryCodes(body.recoveryCodes || [], authState.user);
-    }
+    await refreshAccountUi({ recoveryCodes: body.recoveryCodes || [] });
     showMsg($('mfaRegenMsg'), 'ok', 'Generated 8 new recovery codes. Previous codes are now invalid.');
   } catch (err) {
     if (!err.authRequired) showMsg($('mfaRegenMsg'), 'err', err.message);
   } finally {
-    $('mfaRegenBtn').disabled = !authState?.mfaConfigured;
+    $('mfaRegenBtn').disabled = false;
   }
 });
 
@@ -297,15 +600,21 @@ $('mfaDisableForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   showMsg($('mfaDisableMsg'), '', '');
   const currentPassword = $('disablePassword').value;
+  const method = $('disableMethodSelect')?.value || 'totp';
   const code = $('disableCode').value.trim();
-  if (!currentPassword || !code) return showMsg($('mfaDisableMsg'), 'err', 'Enter your current password and 6-digit TOTP code.');
+  if (!currentPassword) return showMsg($('mfaDisableMsg'), 'err', 'Enter your current password.');
+  if (method !== 'passkey' && !code) return showMsg($('mfaDisableMsg'), 'err', 'Enter your 6-digit verification code.');
 
   $('mfaDisableBtn').disabled = true;
   try {
+    const payload = { currentPassword, method };
+    if (method === 'passkey') payload.passkeyResponse = await obtainActionPasskeyAssertion();
+    else payload.code = code;
+
     const res = await authFetch('/api/auth/mfa/disable', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ currentPassword, code }),
+      body: JSON.stringify(payload),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return showMsg($('mfaDisableMsg'), 'err', body.error || 'Could not disable MFA');
@@ -364,8 +673,7 @@ $('pinForm').addEventListener('submit', async (e) => {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return showMsg($('pinMsg'), 'err', body.error || 'Could not save signing PIN');
     $('pinForm').reset();
-    authState = await fetchAuthState();
-    if (authState?.user) renderProfile(authState);
+    await refreshAccountUi();
     showMsg($('pinMsg'), 'ok', 'Signing PIN saved.');
   } catch (err) {
     if (!err.authRequired) showMsg($('pinMsg'), 'err', err.message);
@@ -425,12 +733,9 @@ async function init() {
     redirectToLogin();
     return;
   }
-  renderNav(authState.user);
-  renderProfile(authState);
-  renderMfaSection(authState);
-  renderAgentOnboardSection(authState);
+  await refreshAccountUi();
 
-  if (!authState.user.mfaEnabled && authState.mfaEnrollmentPending && authState.mfaConfigured) {
+  if (!authState.user.mfaTotpEnabled && authState.mfaEnrollmentPending && authState.mfaConfigured) {
     try {
       const res = await authFetch('/api/auth/mfa/enroll/pending');
       if (res.ok) {

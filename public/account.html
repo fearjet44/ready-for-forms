@@ -27,8 +27,8 @@
       <section class="card" id="mfa">
         <div class="title-row" style="margin-bottom: 10px">
           <div>
-            <div class="micro">RFC 6238 Authenticator &amp; Recovery</div>
-            <h2 style="margin: 0">Two-Factor Authentication (TOTP)</h2>
+            <div class="micro">Email Code, Passkey &amp; Authenticator TOTP</div>
+            <h2 style="margin: 0">Two-Factor Authentication (2FA)</h2>
           </div>
           <span id="mfaStatusPill" class="pill">CHECKING</span>
         </div>
@@ -40,66 +40,188 @@
         <div id="mfaEnrollSection" hidden>
           <div id="mfaAccountContext" class="auth-meta-pill" hidden></div>
           <div id="mfaAdminNotice" class="warn-banner" hidden>
-            Administrator accounts must enroll an authenticator app (TOTP) and save their recovery codes before <code>/admin</code> unlocks.
+            Administrator accounts must enroll at least one two-factor method (Email code, Passkey, or Authenticator app) and save recovery codes before <code>/admin</code> unlocks.
           </div>
           <p class="hint" id="mfaPendingExpiresNote" hidden></p>
-          <p class="hint" style="margin-top: 12px">Confirm your current password to generate a new 160-bit authenticator secret and QR code.</p>
-          <form id="mfaStartForm" autocomplete="off" novalidate>
-            <div id="mfaPendingReplaceWarn" class="warn-banner" style="margin-bottom: 12px" hidden>
-              <div>An authenticator setup is already in progress. Generating a new QR code will invalidate any QR code you already scanned.</div>
-              <label class="check" style="margin-top: 8px">
-                <input id="mfaReplaceConfirm" type="checkbox" />
-                <span>Replace my pending authenticator setup with a new QR code</span>
-              </label>
-            </div>
-            <div class="fields">
-              <div class="field">
-                <label for="mfaStartPassword">Current password<span class="sr-only"> (for authenticator setup)</span></label>
-                <input id="mfaStartPassword" type="password" autocomplete="current-password" required />
-              </div>
-            </div>
-            <div class="actions" style="margin-top: 12px">
-              <button type="submit" id="mfaStartBtn">Set up authenticator app</button>
-            </div>
-            <div id="mfaStartMsg" class="status" role="status" aria-live="polite"></div>
-          </form>
-
-          <div class="auth-switch" id="mfaEscapeBar" style="justify-content: space-between; margin-top: 14px">
+          <div class="auth-switch" id="mfaEscapeBar" style="justify-content: space-between; margin-top: 10px; margin-bottom: 14px">
             <button type="button" class="link" id="mfaEnrollSignOutBtn">Sign out</button>
             <button type="button" class="link" id="mfaEnrollForgotBtn">Forgot your password? Sign out and reset it</button>
           </div>
+        </div>
 
-          <div id="mfaSetupBox" class="sign-block" hidden>
-            <div id="mfaResumeNote" class="hint" style="margin-top: 0; margin-bottom: 10px" hidden>
-              Resumed your pending authenticator setup. Enter the 6-digit code from your app to finish enabling MFA.
-            </div>
-            <div class="mfa-setup-grid">
-              <div class="qr-frame">
-                <img id="mfaQrImg" alt="Authenticator QR code" />
-              </div>
+        <div id="mfaMethodsGrid" class="mfa-methods-stack">
+          <!-- Method 1: Email 2FA -->
+          <div class="mfa-method-card" id="emailMfaCard">
+            <div class="mfa-method-head">
               <div>
-                <p class="hint" style="margin-top: 0">Scan this QR code with your authenticator app, then enter the 6-digit verification code below.</p>
-                <details id="mfaManualKeyDetails" style="margin-top: 8px">
-                  <summary class="hint" style="cursor: pointer">Can't scan? Show setup key</summary>
-                  <div class="token-row" style="margin-top: 8px">
-                    <code id="mfaSecretCode"></code>
-                    <button type="button" class="secondary small" id="mfaCopySecretBtn">Copy key</button>
+                <strong>Email Verification Codes (Default / Lowest Friction)</strong>
+                <div class="hint" style="margin: 2px 0 0">Send a single-use 6-digit code to your verified account email when signing in.</div>
+              </div>
+              <span id="emailMfaPill" class="pill">CHECKING</span>
+            </div>
+
+            <div id="emailMfaUnavailableNote" class="hint" style="margin-top: 10px" hidden>
+              Outbound email delivery is disabled on this server (dry-run or unconfigured), so Email 2FA is unavailable. Use a Passkey or Authenticator app below.
+            </div>
+
+            <form id="emailMfaStartForm" autocomplete="off" novalidate style="margin-top: 12px" hidden>
+              <div class="fields">
+                <div class="field">
+                  <label for="emailMfaStartPassword">Current password<span class="sr-only"> (to enable Email 2FA)</span></label>
+                  <input id="emailMfaStartPassword" type="password" autocomplete="current-password" required />
+                </div>
+              </div>
+              <div class="actions" style="margin-top: 10px">
+                <button type="submit" id="emailMfaStartBtn">Send verification code &amp; enable Email 2FA</button>
+              </div>
+              <div id="emailMfaStartMsg" class="status" role="status" aria-live="polite"></div>
+            </form>
+
+            <form id="emailMfaConfirmForm" autocomplete="off" novalidate style="margin-top: 12px" hidden>
+              <div class="fields">
+                <div class="field">
+                  <label for="emailMfaConfirmCode">6-digit email verification code</label>
+                  <input id="emailMfaConfirmCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+                </div>
+              </div>
+              <div class="actions" style="margin-top: 10px">
+                <button type="submit" id="emailMfaConfirmBtn">Verify &amp; activate Email 2FA</button>
+              </div>
+              <div id="emailMfaConfirmMsg" class="status" role="status" aria-live="polite"></div>
+            </form>
+
+            <form id="emailMfaRemoveForm" autocomplete="off" novalidate style="margin-top: 12px" hidden>
+              <p class="hint" id="emailMfaOnlyHint" hidden style="margin-top: 0">Add a Passkey or Authenticator app before removing Email 2FA.</p>
+              <div id="emailMfaRemoveControls" hidden>
+                <div class="fields">
+                  <div class="field">
+                    <label for="emailMfaRemovePassword">Current password<span class="sr-only"> (to remove Email 2FA)</span></label>
+                    <input id="emailMfaRemovePassword" type="password" autocomplete="current-password" required />
                   </div>
-                </details>
-                <form id="mfaConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
-                  <div class="fields">
-                    <div class="field">
-                      <label for="mfaConfirmCode">6-digit verification code<span class="sr-only"> (to verify authenticator setup)</span></label>
-                      <input id="mfaConfirmCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
-                    </div>
+                </div>
+                <div class="actions" style="margin-top: 10px">
+                  <button type="submit" class="secondary small" id="emailMfaRemoveBtn">Remove Email 2FA</button>
+                </div>
+              </div>
+              <div id="emailMfaRemoveMsg" class="status" role="status" aria-live="polite"></div>
+            </form>
+          </div>
+
+          <!-- Method 2: Passkeys -->
+          <div class="mfa-method-card" id="passkeyMfaCard">
+            <div class="mfa-method-head">
+              <div>
+                <strong>Passkeys (Face ID, Touch ID, Security Key)</strong>
+                <div class="hint" style="margin: 2px 0 0">One-tap phishing-resistant WebAuthn verification on the same device.</div>
+              </div>
+              <span id="passkeyMfaPill" class="pill">CHECKING</span>
+            </div>
+
+            <div id="passkeyUnsupportedNote" class="hint" style="margin-top: 10px" hidden>
+              Passkeys require a WebAuthn-capable browser over HTTPS or localhost.
+            </div>
+
+            <div id="passkeyList" style="margin-top: 10px"></div>
+
+            <form id="passkeyAddForm" autocomplete="off" novalidate style="margin-top: 12px">
+              <div class="fields">
+                <div class="field">
+                  <label for="passkeyLabel">Passkey label</label>
+                  <input id="passkeyLabel" type="text" maxlength="80" placeholder="MacBook Touch ID / iPhone" />
+                </div>
+                <div class="field">
+                  <label for="passkeyPassword">Current password<span class="sr-only"> (for passkey changes)</span></label>
+                  <input id="passkeyPassword" type="password" autocomplete="current-password" required />
+                </div>
+              </div>
+              <div class="actions" style="margin-top: 10px">
+                <button type="submit" id="passkeyAddBtn">Register passkey</button>
+              </div>
+              <div id="passkeyMsg" class="status" role="status" aria-live="polite"></div>
+            </form>
+          </div>
+
+          <!-- Method 3: Authenticator App (TOTP) -->
+          <div class="mfa-method-card" id="totpMfaCard">
+            <div class="mfa-method-head">
+              <div>
+                <strong>Authenticator App (TOTP)</strong>
+                <div class="hint" style="margin: 2px 0 0">RFC 6238 6-digit codes from 1Password, Apple Passwords, Authy, or Google Authenticator.</div>
+              </div>
+              <span id="totpMfaPill" class="pill">CHECKING</span>
+            </div>
+
+            <div id="totpEnrollBox" style="margin-top: 10px">
+              <p class="hint" style="margin-top: 0">Confirm your current password to generate a 160-bit authenticator secret and QR code.</p>
+              <form id="mfaStartForm" autocomplete="off" novalidate>
+                <div id="mfaPendingReplaceWarn" class="warn-banner" style="margin-bottom: 12px" hidden>
+                  <div>An authenticator setup is already in progress. Generating a new QR code will invalidate any QR code you already scanned.</div>
+                  <label class="check" style="margin-top: 8px">
+                    <input id="mfaReplaceConfirm" type="checkbox" />
+                    <span>Replace my pending authenticator setup with a new QR code</span>
+                  </label>
+                </div>
+                <div class="fields">
+                  <div class="field">
+                    <label for="mfaStartPassword">Current password<span class="sr-only"> (for authenticator setup)</span></label>
+                    <input id="mfaStartPassword" type="password" autocomplete="current-password" required />
                   </div>
-                  <div class="actions" style="margin-top: 12px">
-                    <button type="submit" id="mfaConfirmBtn">Verify &amp; enable MFA</button>
+                </div>
+                <div class="actions" style="margin-top: 12px">
+                  <button type="submit" id="mfaStartBtn">Set up authenticator app</button>
+                </div>
+                <div id="mfaStartMsg" class="status" role="status" aria-live="polite"></div>
+              </form>
+
+              <div id="mfaSetupBox" class="sign-block" hidden style="margin-top: 12px">
+                <div id="mfaResumeNote" class="hint" style="margin-top: 0; margin-bottom: 10px" hidden>
+                  Resumed your pending authenticator setup. Enter the 6-digit code from your app to finish enabling TOTP.
+                </div>
+                <div class="mfa-setup-grid">
+                  <div class="qr-frame">
+                    <img id="mfaQrImg" alt="Authenticator QR code" />
                   </div>
-                  <div id="mfaConfirmMsg" class="status" role="status" aria-live="polite"></div>
-                </form>
+                  <div>
+                    <p class="hint" style="margin-top: 0">Scan this QR code with your authenticator app, then enter the 6-digit verification code below.</p>
+                    <details id="mfaManualKeyDetails" style="margin-top: 8px">
+                      <summary class="hint" style="cursor: pointer">Can't scan? Show setup key</summary>
+                      <div class="token-row" style="margin-top: 8px">
+                        <code id="mfaSecretCode"></code>
+                        <button type="button" class="secondary small" id="mfaCopySecretBtn">Copy key</button>
+                      </div>
+                    </details>
+                    <form id="mfaConfirmForm" autocomplete="off" novalidate style="margin-top: 14px">
+                      <div class="fields">
+                        <div class="field">
+                          <label for="mfaConfirmCode">6-digit verification code<span class="sr-only"> (to verify authenticator setup)</span></label>
+                          <input id="mfaConfirmCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+                        </div>
+                      </div>
+                      <div class="actions" style="margin-top: 12px">
+                        <button type="submit" id="mfaConfirmBtn">Verify &amp; enable MFA</button>
+                      </div>
+                      <div id="mfaConfirmMsg" class="status" role="status" aria-live="polite"></div>
+                    </form>
+                  </div>
+                </div>
               </div>
             </div>
+
+            <form id="totpRemoveForm" autocomplete="off" novalidate style="margin-top: 12px" hidden>
+              <p class="hint" id="totpOnlyHint" hidden style="margin-top: 0">Add Email 2FA or a Passkey before removing your Authenticator app.</p>
+              <div id="totpRemoveControls" hidden>
+                <div class="fields">
+                  <div class="field">
+                    <label for="totpRemovePassword">Current password<span class="sr-only"> (to remove Authenticator app)</span></label>
+                    <input id="totpRemovePassword" type="password" autocomplete="current-password" required />
+                  </div>
+                </div>
+                <div class="actions" style="margin-top: 10px">
+                  <button type="submit" class="secondary small" id="totpRemoveBtn">Remove Authenticator app</button>
+                </div>
+              </div>
+              <div id="totpRemoveMsg" class="status" role="status" aria-live="polite"></div>
+            </form>
           </div>
         </div>
 
@@ -119,9 +241,9 @@
         </div>
 
         <div id="mfaManageSection" hidden>
-          <p class="hint" id="recoveryCountText"></p>
-          <h3 style="margin-top: 16px">Regenerate recovery codes</h3>
-          <p class="hint">Requires your current password and a fresh 6-digit authenticator code (recovery codes are not accepted here). Replaces all existing recovery codes.</p>
+          <p class="hint" id="recoveryCountText" style="margin-top: 16px"></p>
+          <h3 style="margin-top: 14px">Regenerate recovery codes</h3>
+          <p class="hint">Requires your current password and a live second-factor check (recovery codes are not accepted here). Replaces all existing recovery codes.</p>
           <form id="mfaRegenForm" autocomplete="off" novalidate>
             <div class="fields">
               <div class="field">
@@ -129,23 +251,28 @@
                 <input id="regenPassword" type="password" autocomplete="current-password" required />
               </div>
               <div class="field">
-                <label for="regenCode">6-digit authenticator code<span class="sr-only"> (to regenerate recovery codes)</span></label>
-                <input id="regenCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+                <label for="regenMethodSelect">Verification method</label>
+                <select id="regenMethodSelect"></select>
+              </div>
+              <div class="field" id="regenCodeWrap">
+                <label for="regenCode" id="regenCodeLabel">6-digit verification code<span class="sr-only"> (to regenerate recovery codes)</span></label>
+                <input id="regenCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" />
               </div>
             </div>
             <div class="actions" style="margin-top: 12px">
+              <button type="button" class="secondary" id="regenSendEmailBtn" hidden>Send email code</button>
               <button type="submit" id="mfaRegenBtn">Regenerate recovery codes</button>
             </div>
             <div id="mfaRegenMsg" class="status" role="status" aria-live="polite"></div>
           </form>
 
           <div id="mfaAdminLockNote" class="warn-banner" style="margin-top: 16px" hidden>
-            Administrator accounts cannot disable MFA from the web UI. For emergency recovery, run <code>npm run operator -- reset-mfa &lt;email&gt; "&lt;reason&gt;"</code> on the server.
+            Administrator accounts cannot disable 2FA from their own Account page. Another administrator can reset 2FA from <strong>Administration → Users</strong>, or run <code>npm run operator -- reset-mfa &lt;email&gt; "&lt;reason&gt;"</code> on the server.
           </div>
 
           <div id="mfaDisableSection" style="margin-top: 18px" hidden>
             <h3>Disable two-factor authentication</h3>
-            <p class="hint">Disabling MFA immediately revokes all active sessions and API tokens and requires signing in again.</p>
+            <p class="hint">Disabling MFA clears all enrolled methods, immediately revokes active sessions and API tokens, and requires signing in again.</p>
             <form id="mfaDisableForm" autocomplete="off" novalidate>
               <div class="fields">
                 <div class="field">
@@ -153,11 +280,16 @@
                   <input id="disablePassword" type="password" autocomplete="current-password" required />
                 </div>
                 <div class="field">
-                  <label for="disableCode">6-digit authenticator code<span class="sr-only"> (to disable MFA)</span></label>
-                  <input id="disableCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" required />
+                  <label for="disableMethodSelect">Verification method</label>
+                  <select id="disableMethodSelect"></select>
+                </div>
+                <div class="field" id="disableCodeWrap">
+                  <label for="disableCode" id="disableCodeLabel">6-digit verification code<span class="sr-only"> (to disable MFA)</span></label>
+                  <input id="disableCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="123456" />
                 </div>
               </div>
               <div class="actions" style="margin-top: 12px">
+                <button type="button" class="secondary" id="disableSendEmailBtn" hidden>Send email code</button>
                 <button type="submit" class="secondary" id="mfaDisableBtn">Disable MFA</button>
               </div>
               <div id="mfaDisableMsg" class="status" role="status" aria-live="polite"></div>

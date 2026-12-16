@@ -40,6 +40,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           ? { orgName: rawBranding.orgName, hasLogo: rawBranding.hasLogo, logoUrl: rawBranding.logoUrl }
           : { orgName: null, hasLogo: false, logoUrl: null };
         const mfaConfigured = authService.isMfaConfigured();
+        const email2faAvailable = authService.isEmailMfaAvailable(send);
         const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
         if (!auth) {
           const setupRequired = await authService.setupRequired();
@@ -50,6 +51,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             authenticated: false,
             setupRequired,
             mfaConfigured,
+            email2faAvailable,
             claimTokenRequired: await authService.isClaimTokenRequired(),
             selfRegistrationEnabled,
             selfRegistrationPinApplicable,
@@ -63,6 +65,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             mfaRequired: true,
             mfaVerified: false,
             mfaConfigured,
+            email2faAvailable,
             user: auth.user,
             branding,
           });
@@ -93,6 +96,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           user: auth.user,
           authType: auth.type,
           mfaConfigured,
+          email2faAvailable,
           mfaVerified,
           mfaEnrollmentRequired: auth.type === 'session' && auth.user.role === 'admin' && !(auth.user.mfaEnabled && mfaVerified),
           mfaEnrollmentPending,
@@ -118,10 +122,18 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             password: body.password,
             userAgent: req.headers['user-agent'],
             ipAddress: ip,
+            send,
+            logger,
           });
           return json(
             200,
-            { ok: true, user: out.user, mfaRequired: out.mfaRequired },
+            {
+              ok: true,
+              user: out.user,
+              mfaRequired: out.mfaRequired,
+              ...(out.mfaMethods ? { mfaMethods: out.mfaMethods } : {}),
+              ...(out.emailCodeSent !== undefined ? { emailCodeSent: out.emailCodeSent } : {}),
+            },
             { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
           );
         } catch (err) {
@@ -173,11 +185,65 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
         try {
           const out = await authService.verifyClaimToken(body?.claimToken);
+          return json(200, { ...out, email2faAvailable: authService.isEmailMfaAvailable(send) });
+        } catch (err) {
+          if (err.code === 'invalid_claim_token') {
+            limited('claimbad:' + ip, MAX_BAD_ATTEMPTS);
+            if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/claim-admin\/send-email-code$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const ipKey = 'claimemail:' + ip;
+        if (recentCount(ipKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        const cleanEmail = String(body?.email ?? '').trim().toLowerCase();
+        const emailKey = cleanEmail ? 'claimemailaddr:' + hashToken(cleanEmail) : null;
+        if (emailKey && recentCount(emailKey) >= MAX_RESET_EMAIL_REQUESTS) return throttled();
+        try {
+          const out = await authService.sendClaimEmailCode({
+            claimToken: body?.claimToken,
+            email: body?.email,
+            send,
+            logger,
+          });
+          limited(ipKey, MAX_BAD_ATTEMPTS);
+          if (emailKey) limited(emailKey, MAX_RESET_EMAIL_REQUESTS);
           return json(200, out);
         } catch (err) {
           if (err.code === 'invalid_claim_token') {
             limited('claimbad:' + ip, MAX_BAD_ATTEMPTS);
             if (recentCount('claimbad:' + ip) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/claim-admin\/verify-email-code$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const rlKey = 'claimemailbad:' + ip;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.verifyClaimEmailCode({
+            claimToken: body?.claimToken,
+            email: body?.email,
+            code: body?.code,
+          });
+          return json(200, out);
+        } catch (err) {
+          if (err.status === 401 || err.code === 'invalid_claim_token') {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
           }
           throw err;
         }
@@ -243,6 +309,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             password: body.password,
             pin: body.pin,
             claimToken: body.claimToken,
+            emailVerifiedProof: body.emailVerifiedProof,
             userAgent: req.headers['user-agent'],
             ipAddress: ip,
           });
@@ -253,6 +320,9 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
               user: out.user,
               mfaEnrollmentRequired: out.mfaEnrollmentRequired,
               mfaConfigured: authService.isMfaConfigured(),
+              email2faAvailable: authService.isEmailMfaAvailable(send),
+              ...(out.mfaMethod ? { mfaMethod: out.mfaMethod } : {}),
+              ...(out.recoveryCodes ? { recoveryCodes: out.recoveryCodes } : {}),
             },
             { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
           );
@@ -278,6 +348,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         try {
           const out = await authService.verifyMfaChallenge(auth.session, auth.user.id, {
             code: body.code,
+            method: body.method,
             userAgent: req.headers['user-agent'],
             ipAddress: ip,
           });
@@ -299,6 +370,267 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           throw err;
         }
       },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/email\/send$/,
+      async ({ ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
+        if (!auth || auth.type !== 'session') return json(401, { error: 'Sign in required', locked: true });
+        const rlKey = `mfaemailsend:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_RESET_EMAIL_REQUESTS) return throttled();
+        const out = await authService.sendEmailMfaCode(auth.user.id, { purpose: 'challenge', send, logger });
+        limited(rlKey, MAX_RESET_EMAIL_REQUESTS);
+        return json(200, out);
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/email\/send-action$/,
+      authedHuman(async ({ auth, ip }) => {
+        if (!(auth.user.mfaEnabled && auth.session.mfaVerified)) {
+          return json(403, { error: 'MFA verification required', code: 'mfa_required' });
+        }
+        const rlKey = `mfaemailact:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_RESET_EMAIL_REQUESTS) return throttled();
+        const out = await authService.sendEmailMfaCode(auth.user.id, { purpose: 'action', send, logger });
+        limited(rlKey, MAX_RESET_EMAIL_REQUESTS);
+        return json(200, out);
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/email\/enroll\/start$/,
+      authedHuman(async ({ auth, body, ip }) => {
+        const rlKey = `mfastartbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        const sendRlKey = `mfaemailenr:${ip}:${auth.user.id}`;
+        if (recentCount(sendRlKey) >= MAX_RESET_EMAIL_REQUESTS) return throttled();
+        try {
+          const out = await authService.startEmailMfaEnrollment(auth.session, auth.user.id, {
+            currentPassword: body?.currentPassword,
+            send,
+            logger,
+          });
+          limited(sendRlKey, MAX_RESET_EMAIL_REQUESTS);
+          return json(200, out);
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/email\/enroll\/confirm$/,
+      authedHuman(async ({ auth, body, ip, req }) => {
+        const rlKey = `mfaenrollbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.confirmEmailMfaEnrollment(auth.session, auth.user.id, {
+            code: body?.code,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          return json(
+            200,
+            {
+              ok: true,
+              user: out.user,
+              ...(out.recoveryCodes ? { recoveryCodes: out.recoveryCodes } : {}),
+            },
+            out.token ? { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) } : {},
+          );
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/email\/remove$/,
+      authedHuman(async ({ auth, body, ip }) => {
+        const rlKey = `mfarmbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const user = await authService.removeMfaMethod(auth.session, auth.user.id, {
+            method: 'email',
+            currentPassword: body?.currentPassword,
+          });
+          return json(200, { ok: true, user });
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/totp\/remove$/,
+      authedHuman(async ({ auth, body, ip }) => {
+        const rlKey = `mfarmbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const user = await authService.removeMfaMethod(auth.session, auth.user.id, {
+            method: 'totp',
+            currentPassword: body?.currentPassword,
+          });
+          return json(200, { ok: true, user });
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'GET',
+      /^\/api\/auth\/mfa\/passkeys$/,
+      authedHuman(async ({ auth }) => {
+        const passkeys = await authService.listPasskeys(auth.user.id);
+        return json(200, { passkeys });
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/passkey\/register\/options$/,
+      authedHuman(async ({ auth, body, ip, req }) => {
+        const rlKey = `mfastartbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.startPasskeyRegistration(auth.session, auth.user.id, {
+            currentPassword: body?.currentPassword,
+            req,
+          });
+          return json(200, out);
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/passkey\/register\/verify$/,
+      authedHuman(async ({ auth, body, ip, req }) => {
+        const rlKey = `mfaenrollbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.verifyPasskeyRegistration(auth.session, auth.user.id, {
+            response: body?.response ?? body,
+            label: body?.label,
+            req,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          return json(
+            200,
+            {
+              ok: true,
+              user: out.user,
+              passkey: out.passkey,
+              ...(out.recoveryCodes ? { recoveryCodes: out.recoveryCodes } : {}),
+            },
+            out.token ? { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) } : {},
+          );
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/passkey\/challenge\/options$/,
+      async ({ body, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
+        if (!auth || auth.type !== 'session') return json(401, { error: 'Sign in required', locked: true });
+        const purpose = body?.purpose === 'action' ? 'action' : 'authenticate';
+        if (purpose === 'action' && !auth.session.mfaVerified) {
+          return json(403, { error: 'MFA verification required', code: 'mfa_required' });
+        }
+        const out = await authService.startPasskeyChallenge(auth.session, auth.user.id, { purpose, req });
+        return json(200, out);
+      },
+    ],
+    [
+      'POST',
+      /^\/api\/auth\/mfa\/passkey\/challenge\/verify$/,
+      async ({ body, ip, req }) => {
+        if (!authService) return json(503, { error: 'Authentication requires a database' });
+        if (!hasCsrfHeader(req)) return json(403, { error: 'Missing X-R4F-CSRF header' });
+        const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
+        if (!auth || auth.type !== 'session') return json(401, { error: 'Sign in required', locked: true });
+        const rlKey = `mfabad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.verifyPasskeyChallenge(auth.session, auth.user.id, {
+            response: body?.response ?? body,
+            req,
+            userAgent: req.headers['user-agent'],
+            ipAddress: ip,
+          });
+          return json(
+            200,
+            {
+              ok: true,
+              user: out.user,
+              usedRecoveryCode: false,
+              remainingRecoveryCodes: out.remainingRecoveryCodes,
+            },
+            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+          );
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            return recentCount(rlKey) >= MAX_BAD_ATTEMPTS ? throttled() : json(401, { error: err.message, code: err.code });
+          }
+          throw err;
+        }
+      },
+    ],
+    [
+      'POST',
+      new RegExp(`^/api/auth/mfa/passkeys/${ID}/remove$`),
+      authedHuman(async ({ auth, body, ip }, [id]) => {
+        const rlKey = `mfarmbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const out = await authService.removePasskey(auth.session, auth.user.id, {
+            passkeyId: Number(id),
+            currentPassword: body?.currentPassword,
+          });
+          return json(200, { ok: true, user: out.user });
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
+      }),
     ],
     [
       'GET',
@@ -340,8 +672,12 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           });
           return json(
             200,
-            { ok: true, user: out.user, recoveryCodes: out.recoveryCodes },
-            { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) },
+            {
+              ok: true,
+              user: out.user,
+              ...(out.recoveryCodes ? { recoveryCodes: out.recoveryCodes } : {}),
+            },
+            out.token ? { 'Set-Cookie': sessionCookieHeader(req, config, out.token, out.maxAge) } : {},
           );
         } catch (err) {
           if (err.status === 401) {
@@ -355,14 +691,14 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
     [
       'POST',
       /^\/api\/auth\/mfa\/recovery\/regenerate$/,
-      authedHuman(async ({ auth, body, ip }) => {
+      authedHuman(async ({ auth, body, ip, req }) => {
         if (!(auth.user.mfaEnabled && auth.session.mfaVerified)) {
           return json(403, { error: 'MFA verification required', code: 'mfa_required' });
         }
         const rlKey = `mfaregenbad:${ip}:${auth.user.id}`;
         if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
         try {
-          const out = await authService.regenerateRecoveryCodes(auth.user.id, body);
+          const out = await authService.regenerateRecoveryCodes(auth.user.id, { ...body, req });
           return json(200, { ok: true, recoveryCodes: out.recoveryCodes });
         } catch (err) {
           if (err.status === 401) {
@@ -383,7 +719,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         const rlKey = `mfadisablebad:${ip}:${auth.user.id}`;
         if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
         try {
-          await authService.disableMfa(auth.user.id, body);
+          await authService.disableMfa(auth.user.id, { ...body, req });
           return json(200, { ok: true }, { 'Set-Cookie': sessionCookieHeader(req, config, '', 0) });
         } catch (err) {
           if (err.status === 401) {
@@ -480,6 +816,31 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
       adminHuman(async ({ auth, body }, [id]) => {
         const user = await authService.resetUserPin(Number(id), { pin: body.pin, actorUserId: auth.user.id });
         return json(200, { user });
+      }),
+    ],
+    [
+      'POST',
+      new RegExp(`^/api/admin/users/${ID}/reset-mfa$`),
+      adminHuman(async ({ auth, body, ip, req }, [id]) => {
+        const rlKey = `mfaresetbad:${ip}:${auth.user.id}`;
+        if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+        try {
+          const user = await authService.adminResetUserMfa(auth.session, auth.user.id, Number(id), {
+            currentPassword: body?.currentPassword,
+            reason: body?.reason,
+            method: body?.method,
+            code: body?.code,
+            passkeyResponse: body?.passkeyResponse,
+            req,
+          });
+          return json(200, { ok: true, user });
+        } catch (err) {
+          if (err.status === 401) {
+            limited(rlKey, MAX_BAD_ATTEMPTS);
+            if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();
+          }
+          throw err;
+        }
       }),
     ],
     [

@@ -188,3 +188,47 @@ export function formatInviteStatus(invite, nowMs = Date.now()) {
   }
   return { status: 'pending', label: 'Pending', kind: 'amber' };
 }
+
+/**
+ * Format enrolled 2FA methods for the Admin users table.
+ */
+export function formatUserMfaBadges(user) {
+  if (!user?.mfaEnabled) return [{ label: 'Not set', kind: 'amber' }];
+  const methods = Array.isArray(user.mfaMethods) && user.mfaMethods.length ? user.mfaMethods : ['totp'];
+  return methods.map((m) => ({
+    label: m === 'email' ? 'EMAIL' : m === 'passkey' ? 'PASSKEY' : 'TOTP',
+    kind: 'green',
+  }));
+}
+
+/**
+ * Validate admin-to-user web MFA reset modal inputs before POST /api/admin/users/:id/reset-mfa.
+ */
+export function validateAdminResetMfaInput({ reason, currentPassword, method, code } = {}) {
+  const cleanReason = String(reason ?? '').trim();
+  if (cleanReason.length < 10 || cleanReason.length > 300) {
+    return {
+      ok: false,
+      field: 'modalMfaReason',
+      message: 'Enter an audit reason between 10 and 300 characters.',
+    };
+  }
+  const rawPw = typeof currentPassword === 'string' ? currentPassword : '';
+  if (!rawPw) {
+    return { ok: false, field: 'modalActorPassword', message: 'Enter your current administrator password.' };
+  }
+  const cleanMethod = String(method || 'totp').trim().toLowerCase();
+  if (!['email', 'totp', 'passkey'].includes(cleanMethod)) {
+    return { ok: false, field: 'modalActorMfaMethod', message: 'Select a valid 2FA verification method.' };
+  }
+  if (cleanMethod !== 'passkey') {
+    const cleanCode = String(code ?? '')
+      .trim()
+      .replace(/[\s-]+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return { ok: false, field: 'modalActorMfaCode', message: 'Enter your 6-digit verification code.' };
+    }
+    return { ok: true, value: { reason: cleanReason, currentPassword: rawPw, method: cleanMethod, code: cleanCode } };
+  }
+  return { ok: true, value: { reason: cleanReason, currentPassword: rawPw, method: cleanMethod } };
+}

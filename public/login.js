@@ -6,6 +6,7 @@ import {
   validateRegisterInput,
 } from '/login-logic.js';
 import { mountThemeToggle } from '/theme.js';
+import { createPasskeyCredential, isWebAuthnSupported } from '/webauthn.js';
 
 mountThemeToggle();
 
@@ -25,13 +26,18 @@ const CLAIM_PROFILE_FIELDS = ['claimFullName', 'claimName', 'claimPin'];
 const wizard = {
   requiresCode: false,
   mfaConfigured: false,
-  step: 'creds', // 'code' | 'creds' | 'profile' | 'mfa'
+  email2faAvailable: false,
+  step: 'creds', // 'code' | 'emailVerify' | 'creds' | 'profile' | 'mfa'
   claimToken: '',
   email: '',
+  verifiedEmail: '',
+  emailVerifiedProof: '',
   password: '',
   fullName: '',
   displayName: '',
   displayNameEdited: false,
+  mfaMethod: 'email', // 'email' | 'passkey' | 'totp'
+  totpStarted: false,
   recoveryCodes: [],
   recoveryAckRequired: false,
 };
@@ -87,6 +93,10 @@ const STEP_TITLES = {
     title: 'Enter setup code',
     hint: 'Enter the one-time setup code from your welcome email to begin claiming this workspace.',
   },
+  emailVerify: {
+    title: 'Verify email for 2FA',
+    hint: 'Verify your administrator email now to automatically enable Email 2FA (recommended), or switch to an authenticator app or passkey.',
+  },
   creds: {
     title: 'Create administrator login',
     hint: 'Choose your administrator email and a strong password (10+ characters).',
@@ -97,13 +107,27 @@ const STEP_TITLES = {
   },
   mfa: {
     title: 'Secure with two-factor authentication',
-    hint: 'Enroll an authenticator app (TOTP) and save your recovery codes to unlock Administration.',
+    hint: 'Choose Email code (recommended), Passkey, or an authenticator app (TOTP), and save your recovery codes.',
   },
 };
 
+function getWizardStepOrder() {
+  const steps = [];
+  if (wizard.requiresCode) steps.push('code');
+  if (wizard.email2faAvailable) steps.push('emailVerify');
+  steps.push('creds', 'profile', 'mfa');
+  return steps;
+}
+
+function syncVerifiedEmailBadge() {
+  const cur = $('claimEmail')?.value.trim() || '';
+  const matches = Boolean(wizard.emailVerifiedProof && wizard.verifiedEmail && cur.toLowerCase() === wizard.verifiedEmail.toLowerCase());
+  if ($('claimEmailVerifiedBadge')) $('claimEmailVerifiedBadge').hidden = !matches;
+}
+
 function renderClaimWizardStep(step) {
   wizard.step = step;
-  const order = wizard.requiresCode ? ['code', 'creds', 'profile', 'mfa'] : ['creds', 'profile', 'mfa'];
+  const order = getWizardStepOrder();
   const idx = Math.max(0, order.indexOf(step));
   const total = order.length;
 
@@ -121,17 +145,22 @@ function renderClaimWizardStep(step) {
   $('claimWizardHint').textContent = meta.hint;
 
   $('claimStepCodeForm').hidden = step !== 'code';
+  if ($('claimStepEmailVerifyForm')) $('claimStepEmailVerifyForm').hidden = step !== 'emailVerify';
   $('claimStepCredsForm').hidden = step !== 'creds';
   $('claimStepProfileForm').hidden = step !== 'profile';
   $('claimStepMfa').hidden = step !== 'mfa';
-  $('claimCredsBackBtn').hidden = !wizard.requiresCode;
+  if ($('claimEmailVerifyBackBtn')) $('claimEmailVerifyBackBtn').hidden = !wizard.requiresCode;
+  $('claimCredsBackBtn').hidden = !(wizard.requiresCode || wizard.email2faAvailable);
   $('authMain')?.classList.toggle('wizard-wide', !$('claimWizard').hidden && step === 'mfa');
 
   showErr($('claimCodeMsg'), '');
+  showErr($('claimEmailVerifyMsg'), '');
   showErr($('claimCredsMsg'), '');
   showErr($('claimMsg'), '');
+  syncVerifiedEmailBadge();
 
   if (step === 'code') $('claimToken')?.focus?.();
+  else if (step === 'emailVerify') $('claimVerifyEmailInput')?.focus?.();
   else if (step === 'creds') $('claimEmail')?.focus?.();
   else if (step === 'profile') {
     $('claimProfileEmailPill').textContent = `Administrator account: ${wizard.email}`;
@@ -182,6 +211,7 @@ async function startClaimMfaEnrollment(password) {
       showMsg(msgEl, 'err', body.error || 'Could not start 2FA enrollment automatically. You can finish setup on Account.');
       return;
     }
+    wizard.totpStarted = true;
     $('claimMfaQrImg').src = body.qrDataUrl;
     $('claimMfaSecretCode').textContent = body.secret;
     if ($('claimMfaManualDetails')) $('claimMfaManualDetails').open = false;
@@ -193,18 +223,66 @@ async function startClaimMfaEnrollment(password) {
     $('claimMfaConfirmCode')?.focus?.();
   } catch {
     showMsg(msgEl, 'err', 'Network error starting 2FA enrollment. Open Account or refresh to retry.');
-  } finally {
-    // Never retain the plaintext password in memory longer than necessary.
-    wizard.password = '';
   }
 }
 
-for (const fieldId of [...REGISTER_FIELDS, ...CLAIM_CREDS_FIELDS, ...CLAIM_PROFILE_FIELDS, 'claimToken', 'forgotEmail']) {
+function selectClaimMfaMethod(method) {
+  wizard.mfaMethod = method;
+  const tabs = [
+    ['claimMfaTabEmail', 'email', wizard.email2faAvailable],
+    ['claimMfaTabPasskey', 'passkey', isWebAuthnSupported()],
+    ['claimMfaTabTotp', 'totp', wizard.mfaConfigured],
+  ];
+  for (const [id, m, visible] of tabs) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.hidden = !visible;
+    btn.setAttribute('aria-selected', String(m === method));
+    btn.classList.toggle('active', m === method);
+  }
+  if ($('claimMfaEmailBox')) $('claimMfaEmailBox').hidden = method !== 'email';
+  if ($('claimMfaPasskeyBox')) $('claimMfaPasskeyBox').hidden = method !== 'passkey';
+  if ($('claimMfaPendingBox')) $('claimMfaPendingBox').hidden = method !== 'totp' || !wizard.totpStarted;
+  if (method === 'totp' && !wizard.totpStarted && wizard.password && wizard.mfaConfigured) {
+    void startClaimMfaEnrollment(wizard.password);
+  }
+}
+
+function showClaimRecoveryCodes(codes) {
+  wizard.password = '';
+  $('claimMfaSetupSection').hidden = true;
+  if ($('claimMfaEscapeBar')) $('claimMfaEscapeBar').hidden = true;
+  const list = Array.isArray(codes) ? codes : [];
+  wizard.recoveryCodes = list;
+  const grid = $('claimRecoveryCodesGrid');
+  grid.replaceChildren();
+  for (const rc of list) {
+    const box = document.createElement('div');
+    box.className = 'recovery-code';
+    box.textContent = rc;
+    grid.append(box);
+  }
+  if ($('claimRecoverySavedAck')) $('claimRecoverySavedAck').checked = false;
+  $('claimRecoveryReveal').hidden = false;
+  updateClaimRecoveryAck();
+}
+
+for (const fieldId of [
+  ...REGISTER_FIELDS,
+  ...CLAIM_CREDS_FIELDS,
+  ...CLAIM_PROFILE_FIELDS,
+  'claimToken',
+  'claimVerifyEmailInput',
+  'claimEmailCode',
+  'forgotEmail',
+]) {
   const el = $(fieldId);
   if (!el) continue;
   el.addEventListener('input', () => clearFieldInvalid(fieldId));
   el.addEventListener('change', () => clearFieldInvalid(fieldId));
 }
+
+$('claimEmail')?.addEventListener('input', syncVerifiedEmailBadge);
 
 $('claimFullName')?.addEventListener('input', () => {
   if (!wizard.displayNameEdited) {
@@ -236,8 +314,23 @@ $('showLoginBtn').addEventListener('click', () => setMode('login'));
 $('showForgotBtn').addEventListener('click', () => setMode('forgot'));
 $('forgotBackBtn').addEventListener('click', () => setMode('login'));
 
-$('claimCredsBackBtn')?.addEventListener('click', () => renderClaimWizardStep('code'));
+$('claimEmailVerifyBackBtn')?.addEventListener('click', () => renderClaimWizardStep('code'));
+$('claimCredsBackBtn')?.addEventListener('click', () => {
+  if (wizard.email2faAvailable) renderClaimWizardStep('emailVerify');
+  else renderClaimWizardStep('code');
+});
 $('claimProfileBackBtn')?.addEventListener('click', () => renderClaimWizardStep('creds'));
+$('claimSkipEmailVerifyBtn')?.addEventListener('click', () => {
+  const typedEmail = $('claimVerifyEmailInput')?.value.trim();
+  if (typedEmail && $('claimEmail') && !$('claimEmail').value.trim()) {
+    $('claimEmail').value = typedEmail;
+  }
+  renderClaimWizardStep('creds');
+});
+
+$('claimMfaTabEmail')?.addEventListener('click', () => selectClaimMfaMethod('email'));
+$('claimMfaTabPasskey')?.addEventListener('click', () => selectClaimMfaMethod('passkey'));
+$('claimMfaTabTotp')?.addEventListener('click', () => selectClaimMfaMethod('totp'));
 
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -335,8 +428,13 @@ $('registerForm').addEventListener('submit', async (e) => {
 });
 
 function prefillClaimIdentity({ email = '', displayName = '' } = {}) {
-  if (email && $('claimEmail') && !$('claimEmail').value.trim()) {
-    $('claimEmail').value = email;
+  if (email) {
+    if ($('claimVerifyEmailInput') && !$('claimVerifyEmailInput').value.trim()) {
+      $('claimVerifyEmailInput').value = email;
+    }
+    if ($('claimEmail') && !$('claimEmail').value.trim()) {
+      $('claimEmail').value = email;
+    }
   }
   if (displayName) {
     if ($('claimFullName') && !$('claimFullName').value.trim()) {
@@ -347,6 +445,73 @@ function prefillClaimIdentity({ email = '', displayName = '' } = {}) {
     }
   }
 }
+
+$('claimSendEmailCodeBtn')?.addEventListener('click', async () => {
+  showErr($('claimEmailVerifyMsg'), '');
+  showMsg($('claimEmailSendStatus'), '', '');
+  clearFieldInvalid('claimVerifyEmailInput');
+  const email = $('claimVerifyEmailInput').value.trim();
+  if (!email) {
+    markFieldInvalid('claimVerifyEmailInput');
+    return showErr($('claimEmailVerifyMsg'), 'Enter your administrator email address.');
+  }
+  $('claimSendEmailCodeBtn').disabled = true;
+  try {
+    const res = await fetch('/api/auth/claim-admin/send-email-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: JSON.stringify({ claimToken: wizard.claimToken || undefined, email }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showErr($('claimEmailVerifyMsg'), body.error || 'Could not send verification code.');
+    $('claimEmailCodeWrap').hidden = false;
+    $('claimVerifyEmailCodeBtn').hidden = false;
+    showMsg($('claimEmailSendStatus'), 'ok', `6-digit code sent to ${body.maskedEmail || email}.`);
+    $('claimSendEmailCodeBtn').textContent = 'Resend 6-digit code';
+    $('claimEmailCode')?.focus?.();
+  } catch {
+    showErr($('claimEmailVerifyMsg'), 'Network error – check your connection and try again.');
+  } finally {
+    $('claimSendEmailCodeBtn').disabled = false;
+  }
+});
+
+$('claimStepEmailVerifyForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showErr($('claimEmailVerifyMsg'), '');
+  clearFieldInvalid('claimEmailCode');
+  const email = $('claimVerifyEmailInput').value.trim();
+  const code = $('claimEmailCode').value.trim();
+  if (!email) {
+    markFieldInvalid('claimVerifyEmailInput');
+    return showErr($('claimEmailVerifyMsg'), 'Enter your administrator email address.');
+  }
+  if (!code) {
+    markFieldInvalid('claimEmailCode');
+    return showErr($('claimEmailVerifyMsg'), 'Enter the 6-digit code sent to your email.');
+  }
+  $('claimVerifyEmailCodeBtn').disabled = true;
+  try {
+    const res = await fetch('/api/auth/claim-admin/verify-email-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: JSON.stringify({ claimToken: wizard.claimToken || undefined, email, code }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      markFieldInvalid('claimEmailCode');
+      return showErr($('claimEmailVerifyMsg'), body.error || 'Could not verify code.');
+    }
+    wizard.verifiedEmail = body.email || email;
+    wizard.emailVerifiedProof = body.emailVerifiedProof || '';
+    $('claimEmail').value = wizard.verifiedEmail;
+    renderClaimWizardStep('creds');
+  } catch {
+    showErr($('claimEmailVerifyMsg'), 'Network error – check your connection and try again.');
+  } finally {
+    $('claimVerifyEmailCodeBtn').disabled = false;
+  }
+});
 
 $('claimStepCodeForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -371,8 +536,9 @@ $('claimStepCodeForm').addEventListener('submit', async (e) => {
       return showErr($('claimCodeMsg'), body.error || 'Invalid or missing setup code.');
     }
     wizard.claimToken = code;
+    if (body.email2faAvailable !== undefined) wizard.email2faAvailable = Boolean(body.email2faAvailable);
     prefillClaimIdentity(body);
-    renderClaimWizardStep('creds');
+    renderClaimWizardStep(wizard.email2faAvailable ? 'emailVerify' : 'creds');
   } catch {
     showErr($('claimCodeMsg'), 'Network error – check your connection and try again.');
   } finally {
@@ -419,6 +585,9 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
 
   $('claimBtn').disabled = true;
   try {
+    const canUseEmailProof =
+      Boolean(wizard.emailVerifiedProof && wizard.verifiedEmail) &&
+      wizard.email.toLowerCase() === wizard.verifiedEmail.toLowerCase();
     const res = await fetch('/api/auth/claim-admin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
@@ -428,6 +597,7 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
         password: wizard.password,
         ...(check.value.pin ? { pin: check.value.pin } : {}),
         ...(wizard.claimToken ? { claimToken: wizard.claimToken } : {}),
+        ...(canUseEmailProof ? { emailVerifiedProof: wizard.emailVerifiedProof } : {}),
       }),
     });
     const body = await res.json().catch(() => ({}));
@@ -435,6 +605,10 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
       if (body.code === 'invalid_claim_token' && wizard.requiresCode) {
         renderClaimWizardStep('code');
         return showErr($('claimCodeMsg'), body.error || 'Invalid or missing setup code');
+      }
+      if (body.code === 'invalid_email_proof') {
+        wizard.emailVerifiedProof = '';
+        syncVerifiedEmailBadge();
       }
       return showErr($('claimMsg'), body.error || 'Could not claim administrator seat');
     }
@@ -447,14 +621,26 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
       name: wizard.fullName || wizard.displayName,
     });
 
+    if (body.mfaMethod === 'email' && Array.isArray(body.recoveryCodes)) {
+      $('claimCreatedBanner').textContent = `Account created for ${wizard.email} — Email 2FA is active ✓`;
+      renderClaimWizardStep('mfa');
+      $('claimNoMfaFinish').hidden = true;
+      showClaimRecoveryCodes(body.recoveryCodes);
+      return;
+    }
+
     $('claimCreatedBanner').textContent = `Account created for ${wizard.email}.`;
     renderClaimWizardStep('mfa');
 
     const mfaReady = Boolean(body.mfaConfigured ?? wizard.mfaConfigured);
-    if (mfaReady) {
+    const emailReady = Boolean(body.email2faAvailable ?? wizard.email2faAvailable);
+    wizard.mfaConfigured = mfaReady;
+    wizard.email2faAvailable = emailReady;
+    if (mfaReady || emailReady || isWebAuthnSupported()) {
       $('claimMfaSetupSection').hidden = false;
       $('claimNoMfaFinish').hidden = true;
-      await startClaimMfaEnrollment(wizard.password);
+      const defaultMethod = emailReady ? 'email' : mfaReady ? 'totp' : 'passkey';
+      selectClaimMfaMethod(defaultMethod);
     } else {
       wizard.password = '';
       $('claimMfaSetupSection').hidden = true;
@@ -469,6 +655,84 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
 
 $('claimMfaCopySecretBtn')?.addEventListener('click', () => {
   navigator.clipboard?.writeText($('claimMfaSecretCode').textContent || '').catch(() => {});
+});
+
+$('claimMfaEmailSendBtn')?.addEventListener('click', async () => {
+  showMsg($('claimMfaEnrollMsg'), '', '');
+  showMsg($('claimMfaEmailConfirmMsg'), '', '');
+  $('claimMfaEmailSendBtn').disabled = true;
+  try {
+    const res = await fetch('/api/auth/mfa/email/enroll/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: JSON.stringify({ currentPassword: wizard.password }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('claimMfaEnrollMsg'), 'err', body.error || 'Could not send Email 2FA code.');
+    $('claimMfaEmailConfirmForm').hidden = false;
+    showMsg($('claimMfaEnrollMsg'), 'ok', `Sent a 6-digit code to ${body.maskedEmail || wizard.email}.`);
+    $('claimMfaEmailConfirmCode')?.focus?.();
+  } catch {
+    showMsg($('claimMfaEnrollMsg'), 'err', 'Network error sending verification email.');
+  } finally {
+    $('claimMfaEmailSendBtn').disabled = false;
+  }
+});
+
+$('claimMfaEmailConfirmForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('claimMfaEmailConfirmMsg'), '', '');
+  const code = $('claimMfaEmailConfirmCode').value.trim();
+  if (!code) return showMsg($('claimMfaEmailConfirmMsg'), 'err', 'Enter the 6-digit code sent to your email.');
+  $('claimMfaEmailConfirmBtn').disabled = true;
+  try {
+    const res = await fetch('/api/auth/mfa/email/enroll/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: JSON.stringify({ code }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return showMsg($('claimMfaEmailConfirmMsg'), 'err', body.error || 'Could not verify email code.');
+    $('claimMfaEmailConfirmForm').reset();
+    showClaimRecoveryCodes(body.recoveryCodes);
+  } catch {
+    showMsg($('claimMfaEmailConfirmMsg'), 'err', 'Network error verifying code.');
+  } finally {
+    $('claimMfaEmailConfirmBtn').disabled = false;
+  }
+});
+
+$('claimMfaPasskeyForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showMsg($('claimMfaPasskeyMsg'), '', '');
+  $('claimMfaPasskeyBtn').disabled = true;
+  try {
+    const optRes = await fetch('/api/auth/mfa/passkey/register/options', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: JSON.stringify({ currentPassword: wizard.password }),
+    });
+    const optBody = await optRes.json().catch(() => ({}));
+    if (!optRes.ok || !optBody.options) {
+      return showMsg($('claimMfaPasskeyMsg'), 'err', optBody.error || 'Could not start passkey registration.');
+    }
+    const response = await createPasskeyCredential(optBody.options);
+    const verRes = await fetch('/api/auth/mfa/passkey/register/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...CSRF_HEADERS },
+      body: JSON.stringify({
+        label: $('claimMfaPasskeyLabel')?.value.trim() || 'Primary Passkey',
+        response,
+      }),
+    });
+    const verBody = await verRes.json().catch(() => ({}));
+    if (!verRes.ok) return showMsg($('claimMfaPasskeyMsg'), 'err', verBody.error || 'Could not register passkey.');
+    showClaimRecoveryCodes(verBody.recoveryCodes);
+  } catch (err) {
+    showMsg($('claimMfaPasskeyMsg'), 'err', err?.message || 'Passkey registration cancelled or failed.');
+  } finally {
+    $('claimMfaPasskeyBtn').disabled = false;
+  }
 });
 
 $('claimMfaConfirmForm')?.addEventListener('submit', async (e) => {
@@ -488,21 +752,7 @@ $('claimMfaConfirmForm')?.addEventListener('submit', async (e) => {
     if (!res.ok) return showMsg($('claimMfaConfirmMsg'), 'err', body.error || 'Could not verify code');
     $('claimMfaConfirmForm').reset();
     $('claimMfaPendingBox').hidden = true;
-    $('claimMfaEscapeBar').hidden = true;
-
-    const codes = Array.isArray(body.recoveryCodes) ? body.recoveryCodes : [];
-    wizard.recoveryCodes = codes;
-    const grid = $('claimRecoveryCodesGrid');
-    grid.replaceChildren();
-    for (const rc of codes) {
-      const box = document.createElement('div');
-      box.className = 'recovery-code';
-      box.textContent = rc;
-      grid.append(box);
-    }
-    if ($('claimRecoverySavedAck')) $('claimRecoverySavedAck').checked = false;
-    $('claimRecoveryReveal').hidden = false;
-    updateClaimRecoveryAck();
+    showClaimRecoveryCodes(body.recoveryCodes);
   } catch {
     showMsg($('claimMfaConfirmMsg'), 'err', 'Network error verifying 2FA code.');
   } finally {
@@ -561,6 +811,7 @@ async function init() {
     if (me.setupRequired) {
       wizard.requiresCode = Boolean(me.claimTokenRequired);
       wizard.mfaConfigured = Boolean(me.mfaConfigured);
+      wizard.email2faAvailable = Boolean(me.email2faAvailable);
       $('claimMfaWarn').hidden = Boolean(me.mfaConfigured);
       setMode('claim');
       if (claimParam) {
@@ -573,26 +824,27 @@ async function init() {
           const vBody = await vRes.json().catch(() => ({}));
           if (vRes.ok) {
             wizard.claimToken = claimParam;
+            if (vBody.email2faAvailable !== undefined) wizard.email2faAvailable = Boolean(vBody.email2faAvailable);
             prefillClaimIdentity(vBody);
-            renderClaimWizardStep('creds');
+            renderClaimWizardStep(wizard.email2faAvailable ? 'emailVerify' : 'creds');
             return;
           }
-          renderClaimWizardStep(wizard.requiresCode ? 'code' : 'creds');
+          renderClaimWizardStep(wizard.requiresCode ? 'code' : wizard.email2faAvailable ? 'emailVerify' : 'creds');
           showErr(
-            wizard.requiresCode ? $('claimCodeMsg') : $('claimCredsMsg'),
+            wizard.requiresCode ? $('claimCodeMsg') : wizard.email2faAvailable ? $('claimEmailVerifyMsg') : $('claimCredsMsg'),
             vBody.error || 'Setup link is invalid or has expired.',
           );
           return;
         } catch {
-          renderClaimWizardStep(wizard.requiresCode ? 'code' : 'creds');
+          renderClaimWizardStep(wizard.requiresCode ? 'code' : wizard.email2faAvailable ? 'emailVerify' : 'creds');
           showErr(
-            wizard.requiresCode ? $('claimCodeMsg') : $('claimCredsMsg'),
+            wizard.requiresCode ? $('claimCodeMsg') : wizard.email2faAvailable ? $('claimEmailVerifyMsg') : $('claimCredsMsg'),
             'Could not verify setup link – check your connection and try again.',
           );
           return;
         }
       }
-      renderClaimWizardStep(wizard.requiresCode ? 'code' : 'creds');
+      renderClaimWizardStep(wizard.requiresCode ? 'code' : wizard.email2faAvailable ? 'emailVerify' : 'creds');
       return;
     }
     if (params.get('mode') === 'forgot') {

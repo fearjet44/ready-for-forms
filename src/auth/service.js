@@ -20,14 +20,31 @@ import {
 } from './crypto.js';
 import {
   buildOtpauthUri,
+  CLAIM_PROOF_TTL_MINUTES,
   decryptMfaSecret,
+  EMAIL_OTP_TTL_MINUTES,
   encryptMfaSecret,
+  generateEmailOtpCode,
+  generateEmailOtpSalt,
   generateRecoveryCodes,
   generateTotpSecret,
+  hashEmailOtpCode,
   hashRecoveryCode,
+  maskEmailAddress,
+  normalizeEmailOtpCode,
   normalizeRecoveryCode,
+  verifyEmailOtpHash,
   verifyTotp,
 } from './mfa.js';
+import {
+  WEBAUTHN_CHALLENGE_TTL_MINUTES,
+  buildAuthenticationOptions,
+  buildRegistrationOptions,
+  generateWebAuthnChallenge,
+  resolveWebAuthnRp,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+} from './webauthn.js';
 import { qrToDataUrl } from './qr.js';
 
 export const SESSION_COOKIE = 'r4f_session';
@@ -59,6 +76,8 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
   };
   const isClaimTokenRequired = async () => Boolean(activeClaimToken) || Boolean(await repo.hasAnyAdminClaimToken());
   const isMfaConfigured = () => Boolean(config.auth?.mfaKey);
+  const isEmailMfaAvailable = (sendOverride = null) =>
+    Boolean(sendOverride || (!config.dryRun && (!config.missing || config.missing.length === 0)));
   const requireMfaKey = () => {
     if (!config.auth?.mfaKey) {
       throw httpError(503, 'MFA_KEY is not configured on the server', 'mfa_unconfigured');
@@ -127,7 +146,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     return { user, apiToken: token, scopes: token.scopes };
   }
 
-  async function login({ email, password, userAgent = null, ipAddress = null } = {}) {
+  async function login({ email, password, userAgent = null, ipAddress = null, send = null, logger = console } = {}) {
     const cleanEmail = String(email ?? '').trim();
     const user = cleanEmail ? await repo.getUserAuthByEmail(cleanEmail) : null;
     const ok = await verifyPassword(String(password ?? ''), user?.passwordHash || DUMMY_HASH);
@@ -145,7 +164,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
 
     const now = clock();
     if (user.mfaEnabled) {
-      requireMfaKey();
+      if (user.mfaTotpEnabled) requireMfaKey();
       const maxAge = Math.round(mfaPendingMinutes() * 60);
       const expiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
       const rawToken = generateSessionToken();
@@ -162,9 +181,18 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
         action: 'auth.login_mfa_pending',
         entityType: 'user',
         entityId: String(user.id),
-        details: { sessionId: session.id },
+        details: { sessionId: session.id, methods: user.mfaMethods },
       });
-      return { token: rawToken, maxAge, session, user, mfaRequired: true };
+      let emailCodeSent = false;
+      if (user.mfaEmailEnabled && !user.mfaTotpEnabled && !user.mfaPasskeyEnabled && isEmailMfaAvailable(send)) {
+        try {
+          await issueEmailMfaOtp({ userId: user.id, email: user.email, purpose: 'challenge', send, logger });
+          emailCodeSent = true;
+        } catch (err) {
+          logger?.warn?.(`2FA email challenge auto-send failed: ${err?.message || 'unknown error'}`);
+        }
+      }
+      return { token: rawToken, maxAge, session, user, mfaRequired: true, mfaMethods: user.mfaMethods, emailCodeSent };
     }
 
     const maxAge = Math.round(sessionHours() * 3600);
@@ -653,7 +681,136 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     return { ok: true };
   }
 
-  async function claimInitialAdmin({ email, displayName, password, pin, claimToken, userAgent = null, ipAddress = null } = {}) {
+  async function issueEmailMfaOtp({ userId = null, email, purpose, send = null, logger = console } = {}) {
+    const cleanEmail = String(email ?? '').trim();
+    if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
+    if (!isEmailMfaAvailable(send)) {
+      throw httpError(503, 'Email delivery is not configured on this server for email 2FA', 'mail_unconfigured');
+    }
+    const sender = send || sendMail;
+    const now = clock();
+    const nowIso = now.toISOString();
+    const expiresAt = new Date(now.getTime() + EMAIL_OTP_TTL_MINUTES * 60_000).toISOString();
+    const code = generateEmailOtpCode();
+    const salt = generateEmailOtpSalt();
+    const codeHash = hashEmailOtpCode(salt, purpose, cleanEmail, code);
+
+    await repo.createMfaEmailCode({
+      userId,
+      email: cleanEmail,
+      purpose,
+      codeHash,
+      salt,
+      expiresAt,
+      nowIso,
+    });
+
+    const subject =
+      purpose === 'claim_verify'
+        ? 'Your Ready 4 Forms setup verification code'
+        : purpose === 'enroll'
+          ? 'Confirm Email 2FA for Ready 4 Forms'
+          : 'Your Ready 4 Forms verification code';
+    const contextLine =
+      purpose === 'claim_verify'
+        ? 'Use this 6-digit code to verify your administrator email and activate Email 2FA during initial setup:'
+        : purpose === 'enroll'
+          ? 'Use this 6-digit code to enable Email 2FA on your Ready 4 Forms account:'
+          : purpose === 'action'
+            ? 'Use this 6-digit code to authorize your security action in Ready 4 Forms:'
+            : 'Use this 6-digit code to finish signing in to Ready 4 Forms:';
+    const text = [
+      contextLine,
+      '',
+      code,
+      '',
+      `This single-use code expires in ${EMAIL_OTP_TTL_MINUTES} minutes.`,
+      '',
+      'If you did not request this code, ignore this email and review your account security.',
+    ].join('\n');
+
+    try {
+      await sender(config, {
+        to: [cleanEmail],
+        subject,
+        text,
+        skipBcc: true,
+      });
+    } catch (err) {
+      logger?.warn?.(`email 2FA send failed (${purpose}): ${err?.message || 'unknown error'}`);
+      throw httpError(502, 'Could not send verification email right now; try again shortly', 'mail_send_failed');
+    }
+
+    return {
+      ok: true,
+      maskedEmail: maskEmailAddress(cleanEmail),
+      expiresInMinutes: EMAIL_OTP_TTL_MINUTES,
+      expiresAt,
+    };
+  }
+
+  async function verifyMfaEmailOtp({ userId = null, email = null, purpose, code, issueProof = false } = {}) {
+    const cleanDigits = normalizeEmailOtpCode(code);
+    if (!cleanDigits) {
+      throw httpError(401, 'Enter a valid 6-digit verification code', 'invalid_mfa_code');
+    }
+    const now = clock();
+    const nowIso = now.toISOString();
+    const row = await repo.getLatestActiveMfaEmailCode({ userId, email, purpose, nowIso });
+    if (!row) {
+      throw httpError(401, 'Verification code expired or not requested; request a new code', 'invalid_mfa_code');
+    }
+    const ok = verifyEmailOtpHash(row.codeHash, row.salt, purpose, row.email, cleanDigits);
+    if (!ok) {
+      const updated = await repo.incrementMfaEmailCodeAttempts(row.id, nowIso);
+      if (userId != null) {
+        await repo.appendAudit({
+          actorUserId: userId,
+          action: 'auth.mfa_failed',
+          entityType: 'user',
+          entityId: String(userId),
+          details: { method: 'email', purpose },
+        });
+      }
+      if (updated && updated.attempts >= updated.maxAttempts) {
+        throw httpError(401, 'Too many invalid code attempts; request a new verification code', 'email_code_locked');
+      }
+      throw httpError(401, 'Invalid 6-digit email verification code', 'invalid_mfa_code');
+    }
+    const rawProof = issueProof ? generateSessionToken() : null;
+    const proofSha256 = rawProof ? hashToken(rawProof) : null;
+    const proofExpiresAt = rawProof ? new Date(now.getTime() + CLAIM_PROOF_TTL_MINUTES * 60_000).toISOString() : null;
+    const consumed = await repo.consumeMfaEmailCode({ id: row.id, nowIso, proofSha256, proofExpiresAt });
+    if (!consumed) {
+      throw httpError(401, 'Verification code expired or already used; request a new code', 'invalid_mfa_code');
+    }
+    return { valid: true, emailCode: consumed, ...(rawProof ? { emailVerifiedProof: rawProof } : {}) };
+  }
+
+  async function sendClaimEmailCode({ claimToken, email, send = null, logger = console } = {}) {
+    await verifyClaimToken(claimToken);
+    const out = await issueEmailMfaOtp({ userId: null, email, purpose: 'claim_verify', send, logger });
+    return { ...out, email: String(email ?? '').trim() };
+  }
+
+  async function verifyClaimEmailCode({ claimToken, email, code } = {}) {
+    await verifyClaimToken(claimToken);
+    const cleanEmail = String(email ?? '').trim();
+    if (!EMAIL_RE.test(cleanEmail)) throw httpError(400, 'Enter a valid email address', 'invalid_email');
+    const out = await verifyMfaEmailOtp({ userId: null, email: cleanEmail, purpose: 'claim_verify', code, issueProof: true });
+    return { ok: true, email: cleanEmail, emailVerifiedProof: out.emailVerifiedProof };
+  }
+
+  async function claimInitialAdmin({
+    email,
+    displayName,
+    password,
+    pin,
+    claimToken,
+    emailVerifiedProof = null,
+    userAgent = null,
+    ipAddress = null,
+  } = {}) {
     const trimmed = String(claimToken ?? '').trim();
     const envMatches = Boolean(activeClaimToken && eq(trimmed, activeClaimToken));
     const dbRequired = await repo.hasAnyAdminClaimToken();
@@ -673,6 +830,10 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       if (!validatePin(pin)) throw httpError(400, 'Signing PIN must be 4–8 digits', 'invalid_pin');
       pinHash = await hashPin(pin);
     }
+    const cleanProof = typeof emailVerifiedProof === 'string' && emailVerifiedProof.trim() ? emailVerifiedProof.trim() : null;
+    const enableEmailMfa = Boolean(cleanProof);
+    const recoveryCodes = enableEmailMfa ? generateRecoveryCodes() : null;
+
     const passwordHash = await hashPassword(password);
     const nowIso = clock().toISOString();
     const user = await repo.claimInitialAdmin({
@@ -681,6 +842,9 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       passwordHash,
       pinHash,
       claimTokenSha256: requireDbToken ? hashToken(trimmed) : null,
+      enableEmailMfa,
+      hashRecoveryCodes: enableEmailMfa ? (uid) => recoveryCodes.map((c) => hashRecoveryCode(uid, c)) : null,
+      claimEmailProofSha256: enableEmailMfa ? hashToken(cleanProof) : null,
       nowIso,
     });
     activeClaimToken = '';
@@ -695,10 +859,17 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       expiresAt,
       userAgent: userAgent ? String(userAgent).slice(0, 200) : null,
       ipAddress: ipAddress ? String(ipAddress).slice(0, 64) : null,
-      mfaVerified: false,
+      mfaVerified: enableEmailMfa,
     });
     const updatedUser = await repo.updateUser(user.id, { lastLoginAt: now.toISOString() });
-    return { token: rawToken, maxAge, session, user: updatedUser, mfaEnrollmentRequired: true };
+    return {
+      token: rawToken,
+      maxAge,
+      session,
+      user: updatedUser,
+      mfaEnrollmentRequired: !enableEmailMfa,
+      ...(enableEmailMfa ? { mfaMethod: 'email', recoveryCodes } : {}),
+    };
   }
 
   async function getPendingMfaEnrollmentStatus(session) {
@@ -714,7 +885,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     const key = requireMfaKey();
     const user = await repo.getUserAuth(userId);
     if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
-    if (user.mfaEnabled) return { pending: false };
+    if (user.mfaTotpEnabled) return { pending: false };
     const pending = await repo.getSessionMfaPending(session.id);
     if (!pending?.mfaPending || !pending.mfaPendingExpires || new Date(pending.mfaPendingExpires).getTime() <= clock().getTime()) {
       return { pending: false };
@@ -738,7 +909,10 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     const key = requireMfaKey();
     const user = await repo.getUserAuth(userId);
     if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
-    if (user.mfaEnabled) throw httpError(409, 'MFA is already enrolled on this account', 'already_enrolled');
+    if (user.mfaTotpEnabled) throw httpError(409, 'Authenticator TOTP is already enrolled on this account', 'already_enrolled');
+    if (user.mfaEnabled && !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
     if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
       throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
     }
@@ -763,7 +937,11 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     const key = requireMfaKey();
     const user = await repo.getUserAuth(userId);
     if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
-    if (user.mfaEnabled) throw httpError(409, 'MFA is already enrolled on this account', 'already_enrolled');
+    if (user.mfaTotpEnabled) throw httpError(409, 'Authenticator TOTP is already enrolled on this account', 'already_enrolled');
+    const allowAdditional = Boolean(user.mfaEnabled);
+    if (allowAdditional && !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
 
     const pending = await repo.getSessionMfaPending(session.id);
     const now = clock();
@@ -776,12 +954,24 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       throw httpError(401, 'Invalid 6-digit authenticator code', 'invalid_mfa_code');
     }
 
+    const encryptedSecret = encryptMfaSecret(secret, user.id, key);
+    if (allowAdditional) {
+      const out = await repo.completeMfaEnrollment({
+        userId: user.id,
+        sessionId: session.id,
+        encryptedSecret,
+        counter: v.counter,
+        allowAdditional: true,
+      });
+      await repo.setSessionMfaPending(session.id, { encryptedSecret: null, expiresAt: null });
+      return { user: out.user, isFirstMfa: false };
+    }
+
     const recoveryCodes = generateRecoveryCodes();
     const recoveryCodeHashes = recoveryCodes.map((c) => hashRecoveryCode(user.id, c));
     const maxAge = Math.round(sessionHours() * 3600);
     const newExpiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
     const rawToken = generateSessionToken();
-    const encryptedSecret = encryptMfaSecret(secret, user.id, key);
     const out = await repo.completeMfaEnrollment({
       userId: user.id,
       sessionId: session.id,
@@ -793,13 +983,304 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       userAgent: userAgent ? String(userAgent).slice(0, 200) : null,
       ipAddress: ipAddress ? String(ipAddress).slice(0, 64) : null,
     });
-    return { token: rawToken, maxAge, user: out.user, session: out.session, recoveryCodes };
+    return { token: rawToken, maxAge, user: out.user, session: out.session, recoveryCodes, isFirstMfa: true };
   }
 
-  async function verifyMfaChallenge(session, userId, { code, userAgent = null, ipAddress = null } = {}) {
-    const key = requireMfaKey();
+  async function startEmailMfaEnrollment(session, userId, { currentPassword, send = null, logger = console } = {}) {
     const user = await repo.getUserAuth(userId);
-    if (!user || !user.active || !user.mfaSecret) {
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (user.mfaEmailEnabled) throw httpError(409, 'Email 2FA is already enabled on this account', 'already_enrolled');
+    if (user.mfaEnabled && !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+    if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
+      throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
+    }
+    return issueEmailMfaOtp({ userId: user.id, email: user.email, purpose: 'enroll', send, logger });
+  }
+
+  async function confirmEmailMfaEnrollment(session, userId, { code, userAgent = null, ipAddress = null } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (user.mfaEmailEnabled) throw httpError(409, 'Email 2FA is already enabled on this account', 'already_enrolled');
+    const isFirstMfa = !user.mfaEnabled;
+    if (!isFirstMfa && !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+
+    await verifyMfaEmailOtp({ userId: user.id, email: user.email, purpose: 'enroll', code });
+
+    if (!isFirstMfa) {
+      const out = await repo.enableEmailMfa({ userId: user.id, sessionId: session.id });
+      return { user: out.user, isFirstMfa: false };
+    }
+    const now = clock();
+    const recoveryCodes = generateRecoveryCodes();
+    const recoveryCodeHashes = recoveryCodes.map((c) => hashRecoveryCode(user.id, c));
+    const maxAge = Math.round(sessionHours() * 3600);
+    const newExpiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
+    const rawToken = generateSessionToken();
+    const out = await repo.enableEmailMfa({
+      userId: user.id,
+      sessionId: session.id,
+      recoveryCodeHashes,
+      newTokenSha256: hashToken(rawToken),
+      newExpiresAt,
+      userAgent: userAgent ? String(userAgent).slice(0, 200) : null,
+      ipAddress: ipAddress ? String(ipAddress).slice(0, 64) : null,
+    });
+    return { token: rawToken, maxAge, user: out.user, session: out.session, recoveryCodes, isFirstMfa: true };
+  }
+
+  async function sendEmailMfaCode(userId, { purpose = 'challenge', send = null, logger = console } = {}) {
+    if (purpose !== 'challenge' && purpose !== 'action' && purpose !== 'enroll') {
+      throw httpError(400, 'Invalid email code purpose', 'invalid_purpose');
+    }
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if ((purpose === 'challenge' || purpose === 'action') && !user.mfaEmailEnabled) {
+      throw httpError(400, 'Email 2FA is not enabled on this account', 'mfa_method_not_enabled');
+    }
+    return issueEmailMfaOtp({ userId: user.id, email: user.email, purpose, send, logger });
+  }
+
+  async function removeMfaMethod(session, userId, { method, currentPassword } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (!user.mfaEnabled || !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+    if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
+      throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
+    }
+    return repo.removeMfaMethod({ userId: user.id, method, actorUserId: user.id });
+  }
+
+  async function listPasskeys(userId) {
+    return repo.listUserPasskeys(userId);
+  }
+
+  async function startPasskeyRegistration(session, userId, { currentPassword, req } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (user.mfaEnabled && !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+    if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
+      throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
+    }
+    const now = clock();
+    const challenge = generateWebAuthnChallenge();
+    const expiresAt = new Date(now.getTime() + WEBAUTHN_CHALLENGE_TTL_MINUTES * 60_000).toISOString();
+    await repo.createWebAuthnChallenge({
+      userId: user.id,
+      sessionId: session.id,
+      purpose: 'register',
+      challenge,
+      expiresAt,
+      nowIso: now.toISOString(),
+    });
+    const rp = resolveWebAuthnRp(req, config);
+    const existingCredentials = await repo.listUserPasskeys(user.id);
+    return {
+      options: buildRegistrationOptions({ challenge, rp, user, existingCredentials }),
+      expiresAt,
+    };
+  }
+
+  function extractChallengeFromResponse(response) {
+    try {
+      const parsed = JSON.parse(Buffer.from(String(response?.response?.clientDataJSON || ''), 'base64url').toString('utf8'));
+      return typeof parsed?.challenge === 'string' ? parsed.challenge : '';
+    } catch {
+      return '';
+    }
+  }
+
+  async function verifyPasskeyRegistration(session, userId, { response, label = 'Passkey', req, userAgent = null, ipAddress = null } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    const isFirstMfa = !user.mfaEnabled;
+    if (!isFirstMfa && !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+    const now = clock();
+    const nowIso = now.toISOString();
+    const challengeStr = extractChallengeFromResponse(response);
+    const challengeRec = challengeStr
+      ? await repo.consumeWebAuthnChallenge({ userId: user.id, purpose: 'register', challenge: challengeStr, nowIso })
+      : null;
+    if (!challengeRec) {
+      throw httpError(401, 'Passkey registration challenge expired or invalid; start again', 'invalid_webauthn');
+    }
+
+    const rp = resolveWebAuthnRp(req, config);
+    const verified = verifyRegistrationResponse({
+      response,
+      expectedChallenge: challengeRec.challenge,
+      expectedOrigin: rp.origin,
+      expectedRpId: rp.rpId,
+    });
+
+    const cleanLabel = String(label || 'Passkey').trim().slice(0, 80) || 'Passkey';
+    if (!isFirstMfa) {
+      const out = await repo.createPasskey({
+        userId: user.id,
+        ...verified,
+        label: cleanLabel,
+        sessionId: session.id,
+      });
+      return { user: out.user, passkey: out.passkey, isFirstMfa: false };
+    }
+
+    const recoveryCodes = generateRecoveryCodes();
+    const recoveryCodeHashes = recoveryCodes.map((c) => hashRecoveryCode(user.id, c));
+    const maxAge = Math.round(sessionHours() * 3600);
+    const newExpiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
+    const rawToken = generateSessionToken();
+    const out = await repo.createPasskey({
+      userId: user.id,
+      ...verified,
+      label: cleanLabel,
+      sessionId: session.id,
+      recoveryCodeHashes,
+      newTokenSha256: hashToken(rawToken),
+      newExpiresAt,
+      userAgent: userAgent ? String(userAgent).slice(0, 200) : null,
+      ipAddress: ipAddress ? String(ipAddress).slice(0, 64) : null,
+    });
+    return { token: rawToken, maxAge, user: out.user, session: out.session, passkey: out.passkey, recoveryCodes, isFirstMfa: true };
+  }
+
+  async function startPasskeyChallenge(session, userId, { purpose = 'authenticate', req } = {}) {
+    if (purpose !== 'authenticate' && purpose !== 'action') {
+      throw httpError(400, 'Invalid passkey challenge purpose', 'invalid_purpose');
+    }
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    const credentials = await repo.listUserPasskeys(user.id);
+    if (!credentials.length) {
+      throw httpError(400, 'No passkeys are registered on this account', 'mfa_method_not_enabled');
+    }
+    const now = clock();
+    const challenge = generateWebAuthnChallenge();
+    const expiresAt = new Date(now.getTime() + WEBAUTHN_CHALLENGE_TTL_MINUTES * 60_000).toISOString();
+    await repo.createWebAuthnChallenge({
+      userId: user.id,
+      sessionId: session.id,
+      purpose,
+      challenge,
+      expiresAt,
+      nowIso: now.toISOString(),
+    });
+    const rp = resolveWebAuthnRp(req, config);
+    return {
+      options: buildAuthenticationOptions({ challenge, rpId: rp.rpId, credentials }),
+      expiresAt,
+    };
+  }
+
+  async function verifyPasskeyAssertionForUser(user, { purpose, response, req }) {
+    const nowIso = clock().toISOString();
+    const challengeStr = extractChallengeFromResponse(response);
+    const challengeRec = challengeStr
+      ? await repo.consumeWebAuthnChallenge({ userId: user.id, purpose, challenge: challengeStr, nowIso })
+      : null;
+    if (!challengeRec) {
+      await repo.appendAudit({
+        actorUserId: user.id,
+        action: 'auth.mfa_failed',
+        entityType: 'user',
+        entityId: String(user.id),
+        details: { method: 'passkey', purpose },
+      });
+      throw httpError(401, 'Passkey challenge expired or invalid; try again', 'invalid_webauthn');
+    }
+    const credId = String(response?.id || '');
+    const credential = credId ? await repo.getPasskeyByCredentialId(credId, user.id) : null;
+    if (!credential) {
+      await repo.appendAudit({
+        actorUserId: user.id,
+        action: 'auth.mfa_failed',
+        entityType: 'user',
+        entityId: String(user.id),
+        details: { method: 'passkey', reason: 'unknown_credential' },
+      });
+      throw httpError(401, 'Passkey not recognized for this account', 'invalid_webauthn');
+    }
+    const rp = resolveWebAuthnRp(req, config);
+    try {
+      const v = verifyAuthenticationResponse({
+        response,
+        credential,
+        expectedChallenge: challengeRec.challenge,
+        expectedOrigin: rp.origin,
+        expectedRpId: rp.rpId,
+      });
+      return { credential, newSignCount: v.newSignCount, nowIso };
+    } catch (err) {
+      await repo.appendAudit({
+        actorUserId: user.id,
+        action: 'auth.mfa_failed',
+        entityType: 'user',
+        entityId: String(user.id),
+        details: { method: 'passkey', reason: err.code || 'invalid_signature' },
+      });
+      throw err;
+    }
+  }
+
+  async function verifyPasskeyChallenge(session, userId, { response, req, userAgent = null, ipAddress = null } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active || !user.mfaPasskeyEnabled) {
+      throw httpError(400, 'No passkeys are registered on this account', 'mfa_not_enabled');
+    }
+    if (session.mfaVerified) {
+      throw httpError(409, 'Session is already MFA-verified', 'already_verified');
+    }
+    const { credential, newSignCount } = await verifyPasskeyAssertionForUser(user, { purpose: 'authenticate', response, req });
+    const now = clock();
+    const maxAge = Math.round(sessionHours() * 3600);
+    const newExpiresAt = new Date(now.getTime() + maxAge * 1000).toISOString();
+    const rawToken = generateSessionToken();
+    const rotated = await repo.rotateSessionMfaVerified({
+      sessionId: session.id,
+      userId: user.id,
+      newTokenSha256: hashToken(rawToken),
+      newExpiresAt,
+      userAgent: userAgent ? String(userAgent).slice(0, 200) : null,
+      ipAddress: ipAddress ? String(ipAddress).slice(0, 64) : null,
+      method: 'passkey',
+      passkeyId: credential.id,
+      passkeySignCount: newSignCount,
+      usedAt: now.toISOString(),
+      lastLoginAt: now.toISOString(),
+    });
+    return {
+      token: rawToken,
+      maxAge,
+      user: rotated.user,
+      session: rotated.session,
+      usedRecoveryCode: false,
+      remainingRecoveryCodes: rotated.remainingRecoveryCodes,
+    };
+  }
+
+  async function removePasskey(session, userId, { passkeyId, currentPassword } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
+    if (!user.mfaEnabled || !session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+    if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
+      throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
+    }
+    return repo.deletePasskey({ userId: user.id, passkeyId: Number(passkeyId), actorUserId: user.id });
+  }
+
+  async function verifyMfaChallenge(session, userId, { code, method = null, userAgent = null, ipAddress = null } = {}) {
+    const user = await repo.getUserAuth(userId);
+    if (!user || !user.active || !user.mfaEnabled) {
       throw httpError(400, 'MFA is not enabled on this account', 'mfa_not_enabled');
     }
     if (session.mfaVerified) {
@@ -822,7 +1303,28 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       lastLoginAt: now.toISOString(),
     };
 
-    if (/^\d{6}$/.test(cleanDigits)) {
+    const reqMethod = typeof method === 'string' && method.trim() ? method.trim().toLowerCase() : null;
+    if (reqMethod === 'email') {
+      if (!user.mfaEmailEnabled) {
+        throw httpError(400, 'Email 2FA is not enabled on this account', 'mfa_method_not_enabled');
+      }
+      await verifyMfaEmailOtp({ userId: user.id, email: user.email, purpose: 'challenge', code: rawCode });
+      const rotated = await repo.rotateSessionMfaVerified({ ...common, method: 'email' });
+      return {
+        token: rawToken,
+        maxAge,
+        user: rotated.user,
+        session: rotated.session,
+        usedRecoveryCode: false,
+        remainingRecoveryCodes: rotated.remainingRecoveryCodes,
+      };
+    }
+
+    if (reqMethod === 'totp') {
+      if (!user.mfaTotpEnabled) {
+        throw httpError(400, 'Authenticator TOTP is not enabled on this account', 'mfa_method_not_enabled');
+      }
+      const key = requireMfaKey();
       const secret = decryptMfaSecret(user.mfaSecret, user.id, key);
       const v = verifyTotp(secret, cleanDigits, { nowMs: now.getTime(), lastCounter: user.mfaCounter });
       if (!v.valid) {
@@ -835,7 +1337,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
         });
         throw httpError(401, 'Invalid authenticator code', 'invalid_mfa_code');
       }
-      const rotated = await repo.rotateSessionMfaVerified({ ...common, counter: v.counter });
+      const rotated = await repo.rotateSessionMfaVerified({ ...common, counter: v.counter, method: 'totp' });
       return {
         token: rawToken,
         maxAge,
@@ -846,12 +1348,54 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       };
     }
 
+    if (/^\d{6}$/.test(cleanDigits)) {
+      if (user.mfaTotpEnabled) {
+        const key = requireMfaKey();
+        const secret = decryptMfaSecret(user.mfaSecret, user.id, key);
+        const v = verifyTotp(secret, cleanDigits, { nowMs: now.getTime(), lastCounter: user.mfaCounter });
+        if (v.valid) {
+          const rotated = await repo.rotateSessionMfaVerified({ ...common, counter: v.counter, method: 'totp' });
+          return {
+            token: rawToken,
+            maxAge,
+            user: rotated.user,
+            session: rotated.session,
+            usedRecoveryCode: false,
+            remainingRecoveryCodes: rotated.remainingRecoveryCodes,
+          };
+        }
+        if (!user.mfaEmailEnabled) {
+          await repo.appendAudit({
+            actorUserId: user.id,
+            action: 'auth.mfa_failed',
+            entityType: 'user',
+            entityId: String(user.id),
+            details: { method: 'totp' },
+          });
+          throw httpError(401, 'Invalid authenticator code', 'invalid_mfa_code');
+        }
+      }
+      if (user.mfaEmailEnabled) {
+        await verifyMfaEmailOtp({ userId: user.id, email: user.email, purpose: 'challenge', code: cleanDigits });
+        const rotated = await repo.rotateSessionMfaVerified({ ...common, method: 'email' });
+        return {
+          token: rawToken,
+          maxAge,
+          user: rotated.user,
+          session: rotated.session,
+          usedRecoveryCode: false,
+          remainingRecoveryCodes: rotated.remainingRecoveryCodes,
+        };
+      }
+    }
+
     const recoveryCodeHash = normalizeRecoveryCode(rawCode) ? hashRecoveryCode(user.id, rawCode) : null;
     if (recoveryCodeHash) {
       try {
         const rotated = await repo.rotateSessionMfaVerified({
           ...common,
           recoveryCodeHash,
+          method: 'recovery',
           usedAt: now.toISOString(),
         });
         return {
@@ -883,63 +1427,125 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       entityId: String(user.id),
       details: { method: 'malformed' },
     });
-    throw httpError(401, 'Enter a 6-digit authenticator code or XXXXX-XXXXX recovery code', 'invalid_mfa_code');
+    throw httpError(401, 'Enter a 6-digit verification code or XXXXX-XXXXX recovery code', 'invalid_mfa_code');
   }
 
-  async function regenerateRecoveryCodes(userId, { currentPassword, code } = {}) {
-    const key = requireMfaKey();
+  async function verifyLiveMfaFactor(user, { method = null, code = null, passkeyResponse = null, req = null } = {}) {
+    if (!user?.mfaEnabled) throw httpError(400, 'MFA is not enabled on this account', 'mfa_not_enabled');
+    let chosen = typeof method === 'string' && method.trim() ? method.trim().toLowerCase() : null;
+    if (!chosen) {
+      if (passkeyResponse && user.mfaPasskeyEnabled) chosen = 'passkey';
+      else if (user.mfaTotpEnabled) chosen = 'totp';
+      else if (user.mfaEmailEnabled) chosen = 'email';
+      else chosen = user.mfaMethods?.[0] || null;
+    }
+    if (!chosen || !['email', 'totp', 'passkey'].includes(chosen)) {
+      throw httpError(400, 'Choose a valid 2FA verification method (email, totp, or passkey)', 'invalid_mfa_method');
+    }
+    if (!user.mfaMethods.includes(chosen)) {
+      throw httpError(400, `2FA method "${chosen}" is not enabled on your account`, 'mfa_method_not_enabled');
+    }
+
+    if (chosen === 'totp') {
+      const key = requireMfaKey();
+      const cleanDigits = String(code ?? '').trim().replace(/[\s-]+/g, '');
+      if (!/^\d{6}$/.test(cleanDigits)) {
+        throw httpError(401, 'Enter a valid 6-digit authenticator code (recovery codes are not accepted here)', 'invalid_mfa_code');
+      }
+      const secret = decryptMfaSecret(user.mfaSecret, user.id, key);
+      const v = verifyTotp(secret, cleanDigits, { nowMs: clock().getTime(), lastCounter: user.mfaCounter });
+      if (!v.valid) throw httpError(401, 'Invalid 6-digit authenticator code', 'invalid_mfa_code');
+      return { method: 'totp', counter: v.counter };
+    }
+
+    if (chosen === 'email') {
+      await verifyMfaEmailOtp({ userId: user.id, email: user.email, purpose: 'action', code });
+      return { method: 'email', counter: null };
+    }
+
+    const { credential, newSignCount, nowIso } = await verifyPasskeyAssertionForUser(user, {
+      purpose: 'action',
+      response: passkeyResponse,
+      req,
+    });
+    await repo.touchPasskeySignCount(credential.id, newSignCount, nowIso);
+    return { method: 'passkey', counter: null };
+  }
+
+  async function regenerateRecoveryCodes(userId, { currentPassword, method = null, code = null, passkeyResponse = null, req = null } = {}) {
     const user = await repo.getUserAuth(userId);
     if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
-    if (!user.mfaSecret) throw httpError(400, 'MFA is not enabled on this account', 'mfa_not_enabled');
+    if (!user.mfaEnabled) throw httpError(400, 'MFA is not enabled on this account', 'mfa_not_enabled');
     if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
       throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
     }
-    const cleanDigits = String(code ?? '').trim().replace(/[\s-]+/g, '');
-    if (!/^\d{6}$/.test(cleanDigits)) {
-      throw httpError(401, 'Enter a valid 6-digit authenticator code (recovery codes are not accepted here)', 'invalid_mfa_code');
-    }
-    const secret = decryptMfaSecret(user.mfaSecret, user.id, key);
-    const v = verifyTotp(secret, cleanDigits, { nowMs: clock().getTime(), lastCounter: user.mfaCounter });
-    if (!v.valid) {
-      throw httpError(401, 'Invalid 6-digit authenticator code', 'invalid_mfa_code');
-    }
+    const factor = await verifyLiveMfaFactor(user, { method, code, passkeyResponse, req });
     const recoveryCodes = generateRecoveryCodes();
     const recoveryCodeHashes = recoveryCodes.map((c) => hashRecoveryCode(user.id, c));
-    await repo.replaceRecoveryCodes({ userId: user.id, counter: v.counter, recoveryCodeHashes, actorUserId: user.id });
+    await repo.replaceRecoveryCodes({ userId: user.id, counter: factor.counter, recoveryCodeHashes, actorUserId: user.id });
     return { recoveryCodes };
   }
 
-  async function disableMfa(userId, { currentPassword, code } = {}) {
-    const key = requireMfaKey();
+  async function disableMfa(userId, { currentPassword, method = null, code = null, passkeyResponse = null, req = null } = {}) {
     const user = await repo.getUserAuth(userId);
     if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
     if (user.role === 'admin') {
       throw httpError(
         403,
-        'Administrators cannot disable MFA from the web UI; use the operator CLI for emergency recovery',
+        'Administrators cannot disable MFA from the web UI; have another administrator reset MFA or use the operator CLI for emergency recovery',
         'admin_mfa_required',
       );
     }
-    if (!user.mfaSecret) throw httpError(400, 'MFA is not enabled on this account', 'mfa_not_enabled');
+    if (!user.mfaEnabled) throw httpError(400, 'MFA is not enabled on this account', 'mfa_not_enabled');
     if (!user.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), user.passwordHash))) {
       throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
     }
-    const cleanDigits = String(code ?? '').trim().replace(/[\s-]+/g, '');
-    if (!/^\d{6}$/.test(cleanDigits)) {
-      throw httpError(401, 'Enter a valid 6-digit authenticator code', 'invalid_mfa_code');
-    }
-    const secret = decryptMfaSecret(user.mfaSecret, user.id, key);
-    const v = verifyTotp(secret, cleanDigits, { nowMs: clock().getTime(), lastCounter: user.mfaCounter });
-    if (!v.valid) {
-      throw httpError(401, 'Invalid 6-digit authenticator code', 'invalid_mfa_code');
-    }
+    const factor = await verifyLiveMfaFactor(user, { method, code, passkeyResponse, req });
     await repo.disableUserMfa({
       userId: user.id,
-      counter: v.counter,
+      counter: factor.counter,
       actorUserId: user.id,
       revokedAt: clock().toISOString(),
     });
     return { ok: true };
+  }
+
+  async function adminResetUserMfa(
+    session,
+    actorUserId,
+    targetUserId,
+    { currentPassword, reason, method = null, code = null, passkeyResponse = null, req = null } = {},
+  ) {
+    if (!session?.mfaVerified) {
+      throw httpError(403, 'MFA verification required', 'mfa_required');
+    }
+    if (Number(actorUserId) === Number(targetUserId)) {
+      throw httpError(403, 'Administrators cannot reset their own MFA from the web UI', 'cannot_self_reset_mfa');
+    }
+    const cleanReason = String(reason ?? '').trim();
+    if (cleanReason.length < 10 || cleanReason.length > 300) {
+      throw httpError(400, 'Enter a reset reason between 10 and 300 characters', 'invalid_reason');
+    }
+    const actor = await repo.getUserAuth(actorUserId);
+    if (!actor || !actor.active || actor.role !== 'admin') {
+      throw httpError(403, 'Forbidden', 'forbidden');
+    }
+    if (!actor.passwordHash || !(await verifyPassword(String(currentPassword ?? ''), actor.passwordHash))) {
+      throw httpError(401, 'Current password is incorrect', 'invalid_credentials');
+    }
+    const target = await repo.getUser(targetUserId);
+    if (!target) throw httpError(404, 'User not found', 'not_found');
+    if (!target.mfaEnabled) {
+      throw httpError(400, 'Target user does not have two-factor authentication enabled', 'mfa_not_enabled');
+    }
+    const factor = await verifyLiveMfaFactor(actor, { method, code, passkeyResponse, req });
+    return repo.adminResetUserMfa({
+      targetUserId: Number(targetUserId),
+      actorUserId: actor.id,
+      reason: cleanReason,
+      actorMfaMethod: factor.method,
+      revokedAt: clock().toISOString(),
+    });
   }
 
   async function getSelfRegistrationSettings() {
@@ -1071,6 +1677,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     setClaimToken,
     isClaimTokenRequired,
     isMfaConfigured,
+    isEmailMfaAvailable,
     login,
     logout,
     changePassword,
@@ -1088,6 +1695,8 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     unlockUserPin,
     resetUserPin,
     verifyClaimToken,
+    sendClaimEmailCode,
+    verifyClaimEmailCode,
     requestPasswordReset,
     confirmPasswordReset,
     claimInitialAdmin,
@@ -1095,9 +1704,20 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
     getPendingMfaEnrollment,
     startMfaEnrollment,
     confirmMfaEnrollment,
+    startEmailMfaEnrollment,
+    confirmEmailMfaEnrollment,
+    sendEmailMfaCode,
+    removeMfaMethod,
+    listPasskeys,
+    startPasskeyRegistration,
+    verifyPasskeyRegistration,
+    startPasskeyChallenge,
+    verifyPasskeyChallenge,
+    removePasskey,
     verifyMfaChallenge,
     regenerateRecoveryCodes,
     disableMfa,
+    adminResetUserMfa,
     getSelfRegistrationSettings,
     updateSelfRegistrationSettings,
     registerSelf,
