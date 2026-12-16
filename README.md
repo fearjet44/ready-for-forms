@@ -60,6 +60,7 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `PIN_LOCKOUT_MINUTES` | `15` | Duration of a signing PIN lockout (admins can unlock earlier on `/admin/`). |
 | `BATCH_PIN_MINUTES` | `60` | How long a verified batch signing PIN session remains unlocked before re-prompting. |
 | `MFA_KEY` | — | **Required for TOTP MFA & `/admin`:** 32-byte canonical base64 key (`openssl rand -base64 32`) used with AES-256-GCM + user-ID AAD to encrypt TOTP secrets at rest. Missing/invalid values fail closed (`503`). |
+| `R4F_PLAN` | — | Workspace plan: `solo`, `team`, or `demo`. `solo` makes two-factor authentication optional for administrators (the email code at first claim still verifies their email; 2FA can be turned on or off later from Account). Unset or any other value keeps 2FA required for administrators. |
 | `MFA_ISSUER` / `MFA_PENDING_MINUTES` | `Ready 4 Forms` / `10` | Issuer label in `otpauth://` URIs and expiry window (minutes) for pending MFA challenges/setups. |
 | `ADMIN_CLAIM_TOKEN` | — | Optional bootstrap guard for zero-user `/login.html` admin claim (`auto` prints a one-time startup token; or supply a shared secret). |
 | `SELF_REGISTRATION_ENABLED` | `false` | Optional self-service account registration on `/login.html` (can also be toggled at runtime by an admin on `/admin/`). |

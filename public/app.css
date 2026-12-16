@@ -1792,3 +1792,11 @@ body.queue-open.has-sidebar {
   flex-wrap: wrap;
   gap: 4px;
 }
+
+.fill-page-heading {
+  margin: 14px 0 8px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #5b6b80);
+}

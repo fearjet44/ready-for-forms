@@ -81,12 +81,13 @@ export function agentFormsRoutes({ config, repo = null, registry = null, auth = 
         if (sessionAuth.user.role !== 'admin') {
           return json(403, { error: 'Forbidden', code: 'forbidden' });
         }
-        if (!auth.isMfaConfigured()) {
+        const soloMfaOptional = Boolean(config.auth?.adminMfaOptional) && !sessionAuth.user.mfaEnabled;
+        if (!soloMfaOptional && !auth.isMfaConfigured()) {
           return json(503, { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' });
         }
-        if (!(sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified)) {
+        if (!soloMfaOptional && !(sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified)) {
           return json(403, {
-            error: 'Administrator accounts must enroll and verify TOTP MFA',
+            error: 'Administrator accounts must enroll and verify two-factor authentication (2FA)',
             code: 'mfa_enrollment_required',
           });
         }

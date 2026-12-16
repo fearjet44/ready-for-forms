@@ -22,6 +22,8 @@ const parseBool = (v, fallback) => {
   return fallback;
 };
 
+export const WORKSPACE_PLANS = Object.freeze(['solo', 'team', 'demo']);
+
 export function loadAuthConfig(env = process.env) {
   const cookieSecure = String(env.COOKIE_SECURE ?? '').trim();
   const rawMfaKey = String(env.MFA_KEY ?? '').trim();
@@ -37,6 +39,12 @@ export function loadAuthConfig(env = process.env) {
     mfaKey,
     mfaConfigured: mfaKey !== null,
     mfaKeyInvalid: Boolean(rawMfaKey && !mfaKey),
+    // Workspace subscription plan (solo | team | demo). Only 'solo' makes admin 2FA optional (#72).
+    // Unset or unknown values keep the default: administrators must enroll and verify 2FA.
+    plan: WORKSPACE_PLANS.includes(String(env.R4F_PLAN ?? '').trim().toLowerCase())
+      ? String(env.R4F_PLAN ?? '').trim().toLowerCase()
+      : null,
+    adminMfaOptional: String(env.R4F_PLAN ?? '').trim().toLowerCase() === 'solo',
     mfaIssuer: String(env.MFA_ISSUER || '').trim() || 'Ready 4 Forms',
     mfaPendingMinutes: positive(env.MFA_PENDING_MINUTES, 10),
     passwordResetMinutes: Math.min(Math.max(Math.floor(positive(env.PASSWORD_RESET_MINUTES, 30)), 5), 120),

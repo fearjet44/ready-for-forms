@@ -3,7 +3,9 @@ import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
 import { validateVoidSerialInput } from '/configure/configure-logic.js';
 import {
   canRetryJob,
+  adapterLabel,
   filterDestinationsForForm,
+  jobStatusLabel,
   jobStatusPillKind,
   summarizeDestinationTarget,
   validateDestinationInput,
@@ -1072,7 +1074,7 @@ function renderFormDeliveryDests(destinations) {
     actTd.append(testBtn);
     tr.append(
       cell(d.name),
-      cell(d.adapter, 'mono'),
+      cell(adapterLabel(d.adapter)),
       cell(d.scopeType === 'org' ? 'org-wide' : 'this form', 'mono'),
       cell(summarizeDestinationTarget(d), 'mono'),
       pillCell(d.enabled ? 'enabled' : 'disabled', d.enabled ? 'green' : ''),
@@ -1127,10 +1129,10 @@ function renderFormDeliveryJobs(jobs) {
       .join(' · ');
     tr.append(
       cell(`#${j.id}`, 'mono'),
-      cell(`${j.destinationName} (${j.adapter})`),
+      cell(`${j.destinationName} (${adapterLabel(j.adapter)})`),
       cell(target, 'mono'),
       cell(`${j.attempts}/${j.maxAttempts}`, 'mono'),
-      pillCell(j.status, jobStatusPillKind(j.status)),
+      pillCell(jobStatusLabel(j.status), jobStatusPillKind(j.status)),
       cell(details || '—'),
       actTd,
     );
@@ -1363,16 +1365,16 @@ async function init() {
       setMsg($('ctrlErr'), 'err', 'Administrator access is required for per-form controls.');
       return;
     }
-    if (!authState.mfaConfigured) {
+    if (!authState.mfaConfigured && !authState.adminMfaWaived) {
       setMsg($('ctrlErr'), 'err', 'MFA_KEY is not configured on the server; Form Controls stay locked until MFA is configured.');
       return;
     }
-    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+    if (!authState.adminMfaWaived && (authState.mfaEnrollmentRequired || !authState.mfaVerified)) {
       const errEl = $('ctrlErr');
       errEl.className = 'status show err';
       errEl.replaceChildren(
-        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing Form Controls. '),
-        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (email code, passkey, or authenticator app) before accessing Form Controls. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up 2FA on Account →' }),
       );
       return;
     }

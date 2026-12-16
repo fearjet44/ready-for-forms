@@ -8,6 +8,13 @@ import {
   validateVoidSerialInput,
 } from '/configure/configure-logic.js';
 
+/** Human label for a serial ledger status (#68). */
+function serialStatusLabel(status) {
+  if (status === 'issued') return 'Issued';
+  if (status === 'void') return 'Void';
+  return String(status || '—');
+}
+
 const $ = (id) => document.getElementById(id);
 
 const ALL_CONTROLS = [
@@ -181,7 +188,7 @@ function renderLedgerRows(serials) {
     tr.append(
       cell(s.formatted, 'mono'),
       cell(s.scope, 'mono'),
-      pillCell(s.status, s.status === 'issued' ? 'green' : 'red'),
+      pillCell(serialStatusLabel(s.status), s.status === 'issued' ? 'green' : 'red'),
       cell(s.issuedAt ? new Date(s.issuedAt).toLocaleString() : '—'),
       recTd,
       voidTd,
@@ -626,16 +633,16 @@ async function init() {
       setMsg($('cfgErr'), 'err', 'Administrator access is required for this page.');
       return;
     }
-    if (!authState.mfaConfigured) {
+    if (!authState.mfaConfigured && !authState.adminMfaWaived) {
       setMsg($('cfgErr'), 'err', 'MFA_KEY is not configured on the server; Org Configure stays locked until MFA is configured.');
       return;
     }
-    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+    if (!authState.adminMfaWaived && (authState.mfaEnrollmentRequired || !authState.mfaVerified)) {
       const errEl = $('cfgErr');
       errEl.className = 'status show err';
       errEl.replaceChildren(
-        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing org configuration. '),
-        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (email code, passkey, or authenticator app) before accessing org configuration. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up 2FA on Account →' }),
       );
       return;
     }

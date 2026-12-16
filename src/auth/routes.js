@@ -41,6 +41,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           : { orgName: null, hasLogo: false, logoUrl: null };
         const mfaConfigured = authService.isMfaConfigured();
         const email2faAvailable = authService.isEmailMfaAvailable(send);
+        const adminMfaOptional = Boolean(config.auth?.adminMfaOptional);
         const auth = await authService.authenticateRequest(req, { allowPendingMfa: true });
         if (!auth) {
           const setupRequired = await authService.setupRequired();
@@ -53,6 +54,8 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
             mfaConfigured,
             email2faAvailable,
             claimTokenRequired: await authService.isClaimTokenRequired(),
+            adminMfaOptional,
+            plan: config.auth?.plan ?? null,
             selfRegistrationEnabled,
             selfRegistrationPinApplicable,
             branding,
@@ -98,7 +101,16 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           mfaConfigured,
           email2faAvailable,
           mfaVerified,
-          mfaEnrollmentRequired: auth.type === 'session' && auth.user.role === 'admin' && !(auth.user.mfaEnabled && mfaVerified),
+          mfaEnrollmentRequired:
+            auth.type === 'session' &&
+            auth.user.role === 'admin' &&
+            !(auth.user.mfaEnabled && mfaVerified) &&
+            !(adminMfaOptional && !auth.user.mfaEnabled),
+          adminMfaOptional,
+          plan: config.auth?.plan ?? null,
+          // True when this admin session may use admin pages without 2FA (Solo plan, no 2FA enrolled).
+          adminMfaWaived:
+            adminMfaOptional && auth.type === 'session' && auth.user.role === 'admin' && !auth.user.mfaEnabled,
           mfaEnrollmentPending,
           mfaEnrollmentPendingExpiresAt,
           remainingRecoveryCodes,
@@ -319,6 +331,8 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
               ok: true,
               user: out.user,
               mfaEnrollmentRequired: out.mfaEnrollmentRequired,
+              adminMfaOptional: Boolean(out.adminMfaOptional),
+              ...(out.emailVerified ? { emailVerified: true } : {}),
               mfaConfigured: authService.isMfaConfigured(),
               email2faAvailable: authService.isEmailMfaAvailable(send),
               ...(out.mfaMethod ? { mfaMethod: out.mfaMethod } : {}),
@@ -878,12 +892,13 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
           }
         } else {
           if (auth.user.role !== 'admin') return json(403, { error: 'Forbidden' });
-          if (!authService.isMfaConfigured()) {
+          const soloMfaOptional = Boolean(config.auth?.adminMfaOptional) && !auth.user.mfaEnabled;
+          if (!soloMfaOptional && !authService.isMfaConfigured()) {
             return json(503, { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' });
           }
-          if (!(auth.user.mfaEnabled && auth.session?.mfaVerified)) {
+          if (!soloMfaOptional && !(auth.user.mfaEnabled && auth.session?.mfaVerified)) {
             return json(403, {
-              error: 'Administrator accounts must enroll and verify TOTP MFA before accessing admin controls',
+              error: 'Administrator accounts must enroll and verify two-factor authentication (2FA) before accessing admin controls',
               code: 'mfa_enrollment_required',
               mfaEnrollmentRequired: true,
             });

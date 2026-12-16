@@ -109,7 +109,7 @@
           No user accounts exist yet. Complete these quick steps to set up your administrator account and secure two-factor authentication.
         </p>
         <div id="claimMfaWarn" class="warn-banner" hidden>
-          <code>MFA_KEY</code> is not configured on the server yet. You can claim the admin seat now, and <code>/admin</code> will unlock once <code>MFA_KEY</code> is configured and you enroll TOTP MFA.
+          <code>MFA_KEY</code> is not configured on the server yet. You can claim the admin seat now, and <code>/admin</code> will unlock once <code>MFA_KEY</code> is configured and you set up two-factor authentication.
         </div>
 
         <!-- Step 1: One-time setup code (only shown when server requires a claim token) -->
@@ -403,6 +403,11 @@
 
           <div id="claimNoMfaFinish" style="margin-top: 14px" hidden>
             <a class="button-link" href="/">Continue to Workspace →</a>
+          </div>
+
+          <div id="claimSoloSkipBox" class="auth-switch" style="margin-top: 14px" hidden>
+            <span class="hint">Two-factor authentication is optional on Solo plans. You can turn it on later from Account.</span>
+            <a class="button-link" id="claimSoloSkipLink" href="/">Skip for now →</a>
           </div>
         </div>
       </section>

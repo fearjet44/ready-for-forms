@@ -1,6 +1,19 @@
 import { interpolate, normalizeValues, safeFilename } from './values.js';
 import { fillPdf } from '../pdf/fill.js';
 
+/**
+ * Drop a separator left dangling when a placeholder (usually {serial}) renders empty,
+ * e.g. "Multi Page Agreement 1216 - " -> "Multi Page Agreement 1216" (#71).
+ */
+export function tidySubject(subject, fallback = '') {
+  const cleaned = String(subject ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/(\s*[-:|])+\s*$/, '')
+    .replace(/^\s*[-:|]\s*/, '')
+    .trim();
+  return cleaned || String(fallback || '').trim() || String(subject ?? '').trim();
+}
+
 /** Default handler: form.json-driven validation, fill, and email/filename templates. */
 export default {
   validate(form, values) {
@@ -17,7 +30,7 @@ export default {
   message(form, data) {
     const { def } = form;
     return {
-      subject: interpolate(def.email?.subject || def.title, data),
+      subject: tidySubject(interpolate(def.email?.subject || def.title, data), def.title),
       text: interpolate(def.email?.body || `Attached: ${def.title}`, data),
       filename: safeFilename(interpolate(def.email?.filename || def.id, data)),
     };

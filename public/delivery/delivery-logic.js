@@ -19,6 +19,31 @@ export function jobStatusPillKind(status) {
   return '';
 }
 
+const JOB_STATUS_LABELS = Object.freeze({
+  pending: 'Pending',
+  processing: 'Processing',
+  succeeded: 'Succeeded',
+  failed: 'Failed (will retry)',
+  dead: 'Dead (gave up)',
+});
+
+const ADAPTER_LABELS = Object.freeze({
+  email: 'Email',
+  webhook: 'Signed Webhook',
+  s3: 'S3-Compatible Storage',
+  dropbox: 'Dropbox',
+});
+
+/** Human label for a delivery job status; unknown values pass through unchanged. */
+export function jobStatusLabel(status) {
+  return JOB_STATUS_LABELS[status] || String(status || '—');
+}
+
+/** Human label for a delivery adapter; unknown values pass through unchanged. */
+export function adapterLabel(adapter) {
+  return ADAPTER_LABELS[adapter] || String(adapter || '—');
+}
+
 export function canRetryJob(job) {
   return Boolean(job && (job.status === 'failed' || job.status === 'dead'));
 }

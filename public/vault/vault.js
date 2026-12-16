@@ -518,16 +518,16 @@ async function init() {
       setMsg($('vaultErr'), 'err', 'Administrator access is required for the Forms Vault.');
       return;
     }
-    if (!authState.mfaConfigured) {
+    if (!authState.mfaConfigured && !authState.adminMfaWaived) {
       setMsg($('vaultErr'), 'err', 'MFA_KEY is not configured on the server; Forms Vault stays locked until MFA is configured.');
       return;
     }
-    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+    if (!authState.adminMfaWaived && (authState.mfaEnrollmentRequired || !authState.mfaVerified)) {
       const errEl = $('vaultErr');
       errEl.className = 'status show err';
       errEl.replaceChildren(
-        document.createTextNode('Administrator accounts must enroll two-factor authentication (TOTP) before accessing the Forms Vault. '),
-        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up TOTP MFA on Account →' }),
+        document.createTextNode('Administrator accounts must enroll two-factor authentication (email code, passkey, or authenticator app) before accessing the Forms Vault. '),
+        Object.assign(document.createElement('a'), { href: '/account.html#mfa', textContent: 'Set up 2FA on Account →' }),
       );
       return;
     }

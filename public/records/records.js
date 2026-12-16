@@ -256,7 +256,7 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
       : []),
     ['Signer', record.signerName || '—'],
     ['Signed at', record.signedAt ? new Date(record.signedAt).toLocaleString() : '—'],
-    ['PDF SHA-256', record.pdfSha256 || '—'],
+    ['PDF SHA-256 (downloaded file)', record.pdfSha256 || '—'],
     ['Signature SHA-256', record.signatureSha256 || '—'],
     ['PDF retained', record.hasPdf ? 'Yes (immutable)' : 'No (retainPdf=false)'],
     ['Intent', record.signatureIntent || '—'],
@@ -264,14 +264,14 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
   for (const [label, value] of pairs) {
     const box = document.createElement('div');
     box.className =
-      label === 'Intent' || label === 'PDF SHA-256' || label === 'Signature SHA-256' || label === 'Void reason'
+      label === 'Intent' || label.startsWith('PDF SHA-256') || label === 'Signature SHA-256' || label === 'Void reason'
         ? 'field full'
         : 'field';
     const lbl = document.createElement('label');
     lbl.textContent = label;
     const val = document.createElement('div');
     val.className =
-      label === 'PDF SHA-256' ||
+      label.startsWith('PDF SHA-256') ||
       label === 'Signature SHA-256' ||
       label === 'Serial' ||
       label === 'Tail' ||

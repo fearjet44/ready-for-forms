@@ -6,9 +6,9 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Build the plain-text welcome email for first-boot administrator setup.
- * Mentions the required authenticator app (TOTP) up front and matches the claim page's PIN wording.
+ * Explains two-factor setup (email code by default, or a passkey / authenticator app) and matches the claim page's PIN wording.
  */
-export function buildWelcomeEmail({ recipientName = '', claimUrl, ttlHours = 72, expiresAt }) {
+export function buildWelcomeEmail({ recipientName = '', claimUrl, ttlHours = 72, expiresAt, mfaOptional = false }) {
   const cleanName = String(recipientName ?? '').trim();
   const greeting = cleanName ? `Hi ${cleanName},` : 'Hello,';
   return [
@@ -22,7 +22,12 @@ export function buildWelcomeEmail({ recipientName = '', claimUrl, ttlHours = 72,
     'What to expect during setup:',
     '- Email and password: Choose your administrator sign-in email and a strong password (at least 10 characters).',
     '- Name and signing PIN: Enter your name and an optional 4–8 digit signing PIN (can be set later on your Account page, required before signing PIN-protected forms).',
-    '- Authenticator app required (2FA): During setup, you will be required to enroll an authenticator app (TOTP, such as Apple Passwords, 1Password, Google Authenticator, or Authy) and save your recovery codes to unlock Administration.',
+    mfaOptional
+      ? '- Verify your email: During setup, you will confirm your email address with a 6-digit code.'
+      : '- Two-factor authentication (2FA): During setup, you will verify your email with a 6-digit code, which turns on Email 2FA (the default). You can switch to a passkey or an authenticator app (TOTP, such as Apple Passwords, 1Password, Google Authenticator, or Authy) instead. Save your recovery codes; 2FA unlocks Administration.',
+    ...(mfaOptional
+      ? ['- Two-factor authentication (2FA), optional: On Solo plans, 2FA is optional. You can turn on an email code, a passkey, or an authenticator app (TOTP) later from your Account page.']
+      : []),
     '',
     `This single-use link expires in ${ttlHours} hours (${expiresAt}).`,
   ].join('\n');
@@ -92,7 +97,13 @@ export async function sendAdminWelcomeEmail({
   });
 
   const claimUrl = `${publicUrl}/login.html?claim=${encodeURIComponent(rawToken)}`;
-  const text = buildWelcomeEmail({ recipientName: cleanName, claimUrl, ttlHours, expiresAt });
+  const text = buildWelcomeEmail({
+    recipientName: cleanName,
+    claimUrl,
+    ttlHours,
+    expiresAt,
+    mfaOptional: Boolean(config?.auth?.adminMfaOptional),
+  });
   const sender = send || sendMail;
 
   try {

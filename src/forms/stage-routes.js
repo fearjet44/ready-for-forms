@@ -74,7 +74,12 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
   };
 
   const isMfaAdmin = (sessionAuth) =>
-    sessionAuth.user.role === 'admin' && Boolean(sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified);
+    sessionAuth.user.role === 'admin' &&
+    Boolean(
+      (sessionAuth.user.mfaEnabled && sessionAuth.session?.mfaVerified) ||
+        // Solo plan (#72): an administrator without 2FA enrolled has the same admin rights.
+        (config.auth?.adminMfaOptional && !sessionAuth.user.mfaEnabled),
+    );
 
   return [
     ['GET', /^\/api\/instances$/, formRead(async ({ url }) => listOpen((url.searchParams.get('formId') || '').trim() || null))],

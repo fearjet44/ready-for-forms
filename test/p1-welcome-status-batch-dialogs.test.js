@@ -264,6 +264,8 @@ for (const backend of batchBackends()) {
           mfaConfigured: true,
           email2faAvailable: true,
           claimTokenRequired: true,
+          adminMfaOptional: false,
+          plan: null,
           selfRegistrationEnabled: false,
           selfRegistrationPinApplicable: false,
           branding: { orgName: null, hasLogo: false, logoUrl: null },

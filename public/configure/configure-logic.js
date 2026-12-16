@@ -205,9 +205,8 @@ export function canVoidSerial(authState) {
   return Boolean(
     authState?.authenticated &&
       authState?.user?.role === 'admin' &&
-      authState?.mfaConfigured &&
-      authState?.mfaVerified &&
-      !authState?.mfaEnrollmentRequired,
+      (authState?.adminMfaWaived ||
+        (authState?.mfaConfigured && authState?.mfaVerified && !authState?.mfaEnrollmentRequired)),
   );
 }
 

@@ -361,6 +361,8 @@ export class SqliteRepository {
     pinHash = null,
     claimTokenSha256 = null,
     enableEmailMfa = false,
+    // Consume and check the claim email proof without turning on Email 2FA (Solo plan, #72).
+    verifyEmailProofOnly = false,
     recoveryCodeHashes = null,
     hashRecoveryCodes = null,
     claimEmailProofSha256 = null,
@@ -374,7 +376,7 @@ export class SqliteRepository {
       if (existing > 0) {
         throw new StorageError('Administrator seat has already been claimed', { code: 'already_claimed', status: 409 });
       }
-      if (enableEmailMfa) {
+      if (enableEmailMfa || (verifyEmailProofOnly && claimEmailProofSha256)) {
         const proofRow = claimEmailProofSha256
           ? this.get(
               `SELECT * FROM mfa_email_codes WHERE proof_sha256 = ? AND purpose = 'claim_verify'`,

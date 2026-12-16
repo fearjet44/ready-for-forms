@@ -155,6 +155,16 @@ export function createApp({
         return deny(403, 'forbidden', { error: 'Forbidden' }, actorId);
       }
       if (requireAdminMfa) {
+        // Solo plan (#72): 2FA is optional for administrators who have not enrolled any method.
+        // An administrator who did enroll 2FA must still verify it for this session.
+        const soloMfaOptional =
+          Boolean(config.auth?.adminMfaOptional) &&
+          sessionAuth.type === 'session' &&
+          sessionAuth.user.role === 'admin' &&
+          !sessionAuth.user.mfaEnabled;
+        if (soloMfaOptional) {
+          return fn({ ...ctx, auth: sessionAuth }, params);
+        }
         if (!auth.isMfaConfigured()) {
           return deny(503, 'mfa_unconfigured', { error: 'MFA_KEY is not configured on the server', code: 'mfa_unconfigured' }, actorId);
         }
@@ -163,7 +173,7 @@ export function createApp({
             403,
             'mfa_enrollment_required',
             {
-              error: 'Administrator accounts must enroll and verify TOTP MFA before accessing admin controls',
+              error: 'Administrator accounts must enroll and verify two-factor authentication (2FA) before accessing admin controls',
               code: 'mfa_enrollment_required',
               mfaEnrollmentRequired: true,
             },

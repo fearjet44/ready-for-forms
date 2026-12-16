@@ -157,7 +157,7 @@ function renderMfaSection(state, passkeys = []) {
     pill.textContent = 'ENABLED';
     pill.className = 'pill green';
   } else {
-    pill.textContent = u.role === 'admin' ? 'REQUIRED' : 'NOT ENROLLED';
+    pill.textContent = u.role === 'admin' && !state.adminMfaOptional ? 'REQUIRED' : 'NOT ENROLLED';
     pill.className = 'pill amber';
   }
 
@@ -175,11 +175,15 @@ function renderMfaSection(state, passkeys = []) {
       $('mfaPendingExpiresNote').hidden = false;
     }
     $('mfaAdminNotice').hidden = u.role !== 'admin';
+    if (u.role === 'admin' && state.adminMfaOptional) {
+      $('mfaAdminNotice').textContent =
+        'Two-factor authentication is optional on Solo plans. You can turn on an email code, a passkey, or an authenticator app whenever you like.';
+    }
   } else {
     const rem = Number(state.remainingRecoveryCodes ?? 0);
     $('recoveryCountText').textContent = `Unused recovery codes remaining: ${rem} of 8.`;
-    $('mfaAdminLockNote').hidden = u.role !== 'admin';
-    $('mfaDisableSection').hidden = u.role === 'admin';
+    $('mfaAdminLockNote').hidden = u.role !== 'admin' || Boolean(state.adminMfaOptional);
+    $('mfaDisableSection').hidden = u.role === 'admin' && !state.adminMfaOptional;
     syncMethodSelect($('regenMethodSelect'), $('regenCodeWrap'), $('regenSendEmailBtn'), u.mfaMethods);
     syncMethodSelect($('disableMethodSelect'), $('disableCodeWrap'), $('disableSendEmailBtn'), u.mfaMethods);
   }

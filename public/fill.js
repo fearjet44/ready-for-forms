@@ -383,6 +383,23 @@ function buildFreshStageState(def) {
   };
 }
 
+/**
+ * Group a section's fields by PDF page when the form's fields span more than one page (#71).
+ * Returns null for single-page forms so the layout stays unchanged. Field order within a page is kept.
+ */
+function multiPageFieldGroups(def, fields) {
+  const pageOf = (f) => (Number.isInteger(f.page) && f.page >= 0 ? f.page : 0);
+  const allPages = new Set((def.fields || []).filter((f) => !f.grid).map(pageOf));
+  if (allPages.size < 2) return null;
+  const groups = new Map();
+  for (const f of fields) {
+    const p = pageOf(f);
+    if (!groups.has(p)) groups.set(p, []);
+    groups.get(p).push(f);
+  }
+  return [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([page, fs]) => ({ page, fields: fs }));
+}
+
 function renderSingleStageFields(def, { values = {}, disabled = false, signaturePng = null, lockTail = false } = {}) {
   const form = $('form');
   form.replaceChildren();
@@ -392,26 +409,31 @@ function renderSingleStageFields(def, { values = {}, disabled = false, signature
   for (const section of sections) {
     const fields = def.fields.filter((f) => !f.grid && f.section === section.id);
     if (!fields.length) continue;
-    form.append(
-      appendAll(
-        el('section', { className: 'card' }),
-        el('h2', { textContent: section.title }),
-        appendAll(
-          el('div', { className: 'fields' }),
-          fields.map((f) => {
-            if (f.widget === 'signature' && disabled && signaturePng) {
-              return appendAll(
-                el('div', { className: 'field full' }),
-                el('label', { textContent: f.label }),
-                el('img', { className: 'sig-preview-img', src: signaturePng, alt: `${f.label} (signed)` }),
-              );
-            }
-            const fieldLocked = disabled || (lockTail && f.name === 'tail');
-            return renderField(f, { value: values[f.name], disabled: fieldLocked });
-          }),
-        ),
-      ),
-    );
+    const card = appendAll(el('section', { className: 'card' }), el('h2', { textContent: section.title }));
+    const renderOne = (f) => {
+      if (f.widget === 'signature' && disabled && signaturePng) {
+        return appendAll(
+          el('div', { className: 'field full' }),
+          el('label', { textContent: f.label }),
+          el('img', { className: 'sig-preview-img', src: signaturePng, alt: `${f.label} (signed)` }),
+        );
+      }
+      const fieldLocked = disabled || (lockTail && f.name === 'tail');
+      return renderField(f, { value: values[f.name], disabled: fieldLocked });
+    };
+    // Multi-page forms: show which PDF page each field is on (#71).
+    const pages = multiPageFieldGroups(def, fields);
+    if (pages) {
+      for (const group of pages) {
+        card.append(
+          el('h3', { className: 'fill-page-heading', textContent: `Page ${group.page + 1}` }),
+          appendAll(el('div', { className: 'fields' }), group.fields.map(renderOne)),
+        );
+      }
+    } else {
+      card.append(appendAll(el('div', { className: 'fields' }), fields.map(renderOne)));
+    }
+    form.append(card);
   }
   if (gridFields.length) form.append(renderGrid(def, gridFields, { values, disabled }));
   if (!disabled) {

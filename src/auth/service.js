@@ -831,7 +831,11 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       pinHash = await hashPin(pin);
     }
     const cleanProof = typeof emailVerifiedProof === 'string' && emailVerifiedProof.trim() ? emailVerifiedProof.trim() : null;
-    const enableEmailMfa = Boolean(cleanProof);
+    // Solo plan (#72): the email code still verifies the administrator's email, but it does not
+    // switch on Email 2FA; 2FA stays optional and can be enabled later from Account.
+    const adminMfaOptional = Boolean(config.auth?.adminMfaOptional);
+    const enableEmailMfa = Boolean(cleanProof) && !adminMfaOptional;
+    const verifyEmailProofOnly = Boolean(cleanProof) && adminMfaOptional;
     const recoveryCodes = enableEmailMfa ? generateRecoveryCodes() : null;
 
     const passwordHash = await hashPassword(password);
@@ -844,7 +848,8 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       claimTokenSha256: requireDbToken ? hashToken(trimmed) : null,
       enableEmailMfa,
       hashRecoveryCodes: enableEmailMfa ? (uid) => recoveryCodes.map((c) => hashRecoveryCode(uid, c)) : null,
-      claimEmailProofSha256: enableEmailMfa ? hashToken(cleanProof) : null,
+      claimEmailProofSha256: cleanProof ? hashToken(cleanProof) : null,
+      verifyEmailProofOnly,
       nowIso,
     });
     activeClaimToken = '';
@@ -867,7 +872,9 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
       maxAge,
       session,
       user: updatedUser,
-      mfaEnrollmentRequired: !enableEmailMfa,
+      mfaEnrollmentRequired: !enableEmailMfa && !adminMfaOptional,
+      adminMfaOptional,
+      ...(verifyEmailProofOnly ? { emailVerified: true } : {}),
       ...(enableEmailMfa ? { mfaMethod: 'email', recoveryCodes } : {}),
     };
   }
@@ -1489,7 +1496,7 @@ export function createAuthService({ repo, config, clock = () => new Date() }) {
   async function disableMfa(userId, { currentPassword, method = null, code = null, passkeyResponse = null, req = null } = {}) {
     const user = await repo.getUserAuth(userId);
     if (!user || !user.active) throw httpError(401, 'Sign in required', 'locked');
-    if (user.role === 'admin') {
+    if (user.role === 'admin' && !config.auth?.adminMfaOptional) {
       throw httpError(
         403,
         'Administrators cannot disable MFA from the web UI; have another administrator reset MFA or use the operator CLI for emergency recovery',

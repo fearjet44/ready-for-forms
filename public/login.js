@@ -615,6 +615,7 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
 
     wizard.fullName = check.value.fullName;
     wizard.displayName = check.value.displayName;
+    wizard.adminMfaOptional = Boolean(body.adminMfaOptional);
     await tryStoreBrowserCredential({
       email: wizard.email,
       password: wizard.password,
@@ -629,7 +630,13 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
       return;
     }
 
-    $('claimCreatedBanner').textContent = `Account created for ${wizard.email}.`;
+    if (wizard.adminMfaOptional) {
+      $('claimCreatedBanner').textContent = body.emailVerified
+        ? `Account created for ${wizard.email} — email verified ✓`
+        : `Account created for ${wizard.email}.`;
+    } else {
+      $('claimCreatedBanner').textContent = `Account created for ${wizard.email}.`;
+    }
     renderClaimWizardStep('mfa');
 
     const mfaReady = Boolean(body.mfaConfigured ?? wizard.mfaConfigured);
@@ -645,6 +652,9 @@ $('claimStepProfileForm').addEventListener('submit', async (e) => {
       wizard.password = '';
       $('claimMfaSetupSection').hidden = true;
       $('claimNoMfaFinish').hidden = false;
+    }
+    if ($('claimSoloSkipBox')) {
+      $('claimSoloSkipBox').hidden = !(wizard.adminMfaOptional && !$('claimMfaSetupSection').hidden);
     }
   } catch {
     showErr($('claimMsg'), 'Network error – check your connection and try again.');

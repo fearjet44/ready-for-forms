@@ -102,16 +102,21 @@ export async function appendSignatureCertificate(
   };
 
   const drawFooter = (p) => {
-    const note = clean(
-      'Form fields are flattened and non-editable. Compare the downloaded PDF SHA-256 against the immutable record in Records.',
-    );
+    const note =
+      'Form fields are flattened and non-editable. To verify this file, compare its SHA-256 with the PDF SHA-256 of this record in Records. ' +
+      'The Signed Form SHA-256 above covers only the form pages before this certificate was added.';
+    const lines = wrapText(clean(note), helv, 8, CONTENT_W);
+    const lineH = 10;
+    const topLineY = MARGIN + 4 + (lines.length - 1) * lineH;
     p.drawLine({
-      start: { x: MARGIN, y: MARGIN + 16 },
-      end: { x: PAGE_W - MARGIN, y: MARGIN + 16 },
+      start: { x: MARGIN, y: topLineY + 12 },
+      end: { x: PAGE_W - MARGIN, y: topLineY + 12 },
       thickness: 0.6,
       color: BORDER,
     });
-    p.drawText(note, { x: MARGIN, y: MARGIN + 4, size: 8, font: helv, color: MUTED_INK });
+    lines.forEach((line, i) => {
+      p.drawText(line, { x: MARGIN, y: topLineY - i * lineH, size: 8, font: helv, color: MUTED_INK });
+    });
   };
 
   drawPageHeader(false);
@@ -124,7 +129,7 @@ export async function appendSignatureCertificate(
     ['Record ID', recordId != null ? `#${recordId}` : 'Pending (no database)', false],
     ...(serial ? [['Serial No.', String(serial), false]] : []),
     ['Verify At', verifyRef, false],
-    ...(contentSha256 ? [['Document SHA-256', String(contentSha256), true]] : []),
+    ...(contentSha256 ? [['Signed Form SHA-256', String(contentSha256), true]] : []),
   ];
 
   const summaryLineH = 15;
@@ -160,7 +165,7 @@ export async function appendSignatureCertificate(
   });
   y -= 14;
 
-  const minBottomY = MARGIN + 34;
+  const minBottomY = MARGIN + 46;
 
   for (const entry of safeEntries) {
     const isSkipped = entry.kind === 'skipped';

@@ -1027,11 +1027,11 @@ async function init() {
       setMsg($('adminErr'), 'err', 'Administrator access is required for this page.');
       return;
     }
-    if (!authState.mfaConfigured) {
+    if (!authState.mfaConfigured && !authState.adminMfaWaived) {
       setMsg($('adminErr'), 'err', 'MFA_KEY is not configured on the server; Administration stays locked until MFA is configured.');
       return;
     }
-    if (authState.mfaEnrollmentRequired || !authState.mfaVerified) {
+    if (!authState.adminMfaWaived && (authState.mfaEnrollmentRequired || !authState.mfaVerified)) {
       const errEl = $('adminErr');
       errEl.className = 'status show err';
       errEl.replaceChildren(
