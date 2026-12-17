@@ -1,9 +1,10 @@
-import { file, json } from '../http.js';
+import { file, json, readRaw } from '../http.js';
 import { sha256 } from '../storage/repository.js';
 import { verifySubmissionStageChain } from '../storage/stage-chain.js';
-import { resolveFormTitle, searchRecords, verifyRecordIntegrity } from './query.js';
+import { resolveFormTitle, searchRecords, verifyRecordIntegrity, verifyUploadedPdf } from './query.js';
 
 const ID = '(\\d{1,12})';
+const MAX_VERIFY_PDF_BYTES = 25 * 1024 * 1024;
 
 /**
  * Signed form submission records routes: metadata search, single-record detail
@@ -97,11 +98,64 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
             formId: report.formId,
             ok: report.ok,
             pdfIntegrityOk: report.pdfIntegrityOk,
+            ...(report.pdfCertification?.certified
+              ? { certified: true, certificationValid: report.pdfCertification.valid }
+              : {}),
             ...(auth.type === 'token' ? { via: 'api-token' } : {}),
           },
         });
         return json(200, report);
       }),
+    ],
+    [
+      'POST',
+      /^\/api\/records\/verify-file$/,
+      recordsRead(async ({ req, url, auth }) => {
+        if (!repo) return json(503, { error: 'Records require a database' });
+        const rawRecId = (url.searchParams.get('recordId') || '').trim();
+        let recordId = null;
+        if (rawRecId) {
+          if (!/^\d{1,12}$/.test(rawRecId) || Number(rawRecId) < 1) {
+            return json(400, { error: 'Invalid recordId parameter', code: 'invalid_record_id' });
+          }
+          recordId = Number(rawRecId);
+        }
+        const pdfBytes = await readRaw(req, MAX_VERIFY_PDF_BYTES);
+        if (!pdfBytes.length || !pdfBytes.subarray(0, 1024).includes('%PDF-')) {
+          return json(400, { error: 'Upload a valid PDF file to verify', code: 'invalid_pdf' });
+        }
+        const report = await verifyUploadedPdf({ repo, registry, pdfBytes, recordId });
+        if (!report) return json(404, { error: 'Record not found' });
+        await repo.appendAudit({
+          actorUserId: auth.user.id,
+          action: 'record.verify_file',
+          entityType: report.record
+            ? 'submission'
+            : report.batchDocument
+              ? 'batch_document'
+              : recordId != null
+                ? 'submission'
+                : 'records',
+          entityId: report.record
+            ? String(report.record.id)
+            : report.batchDocument
+              ? String(report.batchDocument.id)
+              : recordId != null
+                ? String(recordId)
+                : null,
+          details: {
+            matched: report.matched,
+            matchKind: report.matchKind,
+            matchScope: report.matchScope,
+            uploadedSha256: report.uploadedSha256,
+            certified: Boolean(report.pdfCertification?.certified),
+            certificationValid: report.pdfCertification?.valid ?? null,
+            ...(auth.type === 'token' ? { via: 'api-token' } : {}),
+          },
+        });
+        return json(200, report);
+      }),
+      { raw: true },
     ],
     [
       'GET',

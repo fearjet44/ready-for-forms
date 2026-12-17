@@ -26,6 +26,7 @@ import { decodePngDataUrl, normalizeValues } from '../forms/values.js';
 import { DEFAULT_FORM_CATEGORIES } from '../forms/vault-service.js';
 import { sendMail, validateRecipients } from '../mail/deliver.js';
 import { appendSignatureCertificate } from '../pdf/evidence.js';
+import { certifyPdf } from '../pdf/pades.js';
 import { stampSerial } from '../pdf/stamp.js';
 
 export const DEFAULT_GUEST_TTL_MINUTES = 72 * 60; // 72 hours
@@ -100,7 +101,7 @@ async function ensureDbFormRow(repo, registry, form) {
  * optional 6-digit email verification codes, atomic consumption, serial allocation,
  * PDF retention, Delivery Destinations dispatch, and hash-chained audit attribution.
  */
-export function createGuestService({ repo, registry, config, send = null, logger = console, clock = () => new Date() }) {
+export function createGuestService({ repo, registry, config, send = null, logger = console, pdfSigner = null, clock = () => new Date() }) {
   const withStatus = (invite, nowMs = clock().getTime()) =>
     invite && {
       ...invite,
@@ -841,7 +842,7 @@ export function createGuestService({ repo, registry, config, send = null, logger
     }
 
     try {
-      const contentSha256 = sha256(pdfBytes);
+      const certified = Boolean(pdfSigner?.isEnabled?.());
       pdfBytes = await appendSignatureCertificate(pdfBytes, {
         formTitle: def.title,
         formId: def.id,
@@ -849,7 +850,7 @@ export function createGuestService({ repo, registry, config, send = null, logger
         recordId: submission.id,
         serial: serial?.formatted ?? submission?.serial ?? null,
         baseUrl,
-        contentSha256,
+        certified,
         entries: [
           {
             signerName: cleanSignerName,
@@ -862,6 +863,7 @@ export function createGuestService({ repo, registry, config, send = null, logger
         ],
         now,
       });
+      pdfBytes = await certifyPdf(pdfBytes, { signer: pdfSigner, signingDate: now, logger });
     } catch (err) {
       if (allocatedSerial) {
         await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF certificate failed after issue', voidedBy: null }).catch(() => {});

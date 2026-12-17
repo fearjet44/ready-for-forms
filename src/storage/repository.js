@@ -32,6 +32,7 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  *   setSubmissionStatus(id, status): Promise<Submission>
  *   setSubmissionPdf(id, pdfSha256, signedPdf?): Promise<Submission> records the final (stamped) PDF hash and optional retained PDF bytes
  *   getSubmissionPdf(id): Promise<Buffer|null>                  returns the retained signed PDF bytes, if stored
+ *   findSubmissionsByPdfSha256(pdfSha256): Promise<Array<{ submission, matchScope, matchedStageIndex }>>
  *
  * Multi-stage forms (submissions double as form instances; each signed stage is an append-only row):
  *   updateSubmissionDraft({ id, tail?, data, actorUserId? }): Promise<Submission>          draft / in_progress only
@@ -70,6 +71,7 @@ import { formatSerial, isDocumentScope, StorageError } from './serials.js';
  *   addBatchDocument({ batchId, filename, pdf, sha256, pageCount, maxDocuments, maxTotalBytes, actorUserId?, via? }): Promise<BatchDocument>
  *   listBatchDocuments(batchId) / getBatchDocument(id): Promise<BatchDocument>   metadata only, no PDF bytes
  *   getBatchDocumentPdf(id, 'original'|'signed'): Promise<Buffer|null>
+ *   findBatchDocumentsBySignedSha256(signedSha256): Promise<BatchDocument[]>
  *   setDocumentPlacement(id, placement, { actorUserId? }) / skipBatchDocument(id, { actorUserId? }): Promise<BatchDocument>
  *   claimDocumentSerial({ documentId, scope, prefix?, padding?, startNumber?, claimedAt, staleBefore, issuedBy? })
  *     : Promise<{ state: 'claimed', serial, document } | { state: 'signed'|'busy', document }>
@@ -118,6 +120,7 @@ export const REPOSITORY_METHODS = [
   'setSubmissionStatus',
   'setSubmissionPdf',
   'getSubmissionPdf',
+  'findSubmissionsByPdfSha256',
   'updateSubmissionDraft',
   'recordStageSignature',
   'listSubmissionSignatures',
@@ -161,6 +164,7 @@ export const REPOSITORY_METHODS = [
   'listBatchDocuments',
   'getBatchDocument',
   'getBatchDocumentPdf',
+  'findBatchDocumentsBySignedSha256',
   'setDocumentPlacement',
   'skipBatchDocument',
   'claimDocumentSerial',

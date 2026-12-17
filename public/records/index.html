@@ -65,6 +65,58 @@
         </form>
       </section>
 
+      <section id="verifyCard" class="card">
+        <div class="micro">Certificate of Trust</div>
+        <h2>Verify a Signed PDF</h2>
+        <p class="hint" style="margin-top: 0">
+          Upload a downloaded PDF to check its embedded PAdES digital signature and match its SHA-256 against the authoritative server record.
+        </p>
+        <form id="verifyFileForm" autocomplete="off">
+          <div class="fields">
+            <div class="field">
+              <label for="verifyFile">Signed PDF file <span class="req">*</span></label>
+              <input id="verifyFile" type="file" accept="application/pdf,.pdf" />
+            </div>
+            <div class="field">
+              <label for="verifyRecordId">Record ID (optional)</label>
+              <input id="verifyRecordId" type="text" inputmode="numeric" placeholder="Auto-detect from file if blank" />
+            </div>
+          </div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="verifyFileBtn">Verify PDF</button>
+            <button type="button" id="verifyClearBtn" class="secondary">Clear</button>
+          </div>
+        </form>
+        <div id="verifyMsg" class="status" role="status" aria-live="assertive" style="margin-top: 12px"></div>
+        <div id="verifyResult" hidden style="margin-top: 14px">
+          <div class="title-row" style="margin-bottom: 10px">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+              <span id="verifyMatchBadge" class="pill"></span>
+              <span id="verifyCertBadge" class="pill"></span>
+            </div>
+            <button type="button" id="verifyOpenRecordBtn" class="secondary small" hidden>View Record Details</button>
+          </div>
+          <div id="verifyMeta" class="fields"></div>
+          <div id="verifyBatchAuditSection" hidden style="margin-top: 14px">
+            <h3 style="margin-top: 0; margin-bottom: 8px">Batch Audit Trail</h3>
+            <div class="table-wrap">
+              <table class="admin-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Occurred</th>
+                    <th>Action</th>
+                    <th>Actor ID</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="verifyBatchAuditBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="card">
         <div class="title-row" style="margin-bottom: 10px">
           <div>
@@ -101,6 +153,7 @@
             <h2 id="detailTitle" style="margin: 0">Record Details</h2>
           </div>
           <div class="actions">
+            <button type="button" id="detailVerifyBtn" class="secondary small">Verify file</button>
             <button type="button" id="detailDownloadBtn" class="small" hidden>Download PDF</button>
             <button type="button" id="detailVoidBtn" class="danger small" hidden>Void serial</button>
             <button type="button" id="closeDetailBtn" class="secondary small">Close</button>

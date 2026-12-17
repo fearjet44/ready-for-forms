@@ -16,6 +16,7 @@ import { runValidateStage } from './forms/hooks/index.js';
 import { getHookSettings } from './forms/org-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { appendSignatureCertificate } from './pdf/evidence.js';
+import { certifyPdf } from './pdf/pades.js';
 import { stampSerial } from './pdf/stamp.js';
 import { resolveEffectiveSigning } from './forms/signing.js';
 import { hasStages, resolveInstanceStages } from './forms/stages.js';
@@ -126,6 +127,7 @@ export async function submitForm({
   signerName = null,
   signerEmail = null,
   authService = null,
+  pdfSigner = null,
   submittedAt = new Date(),
 }) {
   rejectStaged(form);
@@ -295,7 +297,7 @@ export async function submitForm({
   }
   if (signing) {
     try {
-      const contentSha256 = sha256(pdf);
+      const certified = Boolean(pdfSigner?.isEnabled?.());
       pdf = await appendSignatureCertificate(pdf, {
         formTitle: form.def.title,
         formId: form.def.id,
@@ -303,7 +305,7 @@ export async function submitForm({
         recordId: submission?.id ?? null,
         serial: serial?.formatted ?? submission?.serial ?? null,
         baseUrl,
-        contentSha256,
+        certified,
         entries: [
           {
             signerName: effectiveSignerName || 'Unknown',
@@ -316,6 +318,7 @@ export async function submitForm({
         ],
         now: submittedAt,
       });
+      pdf = await certifyPdf(pdf, { signer: pdfSigner, signingDate: submittedAt, logger });
     } catch (err) {
       if (allocatedSerial && repo) {
         await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF certificate failed after issue', voidedBy: actorUserId }).catch(() => {});

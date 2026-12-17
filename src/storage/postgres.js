@@ -2188,6 +2188,33 @@ export class PostgresRepository {
     return toBuffer(rows[0]?.signed_pdf);
   }
 
+  async findSubmissionsByPdfSha256(pdfSha256) {
+    const hash = String(pdfSha256 ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hash)) return [];
+    const { rows: finalRows } = await this.run(`${SUBMISSION_SELECT} WHERE s.pdf_sha256 = $1 ORDER BY s.id DESC LIMIT 10`, [hash]);
+    const finals = finalRows.map(mapSubmission);
+    const out = finals.map((submission) => ({ submission, matchScope: 'final', matchedStageIndex: null }));
+    const seen = new Set(finals.map((s) => s.id));
+    const { rows: stageHits } = await this.run(
+      `SELECT submission_id, MAX(stage_index) AS matched_stage_index
+         FROM submission_signatures
+        WHERE pdf_sha256 = $1
+        GROUP BY submission_id
+        ORDER BY submission_id DESC
+        LIMIT 10`,
+      [hash],
+    );
+    for (const hit of stageHits) {
+      const subId = Number(hit.submission_id);
+      if (seen.has(subId)) continue;
+      const submission = await this.getSubmission(subId);
+      if (!submission) continue;
+      seen.add(subId);
+      out.push({ submission, matchScope: 'stage', matchedStageIndex: Number(hit.matched_stage_index) });
+    }
+    return out.sort((a, b) => b.submission.id - a.submission.id).slice(0, 10);
+  }
+
   // Multi-stage instances and stage signatures
 
   async updateSubmissionDraft({ id, tail, data, actorUserId = null }) {
@@ -3089,6 +3116,32 @@ export class PostgresRepository {
     const column = kind === 'signed' ? 'signed_pdf' : 'original_pdf';
     const { rows } = await this.run(`SELECT ${column} AS pdf FROM batch_documents WHERE id = $1`, [id]);
     return toBuffer(rows[0]?.pdf);
+  }
+
+  async findBatchDocumentsBySignedSha256(signedSha256) {
+    const hash = String(signedSha256 ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hash)) return [];
+    const { rows } = await this.run(
+      `SELECT d.id, d.batch_id, d.position, d.filename, d.original_sha256, d.original_size, d.page_count,
+          d.status, d.placement, d.claimed_at, d.signed_at, d.signer_name, d.signature_sha256, d.signature_intent, d.signed_sha256, d.last_error,
+          d.created_at, d.updated_at, s.id AS serial_id, s.formatted AS serial, s.number AS serial_number, s.scope AS serial_scope,
+          b.name AS batch_name, b.kind AS batch_kind, b.serial_scope AS batch_serial_scope, b.completed_at AS batch_completed_at
+        FROM batch_documents d
+        JOIN batches b ON b.id = d.batch_id
+        LEFT JOIN serials s ON s.batch_document_id = d.id AND s.status = 'issued'
+        WHERE d.signed_sha256 = $1 AND d.status = 'signed'
+        ORDER BY d.id DESC
+        LIMIT 10`,
+      [hash],
+    );
+    return rows.map((r) => ({
+      ...mapBatchDocument(r),
+      batchName: r.batch_name ?? null,
+      batchKind: r.batch_kind ?? null,
+      batchSerialScope: r.batch_serial_scope ?? null,
+      batchCompletedAt:
+        r.batch_completed_at == null ? null : r.batch_completed_at instanceof Date ? r.batch_completed_at.toISOString() : String(r.batch_completed_at),
+    }));
   }
 
   async setDocumentPlacement(id, placement, { actorUserId = null, via = null } = {}) {

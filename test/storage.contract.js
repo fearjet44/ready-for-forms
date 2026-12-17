@@ -564,6 +564,16 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         await assert.rejects(repo._raw(`DELETE FROM batch_documents WHERE id = ${p(1)}`, [d.id]), /permanent/);
       });
 
+      it('finds signed batch documents by signed_sha256 and ignores unsigned/invalid hashes', async () => {
+        const hits = await repo.findBatchDocumentsBySignedSha256('e'.repeat(64));
+        assert.ok(hits.length >= 1);
+        assert.equal(hits[0].signedSha256, 'e'.repeat(64));
+        assert.ok('batchName' in hits[0]);
+        assert.ok('serial' in hits[0]);
+        assert.deepEqual(await repo.findBatchDocumentsBySignedSha256('0'.repeat(64)), []);
+        assert.deepEqual(await repo.findBatchDocumentsBySignedSha256('not-a-sha256'), []);
+      });
+
       it('concurrent claims on one document issue exactly one serial', async () => {
         const b4 = await repo.createBatch({ serialScope: 'DA' });
         const d = await repo.addBatchDocument({ batchId: b4.id, filename: 'Race.pdf', pdf: pdfBytes('r'), sha256: '9'.repeat(64), pageCount: 1 });
@@ -1096,6 +1106,21 @@ export function repositoryContract(name, open, dispose = (repo) => repo.close())
         const chainReport = await repo.verifyStageChains();
         assert.equal(chainReport.ok, true);
         assert.equal(chainReport.checkedStages, 2);
+
+        const finalHits = await repo.findSubmissionsByPdfSha256(pdfSha1);
+        assert.equal(finalHits.length, 1);
+        assert.equal(finalHits[0].submission.id, draft.id);
+        assert.equal(finalHits[0].matchScope, 'final');
+        assert.equal(finalHits[0].matchedStageIndex, null);
+
+        const stageHits = await repo.findSubmissionsByPdfSha256(pdfSha0);
+        assert.equal(stageHits.length, 1);
+        assert.equal(stageHits[0].submission.id, draft.id);
+        assert.equal(stageHits[0].matchScope, 'stage');
+        assert.equal(stageHits[0].matchedStageIndex, 0);
+
+        assert.deepEqual(await repo.findSubmissionsByPdfSha256('0'.repeat(64)), []);
+        assert.deepEqual(await repo.findSubmissionsByPdfSha256('bad'), []);
       });
     });
 

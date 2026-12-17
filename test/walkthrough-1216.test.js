@@ -62,7 +62,7 @@ describe('Walkthrough 12/16 polish (#68, #69, #70, #71)', () => {
     assert.equal(adapterLabel('s3'), 'S3-Compatible Storage');
   });
 
-  it('#69 certificate labels the pre-certificate hash and tells readers to compare the downloaded file with Records', async () => {
+  it('#69/#73 certificate omits the document hash and directs readers to verify via Records', async () => {
     const base = await PDFDocument.create();
     base.addPage([612, 792]);
     const bytes = Buffer.from(await base.save());
@@ -71,18 +71,19 @@ describe('Walkthrough 12/16 polish (#68, #69, #70, #71)', () => {
       formTitle: 'Multi Page Agreement',
       formId: 'multi-page',
       recordId: 2,
+      certified: true,
       contentSha256: contentSha,
       entries: [{ signerName: 'Test Signer', signedAt: '2026-12-16T14:00:00Z', signatureSha256: 'a'.repeat(64) }],
     });
     const doc = await PDFDocument.load(out);
     const text = await pageContent(out, doc.getPageCount() - 1);
-    assert.ok(text.includes(hexText('Signed Form SHA-256')));
+    assert.ok(!text.includes(hexText('Signed Form SHA-256')));
     assert.ok(!text.includes(hexText('Document SHA-256')));
-    assert.ok(text.includes(hexText(contentSha)), 'pre-certificate hash printed');
-    assert.ok(text.includes(hexText('To verify this file').slice(1, -1)));
-    assert.ok(!text.includes(hexText('Compare the downloaded PDF SHA-256 against the immutable record in Records.')));
-    assert.notEqual(sha256(out), contentSha, 'final file hash differs from the printed form-pages hash');
-    assert.ok(pub('records/records.js').includes("['PDF SHA-256 (downloaded file)'"));
+    assert.ok(!text.includes(hexText(contentSha)), 'server-only document hash is omitted from PDF certificate page');
+    assert.ok(text.includes(hexText('#2')));
+    assert.ok(text.includes(hexText('/records/?record=2').slice(1, -1)));
+    assert.ok(text.includes(hexText('server only').slice(1, -1)));
+    assert.ok(pub('records/records.js').includes("['PDF SHA-256 (server record)'"));
   });
 
   it('#70 welcome email describes email-code 2FA by default instead of a required authenticator app', () => {

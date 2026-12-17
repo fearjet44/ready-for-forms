@@ -1,3 +1,4 @@
+import { inspectPdfCertification } from '../pdf/pades.js';
 import { sha256, SUBMISSION_STATUSES } from '../storage/repository.js';
 import { verifySubmissionStageChain } from '../storage/stage-chain.js';
 
@@ -168,11 +169,15 @@ export async function verifyRecordIntegrity({ repo, recordId }) {
   let pdfIntegrityOk = null;
   let computedPdfSha256 = null;
   let pdfByteLength = 0;
+  let pdfCertification = null;
   if (record.hasPdf) {
     const bytes = await repo.getSubmissionPdf(record.id);
     pdfByteLength = bytes ? bytes.length : 0;
     computedPdfSha256 = bytes ? sha256(bytes) : null;
     pdfIntegrityOk = Boolean(bytes && (!record.pdfSha256 || computedPdfSha256 === record.pdfSha256));
+    if (bytes) {
+      pdfCertification = inspectPdfCertification(bytes);
+    }
   }
 
   const stagePdfChecks = [];
@@ -201,8 +206,10 @@ export async function verifyRecordIntegrity({ repo, recordId }) {
     });
   }
 
+  const certOk = !pdfCertification?.certified || pdfCertification.valid === true;
   const ok =
     pdfIntegrityOk !== false &&
+    certOk &&
     stageChain.ok &&
     stagePdfChecks.every((item) => item.pdfIntegrityOk !== false);
 
@@ -218,7 +225,106 @@ export async function verifyRecordIntegrity({ repo, recordId }) {
     recordedPdfSha256: record.pdfSha256,
     computedPdfSha256,
     pdfIntegrityOk,
+    pdfCertification,
     stageChain,
     stagePdfChecks,
+  };
+}
+
+export async function verifyUploadedPdf({ repo, registry, pdfBytes, recordId = null }) {
+  const uploadedSha256 = sha256(pdfBytes);
+  const pdfCertification = inspectPdfCertification(pdfBytes);
+
+  if (recordId != null) {
+    const record = await repo.getSubmission(Number(recordId));
+    if (!record) return null;
+    const [stages, audit] = await Promise.all([
+      repo.listSubmissionSignatures(record.id),
+      repo.listAudit({ entityType: 'submission', entityId: record.id, limit: 100 }),
+    ]);
+    const stageVerification = verifySubmissionStageChain(record, stages);
+    let matched = false;
+    let matchScope = 'none';
+    let matchedStageIndex = null;
+    if (record.pdfSha256 && record.pdfSha256 === uploadedSha256) {
+      matched = true;
+      matchScope = 'final';
+    } else {
+      const stageHit = stages.find((st) => st.pdfSha256 && st.pdfSha256 === uploadedSha256);
+      if (stageHit) {
+        matched = true;
+        matchScope = 'stage';
+        matchedStageIndex = stageHit.stageIndex;
+      }
+    }
+    return {
+      matched,
+      matchKind: matched ? 'submission' : 'none',
+      matchScope,
+      matchedStageIndex,
+      uploadedSha256,
+      record: { ...record, formTitle: resolveFormTitle(registry, record.formId) },
+      batchDocument: null,
+      audit,
+      stages,
+      stageVerification,
+      pdfCertification,
+    };
+  }
+
+  const subHits = await repo.findSubmissionsByPdfSha256(uploadedSha256);
+  if (subHits.length > 0) {
+    const hit = subHits[0];
+    const [stages, audit] = await Promise.all([
+      repo.listSubmissionSignatures(hit.submission.id),
+      repo.listAudit({ entityType: 'submission', entityId: hit.submission.id, limit: 100 }),
+    ]);
+    const stageVerification = verifySubmissionStageChain(hit.submission, stages);
+    return {
+      matched: true,
+      matchKind: 'submission',
+      matchScope: hit.matchScope,
+      matchedStageIndex: hit.matchedStageIndex,
+      uploadedSha256,
+      record: { ...hit.submission, formTitle: resolveFormTitle(registry, hit.submission.formId) },
+      batchDocument: null,
+      audit,
+      stages,
+      stageVerification,
+      pdfCertification,
+    };
+  }
+
+  const batchHits = await repo.findBatchDocumentsBySignedSha256(uploadedSha256);
+  if (batchHits.length > 0) {
+    const docHit = batchHits[0];
+    const audit = await repo.listAudit({ entityType: 'batch', entityId: docHit.batchId, limit: 100 });
+    return {
+      matched: true,
+      matchKind: 'batch_document',
+      matchScope: 'batch',
+      matchedStageIndex: null,
+      uploadedSha256,
+      record: null,
+      batchDocument: docHit,
+      audit,
+      stages: [],
+      stageVerification: null,
+      pdfCertification,
+    };
+  }
+
+  return {
+    matched: false,
+    matchKind: 'none',
+    matchScope: 'none',
+    matchedStageIndex: null,
+    uploadedSha256,
+    record: null,
+    batchDocument: null,
+    audit: [],
+    stages: [],
+    stageVerification: null,
+    pdfCertification,
   };
 }

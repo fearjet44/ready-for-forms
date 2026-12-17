@@ -159,6 +159,52 @@ export function loadDeliveryConfig(env = process.env) {
   };
 }
 
+export function loadPdfSigningConfig(env = process.env) {
+  const unescapePem = (raw) => {
+    const s = String(raw ?? '').trim();
+    if (!s) return '';
+    return s.includes('\n') ? s : s.replace(/\\n/g, '\n');
+  };
+  const clampTimeout = (raw, fallback) => {
+    const parsed = Math.floor(positive(raw, fallback));
+    return Math.min(Math.max(parsed, 500), 30_000);
+  };
+  const tsaRaw = String(env.PDF_SIGNING_TSA_URL ?? '').trim();
+  let tsaUrl = '';
+  let tsaUrlInvalid = false;
+  if (tsaRaw) {
+    try {
+      const parsed = new URL(tsaRaw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        tsaUrl = parsed.toString();
+      } else {
+        tsaUrlInvalid = true;
+      }
+    } catch {
+      tsaUrlInvalid = true;
+    }
+  }
+  return {
+    certPem: unescapePem(env.PDF_SIGNING_CERT_PEM),
+    certPath: String(env.PDF_SIGNING_CERT_PATH ?? '').trim(),
+    chainPem: unescapePem(env.PDF_SIGNING_CHAIN_PEM),
+    chainPath: String(env.PDF_SIGNING_CHAIN_PATH ?? '').trim(),
+    keyPem: unescapePem(env.PDF_SIGNING_KEY_PEM),
+    keyPath: String(env.PDF_SIGNING_KEY_PATH ?? '').trim(),
+    keyPassphrase: String(env.PDF_SIGNING_KEY_PASSPHRASE ?? ''),
+    required: parseBool(env.PDF_SIGNING_REQUIRED, false),
+    name: String(env.PDF_SIGNING_NAME ?? '').trim(),
+    reason: String(env.PDF_SIGNING_REASON ?? '').trim() || 'Certified by Ready 4 Forms',
+    location: String(env.PDF_SIGNING_LOCATION ?? '').trim(),
+    contactInfo: String(env.PDF_SIGNING_CONTACT ?? '').trim(),
+    tsaUrl,
+    tsaUrlInvalid,
+    tsaTimeoutMs: clampTimeout(env.PDF_SIGNING_TSA_TIMEOUT_MS, 5000),
+    ltvEnabled: parseBool(env.PDF_SIGNING_LTV, true),
+    ltvTimeoutMs: clampTimeout(env.PDF_SIGNING_LTV_TIMEOUT_MS, 5000),
+  };
+}
+
 /**
  * Runtime config from environment variables. Secrets (POSTMARK_SERVER_TOKEN, ADMIN_PASSWORD,
  * DATABASE_URL) are only ever read from the environment.
@@ -196,6 +242,7 @@ export function loadConfig(env = process.env) {
     bot: loadBotConfig(env),
     formsAgent: loadFormsAgentConfig(env),
     delivery: loadDeliveryConfig(env),
+    pdfSigning: loadPdfSigningConfig(env),
   };
 
   const missing = [];

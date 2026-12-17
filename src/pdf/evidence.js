@@ -63,7 +63,7 @@ export async function appendSignatureCertificate(
     recordId = null,
     serial = null,
     baseUrl = '',
-    contentSha256 = '',
+    certified = false,
     entries = [],
     now = new Date(),
   } = {},
@@ -102,9 +102,11 @@ export async function appendSignatureCertificate(
   };
 
   const drawFooter = (p) => {
-    const note =
-      'Form fields are flattened and non-editable. To verify this file, compare its SHA-256 with the PDF SHA-256 of this record in Records. ' +
-      'The Signed Form SHA-256 above covers only the form pages before this certificate was added.';
+    const note = certified
+      ? 'Form fields are flattened and non-editable. This PDF is sealed with an embedded certifying digital signature (no changes allowed). ' +
+        'The authoritative document hash is stored on the server only; upload this file at the Verify At link in Records to confirm authenticity and view the audit trail.'
+      : 'Form fields are flattened and non-editable. The authoritative document hash is stored on the server only. ' +
+        'Upload this file at the Verify At link in Records to confirm authenticity and view the audit trail.';
     const lines = wrapText(clean(note), helv, 8, CONTENT_W);
     const lineH = 10;
     const topLineY = MARGIN + 4 + (lines.length - 1) * lineH;
@@ -123,13 +125,13 @@ export async function appendSignatureCertificate(
 
   // Document summary block
   const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
-  const verifyRef = cleanBase ? `${cleanBase}/records/` : 'Workspace Records (/records/)';
+  const verifyPath = recordId != null ? `/records/?record=${recordId}` : '/records/';
+  const verifyRef = cleanBase ? `${cleanBase}${verifyPath}` : `Workspace Records (${verifyPath})`;
   const summaryRows = [
     ['Form', `${formTitle || formId || 'Signed Form'} (${formId || 'form'} v${formVersion || 1})`, false],
-    ['Record ID', recordId != null ? `#${recordId}` : 'Pending (no database)', false],
+    ['Verification ID', recordId != null ? `#${recordId}` : 'Pending (no database)', false],
     ...(serial ? [['Serial No.', String(serial), false]] : []),
     ['Verify At', verifyRef, false],
-    ...(contentSha256 ? [['Signed Form SHA-256', String(contentSha256), true]] : []),
   ];
 
   const summaryLineH = 15;

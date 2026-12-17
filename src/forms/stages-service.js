@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { signCapableRoleSlugs } from '../auth/roles.js';
 import { deliver, validateRecipients } from '../mail/deliver.js';
 import { appendSignatureCertificate } from '../pdf/evidence.js';
+import { certifyPdf } from '../pdf/pades.js';
 import { stampSerial } from '../pdf/stamp.js';
 import { computeStageFieldsHash, computeStageHash, verifySubmissionStageChain } from '../storage/stage-chain.js';
 import { isLinkedForm } from './links.js';
@@ -410,6 +411,7 @@ export async function signStage({
   signerName = null,
   signerEmail = null,
   authService = null,
+  pdfSigner = null,
   now = new Date(),
 }) {
   const { stages, fieldToStage } = requireStaged(form);
@@ -548,8 +550,8 @@ export async function signStage({
     priorSignatures: signatures,
     extraEntries: [currentEntry],
   });
+  const certified = Boolean(pdfSigner?.isEnabled?.());
   try {
-    const contentSha256 = sha256(pdf);
     pdf = await appendSignatureCertificate(pdf, {
       formTitle: def.title,
       formId: def.id,
@@ -557,10 +559,11 @@ export async function signStage({
       recordId: instance.id,
       serial: serial?.formatted ?? null,
       baseUrl,
-      contentSha256,
+      certified,
       entries: certEntries,
       now,
     });
+    pdf = await certifyPdf(pdf, { signer: pdfSigner, signingDate: now, logger });
   } catch (err) {
     if (allocatedSerial) await voidUnlinked(repo, serial, actorUserId, 'PDF certificate failed after issue');
     throw err;
@@ -607,6 +610,8 @@ export async function signStage({
       retainPdf,
       baseUrl,
       priorCertEntries: [...certEntries.slice(0, -1), { ...currentEntry, stageHash }],
+      pdfSigner,
+      logger,
       now,
     });
   } catch (err) {
@@ -733,6 +738,7 @@ export async function skipStage({
   signerName = null,
   signerEmail = null,
   authService = null,
+  pdfSigner = null,
   now = new Date(),
 }) {
   const { stages, fieldToStage } = requireStaged(form);
@@ -804,7 +810,7 @@ export async function skipStage({
     priorSignatures: signatures,
     extraEntries: [currentEntry],
   });
-  const contentSha256 = sha256(pdf);
+  const certified = Boolean(pdfSigner?.isEnabled?.());
   pdf = await appendSignatureCertificate(pdf, {
     formTitle: def.title,
     formId: def.id,
@@ -812,10 +818,11 @@ export async function skipStage({
     recordId: instance.id,
     serial: serial?.formatted ?? null,
     baseUrl,
-    contentSha256,
+    certified,
     entries: certEntries,
     now,
   });
+  pdf = await certifyPdf(pdf, { signer: pdfSigner, signingDate: now, logger });
   const pdfSha256 = sha256(pdf);
   const stageData = toStored(def, cleanData);
   const prevHash = signatures.length ? signatures[signatures.length - 1].stageHash : null;
@@ -864,6 +871,8 @@ export async function skipStage({
     retainPdf,
     baseUrl,
     priorCertEntries: [...certEntries.slice(0, -1), { ...currentEntry, stageHash }],
+    pdfSigner,
+    logger,
     now,
   });
   const reachesEnd = cascade.nextIndex >= stages.length;
@@ -943,6 +952,8 @@ async function buildAutoSkips({
   retainPdf,
   baseUrl = '',
   priorCertEntries = [],
+  pdfSigner = null,
+  logger = console,
   now,
 }) {
   const autoSkips = [];
@@ -985,10 +996,11 @@ async function buildAutoSkips({
       recordId: instance.id,
       serial: serialFormatted,
       baseUrl,
-      contentSha256: sha256(autoPdf),
+      certified: Boolean(pdfSigner?.isEnabled?.()),
       entries: runningEntries,
       now,
     });
+    autoPdf = await certifyPdf(autoPdf, { signer: pdfSigner, signingDate: now, logger });
     const autoPdfSha = sha256(autoPdf);
     const autoStageData = {};
     const autoFieldsHash = computeStageFieldsHash({

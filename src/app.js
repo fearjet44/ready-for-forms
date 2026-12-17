@@ -29,6 +29,7 @@ import { createDeliveryService } from './delivery/service.js';
 import { guestRoutes } from './guest/routes.js';
 import { createGuestService } from './guest/service.js';
 import { json, pdf } from './http.js';
+import { createPdfSigner } from './pdf/sign-provider.js';
 import { appFaviconIco, appIconPng } from './icon.js';
 import { mcpRoutes } from './mcp/routes.js';
 import { recordsRoutes } from './records/routes.js';
@@ -73,6 +74,7 @@ export function createApp({
   deliveryService,
   agentService,
   guestService,
+  pdfSigner,
   version = APP_VERSION,
   fetchImpl,
   dnsLookup,
@@ -86,11 +88,12 @@ export function createApp({
     return a.length > max;
   };
   const recentCount = (key) => (hits.get(key) || []).filter((t) => Date.now() - t < WINDOW_MS).length;
+  const effectivePdfSigner = pdfSigner || createPdfSigner(config?.pdfSigning, { logger });
   const auth = authService || (repo ? createAuthService({ repo, config }) : null);
   const agent = agentService || (repo ? createAgentService({ repo }) : null);
   const delivery = deliveryService || (repo ? createDeliveryService({ repo, registry, config, send, fetchImpl, dnsLookup, logger }) : null);
-  const guest = guestService || (repo ? createGuestService({ repo, registry, config, send, logger }) : null);
-  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger }) : null);
+  const guest = guestService || (repo ? createGuestService({ repo, registry, config, send, logger, pdfSigner: effectivePdfSigner }) : null);
+  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger, pdfSigner: effectivePdfSigner }) : null);
 
   const recordAdminCreateRejection = async ({ req, url, status, code, actorUserId = null, writeAudit = false }) => {
     if (req.method !== 'POST' || url.pathname !== '/api/admin/users') return;
@@ -353,6 +356,7 @@ export function createApp({
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,
+          pdfSigner: effectivePdfSigner,
         });
         return json(out.status, out.body);
       }),
@@ -366,7 +370,7 @@ export function createApp({
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
     ...builderRoutes({ config, registry, repo, requireAuth }),
     ...agentFormsRoutes({ config, repo, registry, auth }),
-    ...stageRoutes({ config, repo, registry, deliveryService: delivery, requireAuth, send, auth, logger, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
+    ...stageRoutes({ config, repo, registry, deliveryService: delivery, requireAuth, send, auth, logger, pdfSigner: effectivePdfSigner, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
     ...techLogRoutes({ repo, registry, requireAuth }),
     ...(repo ? deliveryRoutes({ config, repo, registry, deliveryService: delivery, requireAuth }) : []),
     ...agentRoutes({ config, repo, agentService: agent, requireAuth, limited, recentCount }),
@@ -443,12 +447,13 @@ export function createServer({
   deliveryService,
   agentService,
   guestService,
+  pdfSigner,
   version,
   fetchImpl,
   dnsLookup,
 } = {}) {
   return http.createServer(
-    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, agentService, guestService, version, fetchImpl, dnsLookup }),
+    createApp({ config, registry, repo, send, logger, batchService, authService, deliveryService, agentService, guestService, pdfSigner, version, fetchImpl, dnsLookup }),
   );
 }
 

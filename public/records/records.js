@@ -216,21 +216,49 @@ function renderRecords(records) {
 async function openDetail(id) {
   setMsg($('recordsMsg'), '', '');
   try {
-    const res = await authFetch(`/api/records/${id}`);
+    const [res, verifyRes] = await Promise.all([
+      authFetch(`/api/records/${id}`),
+      authFetch(`/api/records/${id}/verify`).catch(() => null),
+    ]);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return setMsg($('recordsMsg'), 'err', body.error || 'Could not load record');
+    const verifyReport = verifyRes && verifyRes.ok ? await verifyRes.json().catch(() => null) : null;
     renderDetail(body.record, body.audit || [], body.stages || [], body.stageVerification || null, {
       parent: body.parent || null,
       linked: body.linked || [],
+      verifyReport,
     });
   } catch (err) {
     if (!err.authRequired) setMsg($('recordsMsg'), 'err', err.message);
   }
 }
 
-function renderDetail(record, audit, stages = [], stageVerification = null, { parent = null, linked = [] } = {}) {
+function formatCertificationSummary(cert) {
+  if (!cert || !cert.certified) return 'Uncertified (legacy PDF)';
+  if (!cert.valid) return `Invalid (${cert.error || 'tampered or broken signature'})`;
+  const parts = ['Certified Valid'];
+  if (cert.docMdpPermission === 1) parts.push('DocMDP: no changes allowed');
+  if (cert.signerName) parts.push(`Signer: ${cert.signerName}`);
+  if (cert.hasTimestamp && cert.hasLtvDss) parts.push('TSA + LTV');
+  else if (cert.hasTimestamp) parts.push('TSA timestamped');
+  else if (cert.hasLtvDss) parts.push('LTV DSS embedded');
+  return parts.join(' • ');
+}
+
+function renderDetail(
+  record,
+  audit,
+  stages = [],
+  stageVerification = null,
+  { parent = null, linked = [], verifyReport = null } = {},
+) {
   activeDetailId = record.id;
   $('detailTitle').textContent = `Record #${record.id} — ${record.formTitle || record.formId}`;
+  $('detailVerifyBtn').onclick = () => {
+    $('verifyRecordId').value = String(record.id);
+    $('verifyCard').scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    $('verifyFile').focus?.();
+  };
   const dlBtn = $('detailDownloadBtn');
   dlBtn.hidden = !record.hasPdf;
   dlBtn.onclick = record.hasPdf ? () => downloadPdf(record.id) : null;
@@ -257,7 +285,8 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
       : []),
     ['Signer', record.signerName || '—'],
     ['Signed at', record.signedAt ? new Date(record.signedAt).toLocaleString() : '—'],
-    ['PDF SHA-256 (downloaded file)', record.pdfSha256 || '—'],
+    ['PDF SHA-256 (server record)', record.pdfSha256 || '—'],
+    ...(verifyReport?.pdfCertification ? [['Certificate of Trust', formatCertificationSummary(verifyReport.pdfCertification)]] : []),
     ['Signature SHA-256', record.signatureSha256 || '—'],
     ['PDF retained', record.hasPdf ? 'Yes (immutable)' : 'No (retainPdf=false)'],
     ['Intent', record.signatureIntent || '—'],
@@ -265,7 +294,11 @@ function renderDetail(record, audit, stages = [], stageVerification = null, { pa
   for (const [label, value] of pairs) {
     const box = document.createElement('div');
     box.className =
-      label === 'Intent' || label.startsWith('PDF SHA-256') || label === 'Signature SHA-256' || label === 'Void reason'
+      label === 'Intent' ||
+      label.startsWith('PDF SHA-256') ||
+      label === 'Certificate of Trust' ||
+      label === 'Signature SHA-256' ||
+      label === 'Void reason'
         ? 'field full'
         : 'field';
     const lbl = document.createElement('label');
@@ -438,6 +471,162 @@ $('clearBtn').addEventListener('click', () => {
   loadRecords();
 });
 
+function renderVerificationReport(report) {
+  const resultEl = $('verifyResult');
+  const matchBadge = $('verifyMatchBadge');
+  const certBadge = $('verifyCertBadge');
+  const metaEl = $('verifyMeta');
+  const openBtn = $('verifyOpenRecordBtn');
+  const batchAuditSec = $('verifyBatchAuditSection');
+  const batchAuditBody = $('verifyBatchAuditBody');
+
+  resultEl.hidden = false;
+  metaEl.replaceChildren();
+  batchAuditBody.replaceChildren();
+  batchAuditSec.hidden = true;
+  openBtn.hidden = true;
+  openBtn.onclick = null;
+
+  if (report.matched) {
+    matchBadge.className = 'pill green';
+    matchBadge.textContent =
+      report.matchKind === 'batch_document'
+        ? `Match: Batch Document #${report.batchDocument.id}`
+        : report.matchScope === 'stage'
+          ? `Match: Record #${report.record.id} (Stage #${report.matchedStageIndex + 1})`
+          : `Match: Record #${report.record.id}`;
+  } else {
+    matchBadge.className = 'pill red';
+    matchBadge.textContent = 'No Server Record Match';
+  }
+
+  const cert = report.pdfCertification;
+  if (!cert || !cert.certified) {
+    certBadge.className = 'pill';
+    certBadge.textContent = 'Uncertified (Legacy PDF)';
+  } else if (cert.valid) {
+    certBadge.className = 'pill green';
+    certBadge.textContent = cert.hasLtvDss ? 'PAdES Valid (LTV)' : cert.hasTimestamp ? 'PAdES Valid (TSA)' : 'PAdES Certified Valid';
+  } else {
+    certBadge.className = 'pill red';
+    certBadge.textContent = 'PAdES Signature Invalid';
+  }
+
+  const rows = [
+    ['Uploaded PDF SHA-256', report.uploadedSha256 || '—', true, true],
+    ['Certificate of Trust', formatCertificationSummary(cert), false, true],
+  ];
+  if (report.record) {
+    rows.push(
+      ['Server Record', `#${report.record.id} — ${report.record.formTitle || report.record.formId}`, false, false],
+      ['Serial', report.record.serial || '—', true, false],
+      ['Signer', report.record.signerName || '—', false, false],
+      ['Recorded PDF SHA-256', report.record.pdfSha256 || '—', true, true],
+    );
+    openBtn.hidden = false;
+    openBtn.onclick = () => {
+      renderDetail(report.record, report.audit || [], report.stages || [], report.stageVerification || null, {
+        verifyReport: report,
+      });
+    };
+  } else if (report.batchDocument) {
+    const bd = report.batchDocument;
+    rows.push(
+      ['Batch', `${bd.batchName || `Batch #${bd.batchId}`} (#${bd.batchId})`, false, false],
+      ['Document', bd.filename || `#${bd.id}`, false, false],
+      ['Serial', bd.serial || '—', true, false],
+      ['Signer', bd.signerName || '—', false, false],
+      ['Signed at', bd.signedAt ? new Date(bd.signedAt).toLocaleString() : '—', true, false],
+    );
+    if (report.audit?.length) {
+      batchAuditSec.hidden = false;
+      for (const a of report.audit) {
+        const tr = document.createElement('tr');
+        tr.append(
+          cell(String(a.id), 'mono'),
+          cell(a.occurredAt ? new Date(a.occurredAt).toLocaleString() : '—', 'mono'),
+          cell(a.action, 'mono'),
+          cell(a.actorUserId != null ? String(a.actorUserId) : '—', 'mono'),
+          codeCell(JSON.stringify(a.details || {})),
+        );
+        batchAuditBody.append(tr);
+      }
+    }
+  }
+
+  for (const [label, value, mono, full] of rows) {
+    const box = document.createElement('div');
+    box.className = full ? 'field full' : 'field';
+    const lbl = document.createElement('label');
+    lbl.textContent = label;
+    const val = document.createElement('div');
+    val.className = mono ? 'readonly-val mono' : 'readonly-val';
+    val.style.wordBreak = 'break-all';
+    val.textContent = value;
+    box.append(lbl, val);
+    metaEl.append(box);
+  }
+}
+
+$('verifyClearBtn').addEventListener('click', () => {
+  $('verifyFileForm').reset();
+  clearFieldInvalid('verifyRecordId');
+  setMsg($('verifyMsg'), '', '');
+  $('verifyResult').hidden = true;
+});
+
+$('verifyRecordId').addEventListener('input', () => clearFieldInvalid('verifyRecordId'));
+
+$('verifyFileForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('verifyMsg'), '', '');
+  clearFieldInvalid('verifyRecordId');
+  const fileInput = $('verifyFile');
+  const fileObj = fileInput.files?.[0] || null;
+  if (!fileObj) {
+    markFieldInvalid('verifyFile');
+    return setMsg($('verifyMsg'), 'err', 'Select a PDF file to verify.');
+  }
+  const rawId = $('verifyRecordId').value.trim();
+  if (rawId && (!/^\d{1,12}$/.test(rawId) || Number(rawId) < 1)) {
+    markFieldInvalid('verifyRecordId');
+    return setMsg($('verifyMsg'), 'err', 'Record ID must be a positive integer.');
+  }
+  const btn = $('verifyFileBtn');
+  btn.disabled = true;
+  try {
+    const bytes = await fileObj.arrayBuffer();
+    const qs = rawId ? `?recordId=${encodeURIComponent(rawId)}` : '';
+    const res = await authFetch(`/api/records/verify-file${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: bytes,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      $('verifyResult').hidden = true;
+      return setMsg($('verifyMsg'), 'err', body.error || 'Verification failed.');
+    }
+    renderVerificationReport(body);
+    if (body.matched && body.pdfCertification?.valid !== false) {
+      setMsg($('verifyMsg'), 'ok', 'Verified: the uploaded PDF matches the server record.');
+    } else if (body.matched) {
+      setMsg($('verifyMsg'), 'err', 'Hash matches server record, but the embedded PAdES digital signature is invalid.');
+    } else {
+      setMsg($('verifyMsg'), 'err', 'No matching server record found for this PDF.');
+    }
+    if (body.matched && body.record) {
+      renderDetail(body.record, body.audit || [], body.stages || [], body.stageVerification || null, {
+        verifyReport: body,
+      });
+    }
+  } catch (err) {
+    if (!err.authRequired) setMsg($('verifyMsg'), 'err', err.message || 'Verification failed.');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $('closeDetailBtn').addEventListener('click', () => {
   activeDetailId = null;
   $('detailCard').hidden = true;
@@ -543,6 +732,12 @@ function applySearchParamsFromUrl() {
     const val = params.get(key);
     if (val) $(id).value = val;
   }
+  const recParam = (params.get('record') || '').trim();
+  if (/^\d{1,12}$/.test(recParam) && Number(recParam) >= 1) {
+    $('verifyRecordId').value = recParam;
+    return Number(recParam);
+  }
+  return null;
 }
 
 async function init() {
@@ -566,8 +761,11 @@ async function init() {
     currentUser = authState.user;
     renderNav(authState.user);
     await loadFormsFilter();
-    applySearchParamsFromUrl();
+    const deepRecordId = applySearchParamsFromUrl();
     await loadRecords();
+    if (deepRecordId != null) {
+      await openDetail(deepRecordId);
+    }
   } catch (err) {
     setMsg($('recordsMsg'), 'err', err.message || 'Could not load records.');
   }

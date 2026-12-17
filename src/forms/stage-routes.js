@@ -8,7 +8,7 @@ const ID = '(\\d{1,12})';
 const FORM = '([a-z0-9-]+)';
 
 /** Multi-stage form instance routes (drafts, stage signing, discard) plus admin submission void. */
-export function stageRoutes({ config, repo, registry, deliveryService = null, requireAuth, send, auth, limitSubmit, logger = console }) {
+export function stageRoutes({ config, repo, registry, deliveryService = null, requireAuth, send, auth, pdfSigner = null, limitSubmit, logger = console }) {
   const formRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['forms:read'] })(fn);
   const formEdit = (fn) => requireAuth({ signCapable: true, allowToken: false })(fn);
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
@@ -125,6 +125,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,
+          pdfSigner,
         });
         return json(out.status, out.body);
       }),
@@ -179,6 +180,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,
+          pdfSigner,
         });
         return json(out.status, out.body);
       }),
@@ -205,6 +207,7 @@ export function stageRoutes({ config, repo, registry, deliveryService = null, re
           signerName: sessionAuth.user.displayName,
           signerEmail: sessionAuth.user.email,
           authService: auth,
+          pdfSigner,
         });
         return json(out.status, out.body);
       }),

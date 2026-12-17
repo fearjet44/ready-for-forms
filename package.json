@@ -29,7 +29,8 @@
     "sample:mx": "node --disable-warning=ExperimentalWarning scripts/sample-mx.mjs",
     "sample:letters": "node --disable-warning=ExperimentalWarning scripts/sample-letters.mjs",
     "serial-scope": "node --disable-warning=ExperimentalWarning scripts/serial-scope.mjs",
-    "verify-audit": "node --disable-warning=ExperimentalWarning scripts/verify-audit.mjs"
+    "verify-audit": "node --disable-warning=ExperimentalWarning scripts/verify-audit.mjs",
+    "gen-signing-cert": "node scripts/gen-signing-cert.mjs"
   },
   "dependencies": {
     "nodemailer": "^10.6.1",

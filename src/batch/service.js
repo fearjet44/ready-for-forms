@@ -4,6 +4,7 @@ import { validateSignaturePngDataUrl } from '../auth/signature.js';
 import { BATCH_KINDS } from '../storage/repository.js';
 import { DOCUMENT_SCOPES, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
+import { certifyPdf } from '../pdf/pades.js';
 import { manifestCsv } from './manifest.js';
 import { detectSignaturePlacement } from './detect.js';
 import {
@@ -101,7 +102,7 @@ export function resolveBatchSerialConfig({ serialScope, serialPrefix, serialPadd
  *
  * `stamp` is injectable so tests can make stamping fail after a serial was issued.
  */
-export function createBatchService({ repo, limits = {}, deliveryService = null, logger = console, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
+export function createBatchService({ repo, limits = {}, deliveryService = null, logger = console, pdfSigner = null, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
   const defaultSerial = resolveBatchSerialConfig({ defaults: limits });
 
   async function batchOr404(batchId) {
@@ -403,12 +404,17 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       let stage = STAMP_FAILED;
       try {
         const signedAt = clock();
-        const { pdf } = await stamp(original, {
+        const { pdf: stamped } = await stamp(original, {
           serial: serial ? serial.formatted : '',
           includeSerial,
           placement: use,
           signaturePng,
           dateText: signedDate(signedAt, batch.timezone),
+        });
+        const pdf = await certifyPdf(stamped, {
+          signer: pdfSigner,
+          signingDate: signedAt,
+          logger,
         });
         stage = SAVE_FAILED;
         const document = await repo.completeDocumentSigning({
