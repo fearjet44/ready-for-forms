@@ -137,16 +137,96 @@ export function obviousNonPdf(file) {
 export const NEW_SIGNATURE_VALUE = '__new__';
 export const CURRENT_SIGNATURE_VALUE = '__current__';
 
+const labelKey = (label) => String(label || '').trim().toLowerCase();
+
+function formatSignerDate(signer) {
+  const raw = String(signer?.createdAt || signer?.updatedAt || '').trim();
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(raw);
+  return m ? m[1] : '';
+}
+
+function deduplicateStep2Options(entries) {
+  const newKey = labelKey('<New Signature>');
+  const baseCounts = new Map();
+  for (const e of entries) {
+    if (e.isNew) continue;
+    const k = labelKey(e.label);
+    baseCounts.set(k, (baseCounts.get(k) || 0) + 1);
+  }
+  for (const e of entries) {
+    if (e.isNew || e.isCurrent) continue;
+    const k = labelKey(e.label);
+    if ((baseCounts.get(k) || 0) > 1 || k === newKey) {
+      if (e.date) e.label = `${e.label} (${e.date})`;
+    }
+  }
+  const datedCounts = new Map();
+  for (const e of entries) {
+    if (e.isNew) continue;
+    const k = labelKey(e.label);
+    datedCounts.set(k, (datedCounts.get(k) || 0) + 1);
+  }
+  for (const e of entries) {
+    if (e.isNew) continue;
+    const k = labelKey(e.label);
+    if (((datedCounts.get(k) || 0) > 1 || k === newKey) && e.id != null) {
+      e.label = `${e.label} (#${e.id})`;
+    }
+  }
+  const claimed = new Set([newKey]);
+  for (const e of entries) {
+    if (e.isNew) continue;
+    if (claimed.has(labelKey(e.label))) {
+      let n = 2;
+      while (claimed.has(labelKey(`${e.label} (${n})`))) n += 1;
+      e.label = `${e.label} (${n})`;
+    }
+    claimed.add(labelKey(e.label));
+  }
+  return entries.map(({ value, label }) => ({ value, label }));
+}
+
+/**
+ * Compute the Batch Step 2 signature status text and style flag (`ok`) for the active picker mode.
+ */
+export function step2SignatureStatus({ mode, batch, selectedProfile = null, isDefaultAuto = false } = {}) {
+  if (mode === 'new') {
+    return {
+      text: batch?.completedAt ? 'No signature yet.' : 'Draw or upload a new signature.',
+      ok: false,
+    };
+  }
+  if (batch?.hasSignature) {
+    if (mode === 'saved') {
+      return {
+        text:
+          isDefaultAuto || selectedProfile?.isDefault
+            ? `Using ${batch.signerName}'s default saved signature for this batch.`
+            : `Using ${batch.signerName}'s saved signature for this batch.`,
+        ok: true,
+      };
+    }
+    return { text: `Using ${batch.signerName}'s signature for this batch.`, ok: true };
+  }
+  return { text: 'No signature yet.', ok: false };
+}
+
 /**
  * Resolve Batch Step 2 signature picker options, initial selection, panel mode, and whether
  * the user's saved default signature should be auto-applied with zero extra clicks.
  */
 export function resolveStep2SignatureSelection({ batch, savedSigners = [], defaultSignerId = null } = {}) {
   const saved = Array.isArray(savedSigners) ? savedSigners.filter((s) => s && s.hasSignature !== false) : [];
-  const options = saved.map((s) => ({
-    value: String(s.id),
-    label: s.isDefault ? `${s.name} (Default)` : s.name,
-  }));
+  const savedEntries = saved.map((s) => {
+    const isDef = Boolean(s.isDefault || (defaultSignerId != null && Number(s.id) === Number(defaultSignerId)));
+    return {
+      value: String(s.id),
+      label: isDef ? `${s.name} (Default)` : s.name,
+      id: s.id,
+      date: formatSignerDate(s),
+    };
+  });
+  const newEntry = { value: NEW_SIGNATURE_VALUE, label: '<New Signature>', isNew: true };
 
   if (batch?.hasSignature) {
     const matched = batch.signerProfileId != null && saved.some((s) => Number(s.id) === Number(batch.signerProfileId));
@@ -155,7 +235,7 @@ export function resolveStep2SignatureSelection({ batch, savedSigners = [], defau
         selectedValue: String(batch.signerProfileId),
         mode: 'saved',
         autoApplyProfileId: null,
-        options: [...options, { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' }],
+        options: deduplicateStep2Options([...savedEntries, newEntry]),
       };
     }
     const currentLabel = batch.signerName ? `${batch.signerName} (Current batch)` : 'Current batch signature';
@@ -163,11 +243,11 @@ export function resolveStep2SignatureSelection({ batch, savedSigners = [], defau
       selectedValue: CURRENT_SIGNATURE_VALUE,
       mode: 'current',
       autoApplyProfileId: null,
-      options: [
-        { value: CURRENT_SIGNATURE_VALUE, label: currentLabel },
-        ...options,
-        { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' },
-      ],
+      options: deduplicateStep2Options([
+        { value: CURRENT_SIGNATURE_VALUE, label: currentLabel, isCurrent: true },
+        ...savedEntries,
+        newEntry,
+      ]),
     };
   }
 
@@ -178,7 +258,7 @@ export function resolveStep2SignatureSelection({ batch, savedSigners = [], defau
       selectedValue: String(defaultProfile.id),
       mode: 'saved',
       autoApplyProfileId: defaultProfile.id,
-      options: [...options, { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' }],
+      options: deduplicateStep2Options([...savedEntries, newEntry]),
     };
   }
 
@@ -186,6 +266,41 @@ export function resolveStep2SignatureSelection({ batch, savedSigners = [], defau
     selectedValue: NEW_SIGNATURE_VALUE,
     mode: 'new',
     autoApplyProfileId: null,
-    options: [...options, { value: NEW_SIGNATURE_VALUE, label: '<New Signature>' }],
+    options: deduplicateStep2Options([...savedEntries, newEntry]),
+  };
+}
+
+/**
+ * Dynamic intro hint text for `/batch/` reflecting whether PAdES PDF certification is enabled.
+ */
+export function formatBatchIntroHint({ pdfSigningEnabled = false } = {}) {
+  const lead =
+    'Upload a stack of PDFs, stamp each one with your signature image, date, and an optional sequential serial number, and download the signed set as one ZIP. ';
+  if (pdfSigningEnabled) {
+    return {
+      beforeForms: `${lead}Each signed PDF is sealed with an embedded PAdES certifying signature, and PIN verification, intent, signer, and file hashes are logged in the audit trail (without appending a separate Signature Certificate page — for records requiring a Signature Certificate page, use a signed form on the `,
+      afterForms: ' page). Export from Word to PDF first — .docx files are not accepted.',
+    };
+  }
+  return {
+    beforeForms: `${lead}PIN verification, intent, signer, and file hashes are logged in the audit trail (without appending a Signature Certificate page — for records requiring a Signature Certificate page, use a signed form on the `,
+    afterForms: ' page). Export from Word to PDF first — .docx files are not accepted.',
+  };
+}
+
+/**
+ * Dynamic Batch Step 2 hint reflecting whether serials and PAdES PDF certification are enabled for this batch.
+ */
+export function formatBatchStep2Hint({ serialEnabled = true, pdfSigningEnabled = false } = {}) {
+  const stamp = serialEnabled ? 'signature image, date, and sequential serial' : 'signature image and date';
+  if (pdfSigningEnabled) {
+    return {
+      beforeForms: `Choose a saved signature or create a new one for the whole batch. Each PDF is stamped with the ${stamp} and sealed with an embedded PAdES certifying signature. Your PIN check, intent, signer, and file SHA-256 are recorded in the audit log (no separate Signature Certificate page is appended — for records that need a Signature Certificate page, use a signed form on the `,
+      afterForms: ' page).',
+    };
+  }
+  return {
+    beforeForms: `Choose a saved signature or create a new one for the whole batch. Each PDF is stamped with the ${stamp}, and your PIN check, intent, signer, and file SHA-256 are recorded in the audit log. It does not append a Signature Certificate page — for records that need a Signature Certificate page, use a signed form on the `,
+    afterForms: ' page.',
   };
 }

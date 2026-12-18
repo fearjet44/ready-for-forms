@@ -331,3 +331,62 @@ export function melOverdueBannerText(data = {}, settings = {}, now = new Date())
   if (!overdue) return '';
   return `MEL deferral overdue — repair interval expired ${data.deferralExpires}. Return to Service cannot be signed unless a Repair Interval Extension (RIE) applies.`;
 }
+
+/** Keep the Batch Signing home card link as a distinct action label that never duplicates the heading. */
+export function formatBatchCardLinkTitle({ batchTitle = '', defaultLinkTitle = 'Open batch queue' } = {}) {
+  const heading = String(batchTitle || '').trim();
+  const fallback = String(defaultLinkTitle || 'Open batch queue').trim() || 'Open batch queue';
+  if (heading && heading.toLowerCase() === fallback.toLowerCase()) {
+    return 'Open workspace queue';
+  }
+  return fallback;
+}
+
+const PADES_INTRODUCED_AT_MS = Date.parse('2026-12-17T00:00:00Z');
+
+/** True when an uncertified PDF should be labeled as legacy (pre-0.8.0 or server has signing enabled). */
+export function isLegacyUncertifiedPdf({ signedAt = null, pdfSigningEnabled = null } = {}) {
+  if (signedAt != null && signedAt !== '') {
+    const ts = Date.parse(String(signedAt));
+    if (Number.isFinite(ts) && ts < PADES_INTRODUCED_AT_MS) return true;
+  }
+  if (pdfSigningEnabled === false) return false;
+  return true;
+}
+
+/** Status pill label and color for `/records/` Certificate of Trust verification. */
+export function formatCertificationBadge(cert, { signedAt = null, pdfSigningEnabled = null } = {}) {
+  if (!cert || !cert.certified) {
+    return {
+      text: isLegacyUncertifiedPdf({ signedAt, pdfSigningEnabled })
+        ? 'Uncertified (Legacy PDF)'
+        : 'Uncertified (PDF signing not enabled)',
+      kind: '',
+    };
+  }
+  if (cert.valid) {
+    return {
+      text: cert.hasLtvDss ? 'PAdES Valid (LTV)' : cert.hasTimestamp ? 'PAdES Valid (TSA)' : 'PAdES Certified Valid',
+      kind: 'green',
+    };
+  }
+  return { text: 'PAdES Signature Invalid', kind: 'red' };
+}
+
+/** Human-readable summary line for `/records/` Certificate of Trust verification. */
+export function formatCertificationSummary(cert, { signedAt = null, pdfSigningEnabled = null } = {}) {
+  if (!cert || !cert.certified) {
+    return isLegacyUncertifiedPdf({ signedAt, pdfSigningEnabled })
+      ? 'Uncertified (legacy PDF)'
+      : 'Uncertified (PDF signing not enabled)';
+  }
+  if (!cert.valid) return `Invalid (${cert.error || 'tampered or broken signature'})`;
+  const parts = ['Certified Valid'];
+  if (cert.docMdpPermission === 1) parts.push('DocMDP: no changes allowed');
+  if (cert.signerName) parts.push(`Signer: ${cert.signerName}`);
+  if (cert.reason) parts.push(`Reason: ${cert.reason}`);
+  if (cert.hasTimestamp && cert.hasLtvDss) parts.push('TSA + LTV');
+  else if (cert.hasTimestamp) parts.push('TSA timestamped');
+  else if (cert.hasLtvDss) parts.push('LTV DSS embedded');
+  return parts.join(' • ');
+}

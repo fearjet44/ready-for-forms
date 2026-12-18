@@ -364,7 +364,7 @@ export function createApp({
     ['GET', /^\/apple-touch-icon\.png$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' }, body: appIconPng() })],
     ['GET', /^\/favicon\.ico$/, async () => ({ status: 200, headers: { 'Content-Type': 'image/x-icon', 'Cache-Control': 'public, max-age=86400' }, body: appFaviconIco() })],
     ['GET', /^\/vendor\/pdfjs\/(.+)$/, async (_ctx, [rel]) => (PDFJS_FILES.test(rel) ? serveFile(path.join(PDFJS_DIR, rel), 'public, max-age=86400') : null)],
-    ...recordsRoutes({ repo, registry, requireAuth }),
+    ...recordsRoutes({ repo, registry, requireAuth, pdfSigner: effectivePdfSigner }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
     ...(repo ? vaultRoutes({ config, repo, registry, requireAuth }) : []),
     ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
@@ -376,7 +376,7 @@ export function createApp({
     ...agentRoutes({ config, repo, agentService: agent, requireAuth, limited, recentCount }),
     ...guestRoutes({ config, repo, guestService: guest, deliveryService: delivery, requireAuth, limited, recentCount, send }),
     ...mcpRoutes({ repo, registry, authService: auth, config, version, limited, recentCount }),
-    ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth }) : []),
+    ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth, pdfSigner: effectivePdfSigner }) : []),
   ];
 
   return async function handler(req, res) {

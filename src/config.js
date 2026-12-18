@@ -184,6 +184,7 @@ export function loadPdfSigningConfig(env = process.env) {
       tsaUrlInvalid = true;
     }
   }
+  const rawReason = String(env.PDF_SIGNING_REASON ?? '').trim();
   return {
     certPem: unescapePem(env.PDF_SIGNING_CERT_PEM),
     certPath: String(env.PDF_SIGNING_CERT_PATH ?? '').trim(),
@@ -194,7 +195,8 @@ export function loadPdfSigningConfig(env = process.env) {
     keyPassphrase: String(env.PDF_SIGNING_KEY_PASSPHRASE ?? ''),
     required: parseBool(env.PDF_SIGNING_REQUIRED, false),
     name: String(env.PDF_SIGNING_NAME ?? '').trim(),
-    reason: String(env.PDF_SIGNING_REASON ?? '').trim() || 'Certified by Ready 4 Forms',
+    reason: rawReason || 'Certified by Ready 4 Forms',
+    reasonExplicit: Boolean(rawReason),
     location: String(env.PDF_SIGNING_LOCATION ?? '').trim(),
     contactInfo: String(env.PDF_SIGNING_CONTACT ?? '').trim(),
     tsaUrl,

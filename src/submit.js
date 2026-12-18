@@ -13,7 +13,7 @@ import { evaluateFormFormulas } from './forms/formulas.js';
 import { evaluateRules } from './forms/rules.js';
 import { resolveCarryForward } from './forms/tech-log-service.js';
 import { runValidateStage } from './forms/hooks/index.js';
-import { getHookSettings } from './forms/org-settings.js';
+import { getHookSettings, getOrgBrandingSettings } from './forms/org-settings.js';
 import { decodePngDataUrl } from './forms/values.js';
 import { appendSignatureCertificate } from './pdf/evidence.js';
 import { certifyPdf } from './pdf/pades.js';
@@ -318,7 +318,8 @@ export async function submitForm({
         ],
         now: submittedAt,
       });
-      pdf = await certifyPdf(pdf, { signer: pdfSigner, signingDate: submittedAt, logger });
+      const tenantName = certified && repo ? (await getOrgBrandingSettings(repo)).orgName : null;
+      pdf = await certifyPdf(pdf, { signer: pdfSigner, tenantName, signingDate: submittedAt, logger });
     } catch (err) {
       if (allocatedSerial && repo) {
         await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF certificate failed after issue', voidedBy: actorUserId }).catch(() => {});

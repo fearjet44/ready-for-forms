@@ -263,6 +263,11 @@ export function validateStageRolesInput(roles, allowedRoles = CONFIGURABLE_STAGE
   };
 }
 
+/** Show the Tech Log Crew Roster card only when the Tech Log form is active in the workspace. */
+export function shouldShowCrewRosterCard(authState) {
+  return Boolean(authState?.features?.logbook);
+}
+
 /** Validate org crew pick-list input (one crew name per line, <= 200 entries, <= 60 chars each). */
 export function validateCrewListInput({ entriesText = '', includeActiveUsers = true } = {}) {
   const lines = String(entriesText ?? '').split(/\r?\n/);

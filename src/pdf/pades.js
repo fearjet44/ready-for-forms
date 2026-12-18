@@ -34,6 +34,28 @@ function unescapePdfLiteral(raw) {
   });
 }
 
+function readPdfLiteralString(text, openParenIdx) {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  while (i < text.length && depth > 0) {
+    if (text[i] === '\\') {
+      i += 2;
+      continue;
+    }
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') depth--;
+    i++;
+  }
+  return depth === 0 ? { end: i, inner: text.slice(openParenIdx + 1, i - 1) } : null;
+}
+
+function extractPdfDictLiteral(sigRegion, key) {
+  const m = new RegExp(`/${key}\\s*\\(`).exec(sigRegion);
+  if (!m) return null;
+  const parsed = readPdfLiteralString(sigRegion, m.index + m[0].length - 1);
+  return parsed ? unescapePdfLiteral(parsed.inner) : null;
+}
+
 /**
  * Locate the matching closing `>>` for the PDF dictionary starting at `openPos` (`<<`).
  * Handles nested `<< ... >>`, literal strings `(...)`, and hex strings `<...>`.
@@ -45,18 +67,8 @@ function findMatchingDictEnd(text, openPos) {
   while (i < n) {
     const ch = text[i];
     if (ch === '(') {
-      i++;
-      while (i < n) {
-        if (text[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (text[i] === ')') {
-          i++;
-          break;
-        }
-        i++;
-      }
+      const parsed = readPdfLiteralString(text, i);
+      i = parsed ? parsed.end : n;
       continue;
     }
     if (ch === '<') {
@@ -219,6 +231,35 @@ export function appendDssIncrementalUpdate(signedPdfBuf, { certs = [], ocsps = [
   return Buffer.concat([signedPdfBuf, ...chunks]);
 }
 
+export const DEFAULT_PDF_SIGNING_REASON = 'Certified by Ready 4 Forms';
+
+/**
+ * Resolve the PAdES certifying signature /Reason.
+ * Explicit `reason` or `PDF_SIGNING_REASON` wins (supporting `{tenant}` placeholder).
+ * Otherwise defaults to `Certified by Ready 4 Forms for <tenant>` when a workspace name is set.
+ */
+export function resolvePdfSigningReason({ reason, meta = {}, tenantName = null } = {}) {
+  const cleanTenant = typeof tenantName === 'string' && tenantName.trim() ? tenantName.trim() : '';
+  const interpolate = (tmpl) =>
+    String(tmpl)
+      .replace(/\{tenant\}/gi, () => cleanTenant)
+      .replace(/\s+for\s*$/i, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+  if (typeof reason === 'string' && reason.trim()) {
+    return (interpolate(reason) || DEFAULT_PDF_SIGNING_REASON).slice(0, 240);
+  }
+  const configuredReason = typeof meta?.reason === 'string' ? meta.reason.trim() : '';
+  if (meta?.reasonExplicit && configuredReason) {
+    return (interpolate(configuredReason) || DEFAULT_PDF_SIGNING_REASON).slice(0, 240);
+  }
+  if (cleanTenant) {
+    return `${DEFAULT_PDF_SIGNING_REASON} for ${cleanTenant}`.slice(0, 240);
+  }
+  return (configuredReason || DEFAULT_PDF_SIGNING_REASON).slice(0, 240);
+}
+
 /**
  * Certify a flattened PDF with an invisible PAdES certifying signature
  * (`ES_CERTIFYING_SIGNATURE`, `/SubFilter /ETSI.CAdES.detached`, DocMDP P=1).
@@ -231,6 +272,7 @@ export async function certifyPdf(
   {
     signer = null,
     reason,
+    tenantName = null,
     location,
     contactInfo,
     name,
@@ -252,7 +294,7 @@ export async function certifyPdf(
 
   const meta = signer.getMetadata();
   const effectiveName = String(name || meta.signerName || 'Ready 4 Forms').slice(0, 120);
-  const effectiveReason = String(reason || meta.reason || 'Certified by Ready 4 Forms').slice(0, 240);
+  const effectiveReason = resolvePdfSigningReason({ reason, meta, tenantName });
   const effectiveLocation = String(location || meta.location || '').slice(0, 120);
   const effectiveContact = String(contactInfo || meta.contactInfo || '').slice(0, 120);
   const effectiveDate = signingDate instanceof Date ? signingDate : new Date(signingDate);
@@ -477,9 +519,9 @@ export function inspectPdfCertification(pdfBytes) {
   const [a, b, c, d] = [Number(brMatch[1]), Number(brMatch[2]), Number(brMatch[3]), Number(brMatch[4])];
   const pMatch = /\/TransformMethod\s*\/DocMDP[\s\S]*?\/P\s+(\d+)/.exec(sigRegion);
   const docMdpPermission = pMatch ? Number(pMatch[1]) : null;
-  const nameMatch = /\/Name\s*\(([^)]*)\)/.exec(sigRegion);
-  const reasonMatch = /\/Reason\s*\(([^)]*)\)/.exec(sigRegion);
-  const dateMatch = /\/M\s*\(([^)]*)\)/.exec(sigRegion);
+  const signerName = extractPdfDictLiteral(sigRegion, 'Name');
+  const reason = extractPdfDictLiteral(sigRegion, 'Reason');
+  const signingDate = extractPdfDictLiteral(sigRegion, 'M');
   const fieldNameMatch =
     /\/FT\s*\/Sig[\s\S]{0,400}?\/T\s*\(([^)]*)\)/.exec(latin1) ||
     /\/T\s*\(([^)]*)\)[\s\S]{0,400}?\/FT\s*\/Sig/.exec(latin1) ||
@@ -489,9 +531,9 @@ export function inspectPdfCertification(pdfBytes) {
     subFilter: subFilterMatch[1],
     docMdpPermission,
     fieldName: fieldNameMatch ? unescapePdfLiteral(fieldNameMatch[1]) : null,
-    signerName: nameMatch ? unescapePdfLiteral(nameMatch[1]) : null,
-    reason: reasonMatch ? unescapePdfLiteral(reasonMatch[1]) : null,
-    signingDate: dateMatch ? unescapePdfLiteral(dateMatch[1]) : null,
+    signerName,
+    reason,
+    signingDate,
   };
 
   if (a !== 0 || b <= 0 || c <= b || d <= 0 || c + d > buf.length) {

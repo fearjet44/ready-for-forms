@@ -9,7 +9,7 @@ import {
 import { evaluateFormFormulas } from '../forms/formulas.js';
 import { runValidateStage } from '../forms/hooks/index.js';
 import { isLinkedForm } from '../forms/links.js';
-import { getHookSettings } from '../forms/org-settings.js';
+import { getHookSettings, getOrgBrandingSettings } from '../forms/org-settings.js';
 import { evaluateRules } from '../forms/rules.js';
 import {
   DRAFT_SERIAL,
@@ -863,7 +863,8 @@ export function createGuestService({ repo, registry, config, send = null, logger
         ],
         now,
       });
-      pdfBytes = await certifyPdf(pdfBytes, { signer: pdfSigner, signingDate: now, logger });
+      const tenantName = certified && repo ? (await getOrgBrandingSettings(repo)).orgName : null;
+      pdfBytes = await certifyPdf(pdfBytes, { signer: pdfSigner, tenantName, signingDate: now, logger });
     } catch (err) {
       if (allocatedSerial) {
         await repo.voidSerial({ scope: serial.scope, number: serial.number, reason: 'PDF certificate failed after issue', voidedBy: null }).catch(() => {});

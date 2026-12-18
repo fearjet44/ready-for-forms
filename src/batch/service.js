@@ -4,6 +4,7 @@ import { validateSignaturePngDataUrl } from '../auth/signature.js';
 import { BATCH_KINDS } from '../storage/repository.js';
 import { DOCUMENT_SCOPES, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
+import { getOrgBrandingSettings } from '../forms/org-settings.js';
 import { certifyPdf } from '../pdf/pades.js';
 import { manifestCsv } from './manifest.js';
 import { detectSignaturePlacement } from './detect.js';
@@ -411,8 +412,10 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
           signaturePng,
           dateText: signedDate(signedAt, batch.timezone),
         });
+        const tenantName = pdfSigner?.isEnabled?.() && repo ? (await getOrgBrandingSettings(repo)).orgName : null;
         const pdf = await certifyPdf(stamped, {
           signer: pdfSigner,
+          tenantName,
           signingDate: signedAt,
           logger,
         });

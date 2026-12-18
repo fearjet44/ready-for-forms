@@ -8,6 +8,7 @@ import {
 } from '/admin/admin-logic.js';
 import {
   CONFIGURABLE_STAGE_ROLES,
+  shouldShowCrewRosterCard,
   validateCrewListInput,
   validateMelCalendarInput,
   validateStageRolesInput,
@@ -1162,6 +1163,7 @@ async function init() {
       return;
     }
 
+    if ($('crewListCard')) $('crewListCard').hidden = !shouldShowCrewRosterCard(authState);
     if (isSolo) {
       if ($('stageRolesCard')) $('stageRolesCard').hidden = true;
       if ($('invUserWrap')) $('invUserWrap').hidden = true;

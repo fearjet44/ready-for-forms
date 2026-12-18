@@ -10,8 +10,9 @@ const MAX_VERIFY_PDF_BYTES = 25 * 1024 * 1024;
  * Signed form submission records routes: metadata search, single-record detail
  * with audit trail, cryptographic verification, and integrity-checked PDF download.
  */
-export function recordsRoutes({ repo, registry, requireAuth }) {
+export function recordsRoutes({ repo, registry, requireAuth, pdfSigner = null }) {
   const recordsRead = (fn) => requireAuth({ allowToken: true, tokenScopes: ['records:read'] })(fn);
+  const isPdfSigningEnabled = () => Boolean(pdfSigner?.isEnabled?.());
 
   const formTitle = (formId) => resolveFormTitle(registry, formId);
 
@@ -104,7 +105,7 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
             ...(auth.type === 'token' ? { via: 'api-token' } : {}),
           },
         });
-        return json(200, report);
+        return json(200, { ...report, pdfSigningEnabled: isPdfSigningEnabled() });
       }),
     ],
     [
@@ -153,7 +154,7 @@ export function recordsRoutes({ repo, registry, requireAuth }) {
             ...(auth.type === 'token' ? { via: 'api-token' } : {}),
           },
         });
-        return json(200, report);
+        return json(200, { ...report, pdfSigningEnabled: isPdfSigningEnabled() });
       }),
       { raw: true },
     ],

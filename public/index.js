@@ -1,5 +1,5 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
-import { instanceProgressText } from '/logic.js';
+import { formatBatchCardLinkTitle, instanceProgressText } from '/logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -77,7 +77,11 @@ async function init() {
   if (authState.labels) {
     if ($('batchCardEyebrow') && authState.labels.batchEyebrow) $('batchCardEyebrow').textContent = authState.labels.batchEyebrow;
     if ($('batchCardTitle') && authState.labels.batchTitle) $('batchCardTitle').textContent = authState.labels.batchTitle;
-    if ($('batchCardLinkTitle') && authState.labels.batchTitle) $('batchCardLinkTitle').textContent = authState.labels.batchTitle;
+    if ($('batchCardLinkTitle')) {
+      $('batchCardLinkTitle').textContent = formatBatchCardLinkTitle({
+        batchTitle: authState.labels.batchTitle || $('batchCardTitle')?.textContent || '',
+      });
+    }
     if ($('batchCardDesc') && authState.labels.batchDescription) $('batchCardDesc').textContent = authState.labels.batchDescription;
   }
 

@@ -12,7 +12,7 @@ const route = (pattern) => new RegExp(`^/api/batch${pattern}$`);
  * Agents with scoped Bearer tokens may inspect batches/PDFs, set placements, and rename unlocked
  * batches; human signing, skip, signature selection, and batch completion never accept Bearer tokens.
  */
-export function batchRoutes({ config, service, requireAuth, authService }) {
+export function batchRoutes({ config, service, requireAuth, authService, pdfSigner = null }) {
   const b = config.batch;
   const limits = { maxFiles: b.maxFiles, maxFileBytes: b.maxFileBytes, maxTotalBytes: b.maxTotalBytes };
 
@@ -45,6 +45,7 @@ export function batchRoutes({ config, service, requireAuth, authService }) {
                 defaultSerialEnabled: b.serialEnabled !== false,
                 defaultSerialScope: b.serialScope || 'DA',
                 defaultSerialPrefix: b.serialPrefix || 'DA-',
+                pdfSigningEnabled: Boolean(pdfSigner?.isEnabled?.()),
               }
             : {}),
           limits,

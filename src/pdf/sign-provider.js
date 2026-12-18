@@ -166,6 +166,9 @@ export function createPdfSigner(pdfSigningConfig = {}, { logger = console } = {}
     signatureAlgorithm: algInfo.signatureAlgorithm,
     signerName: cfg.name || leafCn || 'Ready 4 Forms',
     reason: cfg.reason || 'Certified by Ready 4 Forms',
+    reasonExplicit: Boolean(
+      cfg.reasonExplicit ?? (typeof cfg.reason === 'string' && cfg.reason.trim() && cfg.reason.trim() !== 'Certified by Ready 4 Forms'),
+    ),
     location: cfg.location || '',
     contactInfo: cfg.contactInfo || '',
     tsaUrl: cfg.tsaUrlInvalid ? '' : cfg.tsaUrl || '',

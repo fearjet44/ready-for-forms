@@ -1,7 +1,14 @@
 import { authFetch, fetchAuthState, redirectToLogin, redirectToMfa, renderNav } from '/auth.js';
 import { formatAdminApiError, parseApiResponse } from '/admin/admin-logic.js';
 import { canVoidSerial, MAX_VOID_REASON_LENGTH, validateVoidSerialInput } from '/configure/configure-logic.js';
-import { canContinueInstance, displayRecordStatus, isUnserializedVoidable, statusPillKind } from '/logic.js';
+import {
+  canContinueInstance,
+  displayRecordStatus,
+  formatCertificationBadge,
+  formatCertificationSummary,
+  isUnserializedVoidable,
+  statusPillKind,
+} from '/logic.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -233,18 +240,6 @@ async function openDetail(id) {
   }
 }
 
-function formatCertificationSummary(cert) {
-  if (!cert || !cert.certified) return 'Uncertified (legacy PDF)';
-  if (!cert.valid) return `Invalid (${cert.error || 'tampered or broken signature'})`;
-  const parts = ['Certified Valid'];
-  if (cert.docMdpPermission === 1) parts.push('DocMDP: no changes allowed');
-  if (cert.signerName) parts.push(`Signer: ${cert.signerName}`);
-  if (cert.hasTimestamp && cert.hasLtvDss) parts.push('TSA + LTV');
-  else if (cert.hasTimestamp) parts.push('TSA timestamped');
-  else if (cert.hasLtvDss) parts.push('LTV DSS embedded');
-  return parts.join(' • ');
-}
-
 function renderDetail(
   record,
   audit,
@@ -286,7 +281,17 @@ function renderDetail(
     ['Signer', record.signerName || '—'],
     ['Signed at', record.signedAt ? new Date(record.signedAt).toLocaleString() : '—'],
     ['PDF SHA-256 (server record)', record.pdfSha256 || '—'],
-    ...(verifyReport?.pdfCertification ? [['Certificate of Trust', formatCertificationSummary(verifyReport.pdfCertification)]] : []),
+    ...(verifyReport?.pdfCertification
+      ? [
+          [
+            'Certificate of Trust',
+            formatCertificationSummary(verifyReport.pdfCertification, {
+              signedAt: record.signedAt,
+              pdfSigningEnabled: verifyReport.pdfSigningEnabled,
+            }),
+          ],
+        ]
+      : []),
     ['Signature SHA-256', record.signatureSha256 || '—'],
     ['PDF retained', record.hasPdf ? 'Yes (immutable)' : 'No (retainPdf=false)'],
     ['Intent', record.signatureIntent || '—'],
@@ -501,20 +506,17 @@ function renderVerificationReport(report) {
   }
 
   const cert = report.pdfCertification;
-  if (!cert || !cert.certified) {
-    certBadge.className = 'pill';
-    certBadge.textContent = 'Uncertified (Legacy PDF)';
-  } else if (cert.valid) {
-    certBadge.className = 'pill green';
-    certBadge.textContent = cert.hasLtvDss ? 'PAdES Valid (LTV)' : cert.hasTimestamp ? 'PAdES Valid (TSA)' : 'PAdES Certified Valid';
-  } else {
-    certBadge.className = 'pill red';
-    certBadge.textContent = 'PAdES Signature Invalid';
-  }
+  const certCtx = {
+    signedAt: report.record?.signedAt ?? report.batchDocument?.signedAt ?? null,
+    pdfSigningEnabled: report.pdfSigningEnabled,
+  };
+  const badge = formatCertificationBadge(cert, certCtx);
+  certBadge.className = badge.kind ? `pill ${badge.kind}` : 'pill';
+  certBadge.textContent = badge.text;
 
   const rows = [
     ['Uploaded PDF SHA-256', report.uploadedSha256 || '—', true, true],
-    ['Certificate of Trust', formatCertificationSummary(cert), false, true],
+    ['Certificate of Trust', formatCertificationSummary(cert, certCtx), false, true],
   ];
   if (report.record) {
     rows.push(

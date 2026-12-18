@@ -7,6 +7,8 @@ import {
   dateOnPage,
   datePageOf,
   DEFAULT_PLACEMENT,
+  formatBatchIntroHint,
+  formatBatchStep2Hint,
   moveBox,
   nextIndex,
   obviousNonPdf,
@@ -19,6 +21,7 @@ import {
   resolveStep2SignatureSelection,
   sameBox,
   showDoneButton,
+  step2SignatureStatus,
 } from '/batch/logic.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/legacy/build/pdf.worker.min.mjs';
@@ -32,6 +35,7 @@ const state = {
   defaultKind: 'generic',
   defaultSerialEnabled: true,
   defaultSerialPrefix: 'DA-',
+  pdfSigningEnabled: false,
   perLetterPin: false,
   batch: null,
   documents: [],
@@ -177,6 +181,12 @@ function updateSetupHeading(batch) {
   if ($('setupRenameRow')) $('setupRenameRow').hidden = Boolean(batch.completedAt);
 }
 
+function renderHintWithFormsLink(el, { beforeForms, afterForms }) {
+  if (!el) return;
+  const link = Object.assign(document.createElement('a'), { href: '/', textContent: 'Forms' });
+  el.replaceChildren(document.createTextNode(beforeForms), link, document.createTextNode(afterForms));
+}
+
 async function showSetup(id) {
   show('setup');
   msg($('setupMsg'), '');
@@ -186,6 +196,10 @@ async function showSetup(id) {
   state.batch = batch;
   state.documents = documents;
   updateSetupHeading(batch);
+  renderHintWithFormsLink(
+    $('step2SigHint'),
+    formatBatchStep2Hint({ serialEnabled: batch.serialEnabled !== false, pdfSigningEnabled: state.pdfSigningEnabled }),
+  );
   renderFiles();
   await loadProfiles();
   await renderStep2Signature({ autoApply: true });
@@ -322,7 +336,7 @@ function updateSavedSigPreview(mode, selectedValue) {
   }
 }
 
-function applyStep2PanelMode(mode, selectedValue) {
+function applyStep2PanelMode(mode, selectedValue, { isDefaultAuto = false } = {}) {
   const isNew = mode === 'new';
   $('savedSigPanel').hidden = isNew;
   $('newSigPanel').hidden = !isNew;
@@ -334,13 +348,11 @@ function applyStep2PanelMode(mode, selectedValue) {
   } else {
     updateSavedSigPreview(mode, selectedValue);
   }
-  if (state.batch?.hasSignature) {
-    $('sigState').textContent = `Using ${state.batch.signerName}'s signature for this batch.`;
-    $('sigState').className = 'hint ok';
-  } else {
-    $('sigState').textContent = 'No signature yet.';
-    $('sigState').className = 'hint';
-  }
+  const selectedProfile =
+    mode === 'saved' ? state.savedSigners.find((s) => String(s.id) === String(selectedValue)) || null : null;
+  const status = step2SignatureStatus({ mode, batch: state.batch, selectedProfile, isDefaultAuto });
+  $('sigState').textContent = status.text;
+  $('sigState').className = status.ok ? 'hint ok' : 'hint';
 }
 
 async function applySavedSignatureProfile(profileId, { isDefaultAuto = false } = {}) {
@@ -350,11 +362,7 @@ async function applySavedSignatureProfile(profileId, { isDefaultAuto = false } =
       json: { signerProfileId: Number(profileId), useSaved: true },
     });
     state.batch = batch;
-    applyStep2PanelMode('saved', String(profileId));
-    $('sigState').textContent = isDefaultAuto
-      ? `Using ${batch.signerName}'s default saved signature for this batch.`
-      : `Using ${batch.signerName}'s saved signature for this batch.`;
-    $('sigState').className = 'hint ok';
+    applyStep2PanelMode('saved', String(profileId), { isDefaultAuto });
     msg($('setupMsg'), '');
     syncStart();
   } catch (err) {
@@ -951,6 +959,8 @@ window.addEventListener('resize', () => {
     state.defaultKind = session.defaultKind || 'generic';
     state.defaultSerialEnabled = session.defaultSerialEnabled !== false;
     state.defaultSerialPrefix = session.defaultSerialPrefix || 'DA-';
+    state.pdfSigningEnabled = Boolean(session.pdfSigningEnabled);
+    renderHintWithFormsLink($('batchIntroHint'), formatBatchIntroHint({ pdfSigningEnabled: state.pdfSigningEnabled }));
     if ($('batchKind')) $('batchKind').value = state.defaultKind;
     if ($('batchSerialEnabled')) $('batchSerialEnabled').checked = state.defaultSerialEnabled;
     if ($('batchSerialPrefix') && !$('batchSerialPrefix').value.trim()) {
