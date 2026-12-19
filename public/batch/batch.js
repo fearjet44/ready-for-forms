@@ -4,11 +4,14 @@ import { imageFileToSignaturePng, mountSignaturePad } from '/sig-image.js';
 import {
   CURRENT_SIGNATURE_VALUE,
   NEW_SIGNATURE_VALUE,
+  canStartBatchSigning,
   dateOnPage,
   datePageOf,
   DEFAULT_PLACEMENT,
+  formatBatchDatePreview,
   formatBatchIntroHint,
   formatBatchStep2Hint,
+  formatBatchTimeZoneHint,
   moveBox,
   nextIndex,
   obviousNonPdf,
@@ -47,6 +50,7 @@ const state = {
   pageCount: 1,
   savedSigners: [],
   defaultSignerId: null,
+  step2SigMode: null,
   sigUrl: '',
   busy: false,
 };
@@ -177,6 +181,10 @@ function updateSetupHeading(batch) {
   const scopeTag = batch.serialEnabled === false ? 'No serial' : batch.serialScope || '';
   $('setupTitle').textContent = label;
   $('setupHeading').textContent = scopeTag ? `${label} · ${scopeTag}` : label;
+  if ($('setupTimezoneHint')) {
+    const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    $('setupTimezoneHint').textContent = formatBatchTimeZoneHint(batch.timezone, browserTz);
+  }
   if ($('setupBatchName')) $('setupBatchName').value = batch.name || '';
   if ($('setupRenameRow')) $('setupRenameRow').hidden = Boolean(batch.completedAt);
 }
@@ -337,6 +345,7 @@ function updateSavedSigPreview(mode, selectedValue) {
 }
 
 function applyStep2PanelMode(mode, selectedValue, { isDefaultAuto = false } = {}) {
+  state.step2SigMode = mode;
   const isNew = mode === 'new';
   $('savedSigPanel').hidden = isNew;
   $('newSigPanel').hidden = !isNew;
@@ -353,6 +362,7 @@ function applyStep2PanelMode(mode, selectedValue, { isDefaultAuto = false } = {}
   const status = step2SignatureStatus({ mode, batch: state.batch, selectedProfile, isDefaultAuto });
   $('sigState').textContent = status.text;
   $('sigState').className = status.ok ? 'hint ok' : 'hint';
+  syncStart();
 }
 
 async function applySavedSignatureProfile(profileId, { isDefaultAuto = false } = {}) {
@@ -427,7 +437,7 @@ $('saveSig').addEventListener('click', async () => {
 
 function syncStart() {
   const completed = Boolean(state.batch?.completedAt);
-  const ready = !completed && state.documents.length > 0 && state.batch?.hasSignature;
+  const ready = canStartBatchSigning({ batch: state.batch, documents: state.documents, signatureMode: state.step2SigMode });
   $('start').hidden = completed;
   $('start').disabled = !ready;
   $('start').textContent = state.batch?.placement ? 'Continue signing' : 'Place and sign';
@@ -447,6 +457,7 @@ function syncStart() {
 }
 
 $('start').addEventListener('click', () => {
+  if (!canStartBatchSigning({ batch: state.batch, documents: state.documents, signatureMode: state.step2SigMode })) return;
   const i = state.documents.findIndex((d) => d.status === 'pending' || d.status === 'skipped');
   location.hash = `#/b/${state.batch.id}/q/${i < 0 ? 0 : i}`;
 });
@@ -519,7 +530,7 @@ async function showQueue(batchId, index) {
     if (state.sigUrl) URL.revokeObjectURL(state.sigUrl);
     state.sigUrl = URL.createObjectURL(await res.blob());
   }
-  $('boxDate').textContent = new Date().toLocaleDateString('en-CA');
+  $('boxDate').textContent = formatBatchDatePreview(new Date(), batch.timezone);
   $('boxImg').src = state.sigUrl;
   $('boxImg').hidden = !state.sigUrl;
   await openDoc(Math.min(index, documents.length - 1));

@@ -19,6 +19,7 @@ const batchSummary = (b) => ({
   name: b.name ?? null,
   serialEnabled: b.serialEnabled !== false,
   serialScope: b.serialScope,
+  timezone: b.timezone,
   placement: b.placement ?? null,
   createdAt: b.createdAt,
   updatedAt: b.updatedAt,

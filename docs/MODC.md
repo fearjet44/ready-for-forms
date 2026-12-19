@@ -230,7 +230,7 @@ non-signing privileges (`DEFAULT_AGENT_SCOPES`).
 | `GET /api/bot/queue` | read | `{ totals: { pending, signing, skipped }, batches: [{ batchId, createdAt, signerName, documents: [{ documentId, position, filename, pageCount, status, originalSha256, claimedAt, hasError }] }] }`, covering documents still unsigned in the latest 50 batches |
 | `GET /api/bot/batches` | read | `{ batches: [{ batchId, kind, name, serialEnabled, serialScope, placement, createdAt, updatedAt, signerName, counts }] }` for the latest 50 batches |
 | `GET /api/bot/batches/:id` | read | `{ batch, documents }`; each document has the queue fields plus `placement`, `signedAt`, `serial` and `signedSha256` |
-| `POST /api/bot/batches` | `batch:prepare` | `201 { batch }`: a new, empty, pending batch. Accepts optional `name`, `kind` (`generic` \| `duty-assignment`), `serialEnabled`, `serialScope`, `serialPrefix`, `timezone` via JSON body or query params |
+| `POST /api/bot/batches` | `batch:prepare` | `201 { batch }`: a new, empty, pending batch. Accepts optional `name`, `kind` (`generic` \| `duty-assignment`), `serialEnabled`, `serialScope`, `serialPrefix`, `timezone` via JSON body or query params (when `timezone` is omitted, falls back to the workspace default set in Org Configure, then `DEFAULT_TIMEZONE`, then `UTC`) |
 | `POST /api/bot/batches/:id/documents?name=<file name>.pdf` | `batch:prepare` | `201 { document }` (queue fields plus `batchId`). Body is the raw PDF with `Content-Type: application/pdf`, one file per request |
 | `GET /api/bot/documents/:id/signed.pdf` | `batch:download` | `200` the signed PDF (`Content-Disposition: attachment`, `Cache-Control: no-store`), by document id |
 

@@ -7,6 +7,7 @@ import {
   getOrgLogoBinary,
   getOrgMaintenanceSettings,
   getOrgStageRoleOverrides,
+  getOrgTimeZoneSettings,
   listConfigurableStages,
   resolveCrewPickList,
   updateOrgBrandingSettings,
@@ -14,6 +15,7 @@ import {
   updateOrgLabelSettings,
   updateOrgMaintenanceSettings,
   updateOrgStageRoleOverrides,
+  updateOrgTimeZoneSettings,
 } from './org-settings.js';
 import { STAGE_ROLES } from './stages.js';
 
@@ -21,19 +23,21 @@ import { STAGE_ROLES } from './stages.js';
  * Admin MFA-gated routes for organization maintenance settings (`melCalendarBasis` / `melTimeZone`),
  * per-form configurable stage signers (`stageRoleOverrides`), crew roster, and organization branding.
  */
-export function orgSettingsRoutes({ repo, registry, requireAuth, logger = console }) {
+export function orgSettingsRoutes({ repo, registry, requireAuth, logger = console, config = null }) {
   const adminHuman = (fn) => requireAuth({ roles: ['admin'], allowToken: false, requireAdminMfa: true })(fn);
+  const fallbackTimeZone = config?.batch?.defaultTimeZone ?? null;
 
   async function loadPayload() {
     const workspaceRoles = repo?.listWorkspaceRoles ? await repo.listWorkspaceRoles() : null;
     const signRoles = workspaceRoles ? signCapableRoleSlugs(workspaceRoles) : [...STAGE_ROLES];
-    const [maintenance, stageRoles, crewSettings, effectiveCrew, branding, labels] = await Promise.all([
+    const [maintenance, stageRoles, crewSettings, effectiveCrew, branding, labels, timezone] = await Promise.all([
       getOrgMaintenanceSettings(repo),
       getOrgStageRoleOverrides(repo, { registry, logger, allowedRoles: signRoles }),
       getOrgCrewSettings(repo),
       resolveCrewPickList(repo),
       getOrgBrandingSettings(repo),
       getOrgLabelSettings(repo),
+      getOrgTimeZoneSettings(repo, { fallbackTimeZone }),
     ]);
     const roleLabels = workspaceRoles
       ? Object.fromEntries(workspaceRoles.map((r) => [r.slug, r.label]))
@@ -54,6 +58,7 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
       },
       branding,
       labels,
+      timezone,
     };
   }
 
@@ -146,6 +151,19 @@ export function orgSettingsRoutes({ repo, registry, requireAuth, logger = consol
           actorUserId: auth.user.id,
         });
         return json(200, { labels });
+      }),
+    ],
+    [
+      'PUT',
+      /^\/api\/admin\/org-settings\/timezone$/,
+      adminHuman(async ({ auth, body }) => {
+        const rawTz = body?.timeZone !== undefined ? body.timeZone : body?.timezone;
+        const timezone = await updateOrgTimeZoneSettings(repo, {
+          timeZone: rawTz ?? null,
+          actorUserId: auth.user.id,
+          fallbackTimeZone,
+        });
+        return json(200, { timezone });
       }),
     ],
   ];

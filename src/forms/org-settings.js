@@ -8,6 +8,7 @@ export const ORG_STAGE_ROLES_SETTING_KEY = 'org.stage_roles';
 export const ORG_CREW_SETTING_KEY = 'org.crew';
 export const ORG_BRANDING_SETTING_KEY = 'org.branding';
 export const ORG_LABELS_SETTING_KEY = 'org.labels';
+export const ORG_TIMEZONE_SETTING_KEY = 'org.timezone';
 export const DEFAULT_WORKSPACE_LABELS = Object.freeze({
   batchEyebrow: 'Batch Signing',
   batchTitle: 'Batch signing',
@@ -693,4 +694,58 @@ export async function updateOrgLabelSettings(repo, { batchEyebrow, batchTitle, b
     details: { labels: next },
   });
   return getOrgLabelSettings(repo);
+}
+
+/**
+ * Read workspace default IANA time zone fallback for API/agent-created batches (#94).
+ * Resolution order: admin workspace setting (`org.timezone`) -> `DEFAULT_TIMEZONE` env -> `UTC`.
+ */
+export async function getOrgTimeZoneSettings(repo = null, { fallbackTimeZone = null } = {}) {
+  const stored = repo?.getAppSetting ? await repo.getAppSetting(ORG_TIMEZONE_SETTING_KEY) : null;
+  const rawStored = typeof stored?.value?.timeZone === 'string' ? stored.value.timeZone.trim() : '';
+  const configured = rawStored && isValidIanaTimeZone(rawStored) ? rawStored : null;
+  const rawFallback = typeof fallbackTimeZone === 'string' ? fallbackTimeZone.trim() : '';
+  const envFallback = rawFallback && isValidIanaTimeZone(rawFallback) ? rawFallback : null;
+  return {
+    timeZone: configured,
+    effectiveTimeZone: configured || envFallback || 'UTC',
+    source: configured ? 'admin' : envFallback ? 'env' : 'default',
+    updatedAt: stored?.updatedAt ?? null,
+    updatedBy: stored?.updatedBy ?? null,
+  };
+}
+
+/**
+ * Persist workspace default IANA time zone (`null` / blank clears back to env/UTC fallback)
+ * and append a `settings.org_timezone` audit record (#94).
+ */
+export async function updateOrgTimeZoneSettings(
+  repo,
+  { timeZone = null, actorUserId = null, fallbackTimeZone = null } = {},
+) {
+  const raw = timeZone === null || timeZone === undefined ? '' : String(timeZone).trim();
+  let clean = null;
+  if (raw) {
+    if (!isValidIanaTimeZone(raw)) {
+      throw new StorageError('Enter a valid IANA time zone (for example, America/Chicago or America/New_York)', {
+        code: 'invalid_timezone',
+        status: 400,
+      });
+    }
+    clean = raw;
+  }
+
+  const current = await getOrgTimeZoneSettings(repo, { fallbackTimeZone });
+  await repo.setAppSetting(ORG_TIMEZONE_SETTING_KEY, { timeZone: clean }, { updatedBy: actorUserId });
+  await repo.appendAudit({
+    actorUserId,
+    action: 'settings.org_timezone',
+    entityType: 'setting',
+    entityId: ORG_TIMEZONE_SETTING_KEY,
+    details: {
+      timeZone: clean,
+      previousTimeZone: current.timeZone,
+    },
+  });
+  return getOrgTimeZoneSettings(repo, { fallbackTimeZone });
 }

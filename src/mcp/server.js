@@ -7,6 +7,7 @@ import {
   unpublishAgentForm,
   upsertAgentFormDraft,
 } from '../forms/agent-forms-service.js';
+import { getOrgTimeZoneSettings } from '../forms/org-settings.js';
 import { clampInt, resolveFormTitle, searchRecords, toRecordSummary, verifyRecordIntegrity } from '../records/query.js';
 import { sha256 } from '../storage/repository.js';
 import { verifySubmissionStageChain } from '../storage/stage-chain.js';
@@ -44,6 +45,7 @@ const batchSummary = (b) => ({
   name: b.name ?? null,
   serialEnabled: b.serialEnabled !== false,
   serialScope: b.serialScope,
+  timezone: b.timezone,
   placement: b.placement ?? null,
   createdAt: b.createdAt,
   updatedAt: b.updatedAt,
@@ -203,6 +205,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
       handler: async (_args, principal) => {
         if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
         const forms = registry.list({ includeInactive: false });
+        const tzSettings = await getOrgTimeZoneSettings(repo, { fallbackTimeZone: config.batch?.defaultTimeZone || null });
         const summary = {
           ok: true,
           version,
@@ -211,6 +214,7 @@ export function createMcpServer({ repo, registry, config = {}, version = 'unknow
           scopes: principal.scopes,
           signingAuthority: false,
           activeFormCount: forms.length,
+          defaultTimeZone: tzSettings.effectiveTimeZone,
         };
         if (hasAnyScope(principal, FORMS_ANY_SCOPES)) {
           summary.forms = forms.map((f) => ({ id: f.id, title: f.title, version: f.version }));

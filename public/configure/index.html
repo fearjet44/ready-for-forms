@@ -185,6 +185,28 @@
         </form>
       </section>
 
+      <section class="card" id="workspaceTimeZoneCard">
+        <div class="micro">Workspace — Time Zone</div>
+        <h2>Default Time Zone</h2>
+        <p class="hint">
+          Default IANA time zone used when API or agent-created batches omit <code>timezone</code> (falls back to <code>DEFAULT_TIMEZONE</code> or <code>UTC</code> when blank). Browser-created batches always capture the browser's local time zone.
+        </p>
+        <form id="workspaceTimeZoneForm" autocomplete="off" novalidate>
+          <div class="fields single-col">
+            <div class="field">
+              <label for="workspaceTimeZone">IANA time zone (leave blank for server default / UTC)</label>
+              <input id="workspaceTimeZone" type="text" maxlength="64" placeholder="e.g. America/Chicago" autocomplete="off" spellcheck="false" disabled />
+            </div>
+          </div>
+          <div id="workspaceTimeZoneEffective" class="hint" style="margin-top: 8px"></div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="submit" id="saveWorkspaceTimeZoneBtn" disabled>Save default time zone</button>
+            <button type="button" class="secondary" id="useBrowserTimeZoneBtn" disabled>Use browser time zone</button>
+          </div>
+          <div id="workspaceTimeZoneMsg" class="status" role="status" aria-live="assertive"></div>
+        </form>
+      </section>
+
       <section class="card" id="workspaceLabelsCard">
         <div class="micro">Workspace — Labels</div>
         <h2>Workspace Labels</h2>

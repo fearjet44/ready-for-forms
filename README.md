@@ -67,6 +67,7 @@ All configuration comes from environment variables. Nothing secret is committed;
 | `SELF_REGISTRATION_DEFAULT_ROLE` | `viewer` | Default role assigned on self-registration (`viewer`, `pilot`, or `mechanic`; `admin` is strictly disallowed and falls back to `viewer`). |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME` / `ADMIN_PIN` | — | Optional headless first-boot admin bootstrap. Ignored once any user exists in the database. Remove `ADMIN_PASSWORD` / `ADMIN_PIN` from `.env` after bootstrap. |
 | `DEFAULT_TO_EMAIL` | — | Optional. Pre-fills **Email to** (e.g. `fltdocs@yourdomain`). Users can edit or clear it, and a blank Email to means download only. |
+| `DEFAULT_TIMEZONE` | `UTC` | Optional IANA time zone (e.g. `America/Chicago`) used as the fallback for API/agent-created batches when `timezone` is omitted. Overridable per workspace in Org Configure (`org.timezone`). Browser-created batches always use the browser's local time zone. |
 | `MAIL_PROVIDER` | `postmark` | `postmark` or `smtp`. Any other value is reported as missing config in live mode. |
 | `MAIL_FROM` | — | Required live. Confirmed Postmark Sender Signature or SMTP sender address. |
 | `MAIL_BCC` | — | Optional archive copy address(es), comma-separated. |
@@ -435,7 +436,7 @@ r4f records get 42
 r4f records pdf 42 --out ./signed-record-42.pdf [--stage 0]
 r4f records verify 42
 r4f batch status [batchId] [--open] [--queue] [--via main|bot]
-r4f batch prepare ./Letter-1.pdf ./Letter-2.pdf [--batch <id>] [--timezone UTC]
+r4f batch prepare ./Letter-1.pdf ./Letter-2.pdf [--batch <id>] [--timezone <tz>]  # omitting --timezone falls back to Org Configure default → DEFAULT_TIMEZONE → UTC
 r4f batch download 17 --out ./signed-letter-17.pdf      # targets R4F_BOT_URL / --bot-url (batch:download)
 r4f audit verify                                        # requires records:read scope; exits 1 if tampered
 r4f agent-prompt [--url https://forms.example.com] [--raw]

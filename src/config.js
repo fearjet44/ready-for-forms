@@ -87,6 +87,16 @@ export function loadBatchConfig(env = process.env) {
   const rawKind = String(env.BATCH_DEFAULT_KIND ?? '').trim().toLowerCase();
   const defaultKind = BATCH_KINDS.includes(rawKind) ? rawKind : 'generic';
   const serialEnabled = parseBool(env.BATCH_SERIAL_ENABLED, true);
+  const rawTz = String(env.DEFAULT_TIMEZONE ?? '').trim();
+  let tzValid = false;
+  if (rawTz) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: rawTz });
+      tzValid = true;
+    } catch {
+      tzValid = false;
+    }
+  }
   return {
     enabled: true,
     explicitEnabled: explicitRaw ? parseBool(explicitRaw, null) : null,
@@ -98,6 +108,8 @@ export function loadBatchConfig(env = process.env) {
     serialScope,
     serialPrefix,
     serialPadding,
+    defaultTimeZone: tzValid ? rawTz : null,
+    defaultTimeZoneInvalid: Boolean(rawTz && !tzValid),
   };
 }
 

@@ -2963,7 +2963,7 @@ export class PostgresRepository {
         action: 'batch.create',
         entityType: 'batch',
         entityId: id,
-        details: { kind: cleanKind, name: cleanName, serialEnabled: useSerial, serialScope: useSerial ? scope : null, ...(via ? { via } : {}) },
+        details: { kind: cleanKind, name: cleanName, serialEnabled: useSerial, serialScope: useSerial ? scope : null, timezone, ...(via ? { via } : {}) },
       });
       return batchIn(c, id);
     });

@@ -4,7 +4,7 @@ import { validateSignaturePngDataUrl } from '../auth/signature.js';
 import { BATCH_KINDS } from '../storage/repository.js';
 import { DOCUMENT_SCOPES, normalizeScope, validateScopeSettings } from '../storage/serials.js';
 import { createZipWriter } from '../zip.js';
-import { getOrgBrandingSettings } from '../forms/org-settings.js';
+import { getOrgBrandingSettings, getOrgTimeZoneSettings } from '../forms/org-settings.js';
 import { certifyPdf } from '../pdf/pades.js';
 import { manifestCsv } from './manifest.js';
 import { detectSignaturePlacement } from './detect.js';
@@ -157,12 +157,18 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
           });
         }
       }
+      const rawTz = typeof timezone === 'string' ? timezone.trim() : '';
+      let resolvedTimeZone = rawTz && validTimeZone(rawTz) ? rawTz : null;
+      if (!resolvedTimeZone) {
+        const tzSettings = await getOrgTimeZoneSettings(repo, { fallbackTimeZone: limits.defaultTimeZone || null });
+        resolvedTimeZone = tzSettings.effectiveTimeZone;
+      }
       return repo.createBatch({
         kind: rawKind,
         name: cleanName,
         serialEnabled: useSerial,
         serialScope: resolved ? resolved.scope : '',
-        timezone: validTimeZone(timezone) ? timezone : 'UTC',
+        timezone: resolvedTimeZone,
         createdBy: actorUserId,
         via,
       });

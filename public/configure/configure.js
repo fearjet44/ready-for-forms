@@ -13,6 +13,7 @@ import {
   validateMelCalendarInput,
   validateStageRolesInput,
   validateVoidSerialInput,
+  validateWorkspaceTimeZoneInput,
 } from '/configure/configure-logic.js';
 
 /** Human label for a serial ledger status (#68). */
@@ -445,6 +446,7 @@ async function refreshOrgSettings() {
     }
     renderOrgSettings(parsed.data);
     renderLabelSettings(parsed.data.labels);
+    renderTimeZoneSettings(parsed.data.timezone);
     return true;
   } catch (err) {
     if (!err.authRequired) {
@@ -457,6 +459,9 @@ async function refreshOrgSettings() {
 let cfgPlan = 'team';
 let cfgCurrentUser = null;
 const EXTRA_CONTROL_IDS = [
+  'workspaceTimeZone',
+  'useBrowserTimeZoneBtn',
+  'saveWorkspaceTimeZoneBtn',
   'lblBatchEyebrow',
   'lblBatchTitle',
   'lblBatchDesc',
@@ -496,6 +501,20 @@ function renderLabelSettings(labels) {
   if ($('lblBatchEyebrow')) $('lblBatchEyebrow').value = labels?.batchEyebrow || '';
   if ($('lblBatchTitle')) $('lblBatchTitle').value = labels?.batchTitle || '';
   if ($('lblBatchDesc')) $('lblBatchDesc').value = labels?.batchDescription || '';
+}
+
+function renderTimeZoneSettings(tz) {
+  if ($('workspaceTimeZone')) $('workspaceTimeZone').value = tz?.timeZone || '';
+  if ($('workspaceTimeZoneEffective')) {
+    const eff = tz?.effectiveTimeZone || 'UTC';
+    const src =
+      tz?.source === 'admin'
+        ? 'workspace setting'
+        : tz?.source === 'env'
+          ? 'DEFAULT_TIMEZONE env'
+          : 'UTC default';
+    $('workspaceTimeZoneEffective').textContent = `Effective default for API/agent-created batches: ${eff} (${src}).`;
+  }
 }
 
 function populateUserSelects(users, currentUser) {
@@ -827,6 +846,61 @@ $('voidSerialModal').addEventListener('cancel', (e) => {
 });
 
 $('melBasisUtc').addEventListener('change', syncMelTimeZoneEnabled);
+
+$('workspaceTimeZone')?.addEventListener('input', () => clearFieldInvalid('workspaceTimeZone'));
+
+$('useBrowserTimeZoneBtn')?.addEventListener('click', () => {
+  if (!cfgReady) return;
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (browserTz && $('workspaceTimeZone')) {
+    $('workspaceTimeZone').value = browserTz;
+    clearFieldInvalid('workspaceTimeZone');
+  }
+});
+
+$('workspaceTimeZoneForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  setMsg($('workspaceTimeZoneMsg'), '', '');
+  clearFieldInvalid('workspaceTimeZone');
+  if (!cfgReady) {
+    setMsg($('workspaceTimeZoneMsg'), 'err', 'Configuration controls are still initializing or locked.', { scroll: true });
+    return;
+  }
+  const check = validateWorkspaceTimeZoneInput($('workspaceTimeZone').value);
+  if (!check.ok) {
+    markFieldInvalid(check.field || 'workspaceTimeZone');
+    setMsg($('workspaceTimeZoneMsg'), 'err', check.message, { scroll: true });
+    return;
+  }
+  const btn = $('saveWorkspaceTimeZoneBtn');
+  btn.disabled = true;
+  try {
+    const res = await authFetch('/api/admin/org-settings/timezone', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(check.value),
+    });
+    const parsed = await parseApiResponse(res);
+    if (!parsed.ok || !parsed.isJson || !parsed.data?.timezone) {
+      setMsg($('workspaceTimeZoneMsg'), 'err', formatAdminApiError(parsed, 'Could not save default time zone'), { scroll: true });
+      return;
+    }
+    renderTimeZoneSettings(parsed.data.timezone);
+    const saved = parsed.data.timezone;
+    setMsg(
+      $('workspaceTimeZoneMsg'),
+      'ok',
+      saved.timeZone
+        ? `Saved workspace default time zone: ${saved.timeZone}.`
+        : `Cleared workspace time zone override (effective default: ${saved.effectiveTimeZone}).`,
+      { scroll: true },
+    );
+  } catch (err) {
+    if (!err.authRequired) setMsg($('workspaceTimeZoneMsg'), 'err', err.message || 'Could not save default time zone', { scroll: true });
+  } finally {
+    if (cfgReady) btn.disabled = false;
+  }
+});
 
 $('workspaceLabelsForm').addEventListener('submit', async (e) => {
   e.preventDefault();

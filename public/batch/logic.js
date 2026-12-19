@@ -212,6 +212,53 @@ export function step2SignatureStatus({ mode, batch, selectedProfile = null, isDe
 }
 
 /**
+ * Whether Batch Step 2's primary action ("Place and sign" / "Continue signing") may proceed.
+ * Blocks proceeding while `<New Signature>` is selected, even if an earlier signature is still
+ * attached on the server (#93).
+ */
+export function canStartBatchSigning({ batch, documents = [], signatureMode = null } = {}) {
+  if (!batch || batch.completedAt) return false;
+  if (!Array.isArray(documents) || documents.length === 0) return false;
+  if (!batch.hasSignature) return false;
+  if (signatureMode === 'new') return false;
+  return true;
+}
+
+/**
+ * Format YYYY-MM-DD for the Batch queue date preview, matching the batch's stored IANA time zone.
+ * Falls back to the browser's local calendar date if `timeZone` is missing or invalid.
+ */
+export function formatBatchDatePreview(date = new Date(), timeZone = null) {
+  if (timeZone) {
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: String(timeZone),
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(date);
+    } catch {
+      // Fall back to browser local date below.
+    }
+  }
+  return date.toLocaleDateString('en-CA');
+}
+
+/**
+ * Concise Batch setup hint showing the active signed-date time zone, calling out when a UTC batch
+ * differs from the current browser's local time zone (#94).
+ */
+export function formatBatchTimeZoneHint(batchTimeZone, browserTimeZone = null) {
+  const tz = typeof batchTimeZone === 'string' ? batchTimeZone.trim() : '';
+  if (!tz) return '';
+  const browser = typeof browserTimeZone === 'string' ? browserTimeZone.trim() : '';
+  if (tz === 'UTC' && browser && browser !== 'UTC') {
+    return `Signed date time zone: ${tz}. (Differs from this browser's ${browser} — set a workspace default in Org Configure or pass timezone via API.)`;
+  }
+  return `Signed date time zone: ${tz}.`;
+}
+
+/**
  * Resolve Batch Step 2 signature picker options, initial selection, panel mode, and whether
  * the user's saved default signature should be auto-applied with zero extra clicks.
  */

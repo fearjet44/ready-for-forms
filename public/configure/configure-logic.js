@@ -310,3 +310,21 @@ export function validateCrewListInput({ entriesText = '', includeActiveUsers = t
     },
   };
 }
+
+/** Validate workspace default IANA time zone input (blank clears back to env/UTC fallback). */
+export function validateWorkspaceTimeZoneInput(rawTimeZone = '') {
+  const clean = typeof rawTimeZone === 'string' ? rawTimeZone.trim() : '';
+  if (!clean) {
+    return { ok: true, value: { timeZone: null } };
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: clean });
+  } catch {
+    return {
+      ok: false,
+      field: 'workspaceTimeZone',
+      message: `"${clean}" is not a valid IANA time zone (try America/Chicago or America/New_York).`,
+    };
+  }
+  return { ok: true, value: { timeZone: clean } };
+}

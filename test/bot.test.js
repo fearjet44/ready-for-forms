@@ -13,7 +13,7 @@ import { freePorts, silentLogger } from './helpers.js';
 
 const TOKEN = 'unit-test-token-not-a-real-secret';
 const LAST_PAGE_BOX = { page: 0, anchor: 'end', x: 0.12, y: 0.74, w: 0.3, h: 0.07 };
-const BATCH_KEYS = ['batchId', 'counts', 'createdAt', 'kind', 'name', 'placement', 'serialEnabled', 'serialScope', 'signerName', 'updatedAt'];
+const BATCH_KEYS = ['batchId', 'counts', 'createdAt', 'kind', 'name', 'placement', 'serialEnabled', 'serialScope', 'signerName', 'timezone', 'updatedAt'];
 const QUEUE_DOC_KEYS = ['claimedAt', 'documentId', 'filename', 'hasError', 'originalSha256', 'pageCount', 'position', 'status'];
 const DETAIL_DOC_KEYS = [...QUEUE_DOC_KEYS, 'placement', 'serial', 'signedAt', 'signedSha256'].sort();
 

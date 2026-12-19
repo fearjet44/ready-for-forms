@@ -20,7 +20,7 @@ Core commands:
   r4f records pdf <recordId> --out <file-or-dir> [--stage <stageIndex>]
   r4f records verify <recordId>
   r4f batch status [batchId] [--open] [--queue] [--via main|bot]
-  r4f batch prepare [file.pdf ...] [--batch <batchId>] [--timezone <tz>] [--via main|bot]
+  r4f batch prepare [file.pdf ...] [--batch <batchId>] [--timezone <tz>] [--via main|bot]  (omitting --timezone uses workspace default or UTC)
   r4f batch download <documentId> --out <file-or-dir>
   r4f audit verify
   r4f agent-prompt [--url <url>] [--code <r4fi_...>] [--label <label>] [--scopes <csv>] [--raw]

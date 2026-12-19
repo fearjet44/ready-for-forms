@@ -367,7 +367,7 @@ export function createApp({
     ...recordsRoutes({ repo, registry, requireAuth, pdfSigner: effectivePdfSigner }),
     ...(repo ? serialRoutes({ repo, registry, requireAuth }) : []),
     ...(repo ? vaultRoutes({ config, repo, registry, requireAuth }) : []),
-    ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger }) : []),
+    ...(repo ? orgSettingsRoutes({ repo, registry, requireAuth, logger, config }) : []),
     ...builderRoutes({ config, registry, repo, requireAuth }),
     ...agentFormsRoutes({ config, repo, registry, auth }),
     ...stageRoutes({ config, repo, registry, deliveryService: delivery, requireAuth, send, auth, logger, pdfSigner: effectivePdfSigner, limitSubmit: (ip) => limited('ok:' + ip, MAX_SUBMITS) }),
