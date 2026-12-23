@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b111b" />
+    <link rel="icon" href="/apple-touch-icon.png" type="image/png" />
+    <title>Guest Document Signing - Ready 4 Forms</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/batch/batch.css" />
+  </head>
+  <body>
+    <header class="top">
+      <span class="brand">Ready 4 Forms</span>
+      <span class="pill" style="margin-left: 8px">One-Time Guest Link</span>
+      <span class="spacer"></span>
+    </header>
+    <main>
+      <section id="guestLoadingCard" class="card">
+        <div class="micro">Verifying One-Time Link</div>
+        <h2>Loading document…</h2>
+        <p class="hint">Checking your signing link. Please wait a moment.</p>
+      </section>
+
+      <section id="guestTerminalCard" class="card" hidden>
+        <div class="micro">One-Time Guest Link</div>
+        <h1 id="guestTerminalTitle">Link unavailable</h1>
+        <p id="guestTerminalMessage" class="hint"></p>
+      </section>
+
+      <section id="guestCompleteCard" class="card" hidden>
+        <div class="micro">Signature Recorded</div>
+        <h1>Document signed</h1>
+        <p class="hint">Your signature has been recorded. This one-time link is now closed.</p>
+        <p id="guestReceipt" class="hint mono"></p>
+      </section>
+
+      <div id="guestActiveWrap" hidden>
+        <div class="micro">External co-signer · Single use</div>
+        <h1 id="guestDocTitle">Document</h1>
+        <p id="guestGreeting" class="hint"></p>
+        <div id="guestStage" class="stage" style="min-height: 420px; margin: 12px 0">
+          <div id="guestSheet" class="sheet">
+            <canvas id="guestPage"></canvas>
+            <div id="guestBox" class="sigbox" hidden></div>
+            <div id="guestDate" class="sigdate placed" hidden><span id="guestDateText"></span></div>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" id="guestPagePrev">Previous page</button>
+          <span id="guestPageLabel">Page 1</span>
+          <button type="button" class="secondary" id="guestPageNext">Next page</button>
+        </div>
+
+        <section class="card" style="margin-top: 16px">
+          <h2>Review and sign</h2>
+          <div class="field">
+            <label for="guestSignerName">Your full legal name</label>
+            <input id="guestSignerName" type="text" maxlength="120" autocomplete="name" />
+          </div>
+          <canvas id="guestPad" class="sigpad"></canvas>
+          <div class="actions"><button type="button" class="link" id="guestClearPad">Clear signature</button></div>
+          <div id="guestEmailCodeBlock" hidden>
+            <p id="guestEmailCodeHint" class="hint"></p>
+            <div class="field">
+              <label for="guestEmailCode">6-digit verification code</label>
+              <input id="guestEmailCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" />
+            </div>
+            <button type="button" class="secondary" id="guestSendCode">Send verification code</button>
+          </div>
+          <label class="check" style="margin-top: 12px">
+            <input id="guestIntentConfirm" type="checkbox" />
+            <span id="guestIntentText"></span>
+          </label>
+          <div class="actions" style="margin-top: 12px">
+            <button type="button" id="guestSignBtn">Sign document</button>
+          </div>
+          <div id="guestMsg" class="status" role="status"></div>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/guest-batch.js"></script>
+  </body>
+</html>

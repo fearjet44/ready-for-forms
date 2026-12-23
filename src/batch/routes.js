@@ -156,7 +156,7 @@ export function batchRoutes({ config, service, requireAuth, authService, pdfSign
     [
       'POST',
       route(`/batches/${ID}/documents/${ID}/sign`),
-      humanEdit(async ({ body, auth }, [id, docId]) => {
+      humanEdit(async ({ req, body, auth }, [id, docId]) => {
         const perLetter = body.requirePin === true || (body.pin !== undefined && body.pin !== null && String(body.pin).trim() !== '');
         if (perLetter) {
           if (body.intentConfirmed === false || (body.intentConfirmed !== true && !authService.isBatchPinValid(auth.session, auth.user))) {
@@ -190,6 +190,8 @@ export function batchRoutes({ config, service, requireAuth, authService, pdfSign
           placement: body.placement,
           actorUserId: auth.user.id,
           signatureIntent: BATCH_SIGNING_INTENT,
+          baseUrl: resolveRequestBaseUrl(req, config),
+          holdForCosigners: body?.holdForCosigners === true,
         });
         if (!perLetter) await authService.refreshBatchPin(auth.session);
         return ok(result);
@@ -202,6 +204,47 @@ export function batchRoutes({ config, service, requireAuth, authService, pdfSign
         const { filename, chunks } = await service.zip(Number(id), { actorUserId: auth.user.id, via: viaOf(auth) });
         return { ...file(Buffer.alloc(0), filename, { type: 'application/zip', disposition: 'attachment' }), body: chunks };
       }),
+    ],
+    [
+      'GET',
+      route(`/batches/${ID}/documents/${ID}/cosigners`),
+      batchRead(async (_c, [id, docId]) => ok(await service.listCosigners(Number(id), Number(docId)))),
+    ],
+    [
+      'PUT',
+      route(`/batches/${ID}/documents/${ID}/cosigners`),
+      batchPrepare(async ({ body, auth }, [id, docId]) =>
+        ok(await service.setCosigners(Number(id), Number(docId), body?.cosigners ?? body?.signers ?? [], { actorUserId: auth.user.id, via: viaOf(auth) })),
+      ),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/documents/${ID}/cosigners/resend`),
+      humanEdit(async ({ req, auth, body }, [id, docId]) =>
+        ok(await service.resendCosignerInvite(Number(id), Number(docId), { actorUserId: auth.user.id, baseUrl: resolveRequestBaseUrl(req, config), ttlMinutes: body?.ttlMinutes })),
+      ),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/documents/${ID}/cosigners/revoke`),
+      humanEdit(async ({ body, auth }, [id, docId]) => ok(await service.revokeCosignerInvite(Number(id), Number(docId), body?.inviteId, { actorUserId: auth.user.id }))),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/documents/${ID}/routing/send`),
+      humanEdit(async ({ req, auth, body }, [id, docId]) =>
+        ok(await service.sendHeldRouting(Number(id), Number(docId), { actorUserId: auth.user.id, baseUrl: resolveRequestBaseUrl(req, config), ttlMinutes: body?.ttlMinutes })),
+      ),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/documents/${ID}/routing/finish`),
+      humanEdit(async ({ auth }, [id, docId]) => ok(await service.finishHeldDocument(Number(id), Number(docId), { actorUserId: auth.user.id }))),
+    ],
+    [
+      'POST',
+      route(`/batches/${ID}/documents/${ID}/routing/cancel`),
+      humanEdit(async ({ auth }, [id, docId]) => ok(await service.cancelRouting(Number(id), Number(docId), { actorUserId: auth.user.id }))),
     ],
     [
       'POST',

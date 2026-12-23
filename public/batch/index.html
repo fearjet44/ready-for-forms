@@ -140,7 +140,10 @@
             <img id="boxImg" alt="" />
             <button type="button" id="handle" aria-label="Resize signature"></button>
           </div>
-          <span id="boxDate" class="sigdate" hidden></span>
+          <div id="boxDate" class="sigdate" hidden>
+            <span id="boxDateText"></span>
+            <button type="button" id="dateHandle" aria-label="Resize Date Signed field"></button>
+          </div>
         </div>
       </div>
       <div class="q-pages">
@@ -148,6 +151,8 @@
         <span id="pageLabel">Page 1 of 1</span>
         <button type="button" class="secondary" id="pageNext">Next page</button>
         <button type="button" class="secondary" id="moveDateHere" hidden>Date on this page</button>
+        <button type="button" class="secondary" id="dateToggle">Separate Date Signed</button>
+        <button type="button" class="secondary" id="cosignersBtn">Co-signers</button>
         <span id="pagePlacementHint" class="badge" hidden></span>
         <span class="spacer"></span>
         <label class="per-letter-toggle"><input type="checkbox" id="perLetterPin" /><span>PIN every document</span></label>
@@ -158,10 +163,35 @@
         <button type="button" class="secondary" id="docPrev">Back</button>
         <button type="button" class="secondary" id="skip">Skip</button>
         <button type="button" class="secondary" id="docNext">Next</button>
+        <button type="button" class="secondary" id="signHold">Sign my part</button>
         <button type="button" id="sign">Sign</button>
+        <button type="button" id="sendCosigners" hidden>Send</button>
+        <button type="button" id="finishDoc" hidden>Finish</button>
         <button type="button" id="qDone" hidden>Done</button>
       </footer>
       <div id="qMsg" class="status" role="status"></div>
+      <dialog id="cosignerGate" class="gate" aria-labelledby="cosignerTitle">
+        <div class="card">
+          <div class="micro">Sequential co-signers</div>
+          <h2 id="cosignerTitle">Send this document on</h2>
+          <p class="hint">After you sign, each co-signer gets a one-time email link. They sign in order, without a workspace account. Place their signature and Date Signed fields on the page first.</p>
+          <div id="cosignerList"></div>
+          <div class="actions" style="margin-top: 12px">
+            <button type="button" class="secondary" id="addCosigner">Add co-signer</button>
+            <button type="button" class="secondary" id="cosignerClose">Close</button>
+            <button type="button" id="saveCosigners">Save co-signers</button>
+          </div>
+          <div id="cosignerMsg" class="status" role="status"></div>
+          <div id="routingPanel" hidden>
+            <p id="routingStatus" class="hint"></p>
+            <div class="actions">
+              <button type="button" class="secondary" id="resendInvite">Resend link</button>
+              <button type="button" class="secondary" id="revokeInvite">Revoke link</button>
+              <button type="button" class="secondary" id="cancelRouting">Cancel routing</button>
+            </div>
+          </div>
+        </div>
+      </dialog>
     </div>
 
     <dialog id="pinGate" class="gate" aria-labelledby="pinGateTitle">

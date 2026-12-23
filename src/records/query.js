@@ -298,7 +298,11 @@ export async function verifyUploadedPdf({ repo, registry, pdfBytes, recordId = n
   const batchHits = await repo.findBatchDocumentsBySignedSha256(uploadedSha256);
   if (batchHits.length > 0) {
     const docHit = batchHits[0];
-    const audit = await repo.listAudit({ entityType: 'batch', entityId: docHit.batchId, limit: 100 });
+    const [audit, stages, stageVerification] = await Promise.all([
+      repo.listAudit({ entityType: 'batch_document', entityId: docHit.id, limit: 100 }),
+      repo.listDocumentSigners ? repo.listDocumentSigners(docHit.id) : [],
+      repo.verifyBatchDocumentStageChain ? repo.verifyBatchDocumentStageChain(docHit.id) : null,
+    ]);
     return {
       matched: true,
       matchKind: 'batch_document',
@@ -308,10 +312,36 @@ export async function verifyUploadedPdf({ repo, registry, pdfBytes, recordId = n
       record: null,
       batchDocument: docHit,
       audit,
-      stages: [],
-      stageVerification: null,
+      stages,
+      stageVerification,
       pdfCertification,
     };
+  }
+
+  if (repo.findBatchDocumentsByStagePdfSha256) {
+    const stageHits = await repo.findBatchDocumentsByStagePdfSha256(uploadedSha256);
+    if (stageHits.length > 0) {
+      const docHit = stageHits[0];
+      const stages = await repo.listDocumentSigners(docHit.id);
+      const matchedStage = stages.find((s) => s.pdfSha256 === uploadedSha256);
+      const [audit, stageVerification] = await Promise.all([
+        repo.listAudit({ entityType: 'batch_document', entityId: docHit.id, limit: 100 }),
+        repo.verifyBatchDocumentStageChain(docHit.id),
+      ]);
+      return {
+        matched: true,
+        matchKind: 'batch_document',
+        matchScope: 'stage',
+        matchedStageIndex: matchedStage?.stageIndex ?? null,
+        uploadedSha256,
+        record: null,
+        batchDocument: docHit,
+        audit,
+        stages,
+        stageVerification,
+        pdfCertification,
+      };
+    }
   }
 
   return {

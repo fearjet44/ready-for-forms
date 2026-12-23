@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { createAuditChainVerifier, prepareAuditRecord } from './audit-chain.js';
 import { verifyAllStageChains } from './stage-chain.js';
+import { verifyBatchDocumentStageChain } from '../batch/stage-chain.js';
 import {
   isValidRoleSlug,
   MAX_WORKSPACE_ROLES,
@@ -10,6 +11,9 @@ import {
 } from '../auth/roles.js';
 import {
   AGENT_INVITE_SELECT,
+  BATCH_DOCUMENT_SIGNER_SELECT,
+  BATCH_GUEST_INVITE_AUTH_SELECT,
+  BATCH_GUEST_INVITE_SELECT,
   BATCH_SELECT,
   checkBatchLimits,
   DELIVERY_ADAPTERS,
@@ -31,6 +35,9 @@ import {
   mapApiToken,
   mapBatch,
   mapBatchDocument,
+  mapBatchDocumentSigner,
+  mapBatchGuestInvite,
+  mapBatchGuestInviteAuth,
   mapDeliveryDestination,
   mapDeliveryDestinationWithSecret,
   mapDeliveryDownloadToken,
@@ -3221,13 +3228,20 @@ export class SqliteRepository {
       const counts = this.get(
         `SELECT count(*) AS total,
            coalesce(sum(CASE WHEN status = 'signed' THEN 1 ELSE 0 END), 0) AS signed,
-           coalesce(sum(CASE WHEN status = 'signing' THEN 1 ELSE 0 END), 0) AS signing
+           coalesce(sum(CASE WHEN status = 'signing' THEN 1 ELSE 0 END), 0) AS signing,
+           coalesce(sum(CASE WHEN routing_status IN ('held', 'in_progress') THEN 1 ELSE 0 END), 0) AS routing
          FROM batch_documents WHERE batch_id = ?`,
         id,
       );
       if (Number(counts.signing) > 0) {
         throw new StorageError('Wait for in-progress document signing to finish before completing this batch', {
           code: 'signing_in_progress',
+          status: 409,
+        });
+      }
+      if (Number(counts.routing) > 0) {
+        throw new StorageError('Finish or send documents that are waiting on co-signers before completing this batch', {
+          code: 'routing_in_progress',
           status: 409,
         });
       }
@@ -3327,7 +3341,7 @@ export class SqliteRepository {
   async setDocumentPlacement(id, placement, { actorUserId = null, via = null } = {}) {
     return this.tx(() => {
       const { changes } = this.db
-        .prepare(`UPDATE batch_documents SET placement = ?, updated_at = ${NOW} WHERE id = ? AND status IN ('pending', 'skipped')`)
+        .prepare(`UPDATE batch_documents SET placement = ?, updated_at = ${NOW} WHERE id = ? AND status IN ('pending', 'skipped') AND (routing_status IS NULL OR routing_status = 'cancelled')`)
         .run(placement == null ? null : JSON.stringify(placement), id);
       if (!changes) throw this.unchangeable(id);
       this.insertAudit({ actorUserId, action: 'batch.document.placement', entityType: 'batch_document', entityId: id, details: { placement, ...(via ? { via } : {}) } });
@@ -3337,7 +3351,7 @@ export class SqliteRepository {
 
   async skipBatchDocument(id, { actorUserId = null } = {}) {
     return this.tx(() => {
-      const { changes } = this.db.prepare(`UPDATE batch_documents SET status = 'skipped', updated_at = ${NOW} WHERE id = ? AND status = 'pending'`).run(id);
+      const { changes } = this.db.prepare(`UPDATE batch_documents SET status = 'skipped', updated_at = ${NOW} WHERE id = ? AND status = 'pending' AND (routing_status IS NULL OR routing_status = 'cancelled')`).run(id);
       if (!changes) {
         const doc = this.docIn(id);
         if (doc.status === 'skipped') return doc;
@@ -3353,9 +3367,12 @@ export class SqliteRepository {
     const s = useSerial ? normalizeScope(scope) : '';
     const settings = useSerial ? validateScopeSettings({ prefix, padding, startNumber }) : null;
     return this.tx(() => {
-      const row = this.get('SELECT status, claimed_at FROM batch_documents WHERE id = ?', documentId);
+      const row = this.get('SELECT status, claimed_at, routing_status FROM batch_documents WHERE id = ?', documentId);
       if (!row) throw notFound('Batch document', documentId);
       if (row.status === 'signed') return { state: 'signed', document: this.docIn(documentId) };
+      if (row.routing_status === 'held' || row.routing_status === 'in_progress') {
+        throw new StorageError('This document is already signed and waiting on co-signers', { code: 'routing_locked', status: 409 });
+      }
       if (row.status === 'signing') {
         if (new Date(row.claimed_at) > new Date(staleBefore)) return { state: 'busy', document: this.docIn(documentId) };
         if (useSerial) this.voidDocumentSerialsIn(documentId, 'Signing was interrupted before the signed PDF was saved', issuedBy);
@@ -3390,7 +3407,8 @@ export class SqliteRepository {
           ? this.db
               .prepare(
                 `UPDATE batch_documents SET status = 'signed', signed_pdf = ?3, signed_sha256 = ?4, signed_at = ?5, signer_name = ?6,
-                   signature_sha256 = ?7, signature_intent = ?8, placement = ?9, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
+                   signature_sha256 = ?7, signature_intent = ?8, placement = ?9, claimed_at = NULL, last_error = NULL,
+                   routing_status = CASE WHEN routing_status = 'in_progress' THEN 'completed' ELSE routing_status END, updated_at = ${NOW}
                  WHERE id = ?1 AND status = 'signing'
                    AND EXISTS (SELECT 1 FROM serials WHERE id = ?2 AND batch_document_id = ?1 AND status = 'issued')`,
               )
@@ -3408,7 +3426,8 @@ export class SqliteRepository {
           : this.db
               .prepare(
                 `UPDATE batch_documents SET status = 'signed', signed_pdf = ?2, signed_sha256 = ?3, signed_at = ?4, signer_name = ?5,
-                   signature_sha256 = ?6, signature_intent = ?7, placement = ?8, claimed_at = NULL, last_error = NULL, updated_at = ${NOW}
+                   signature_sha256 = ?6, signature_intent = ?7, placement = ?8, claimed_at = NULL, last_error = NULL,
+                   routing_status = CASE WHEN routing_status = 'in_progress' THEN 'completed' ELSE routing_status END, updated_at = ${NOW}
                  WHERE id = ?1 AND status = 'signing'`,
               )
               .run(
@@ -3496,6 +3515,439 @@ export class SqliteRepository {
     return this.docIn(id).status === 'signed'
       ? new StorageError(`Document ${id} is already signed`, { code: 'already_signed', status: 409 })
       : new StorageError(`Document ${id} is being signed`, { code: 'busy', status: 409 });
+  }
+
+  // Uploaded PDF co-signer routing (#97)
+
+  async replaceDocumentCosigners(documentId, cosigners, { actorUserId = null, via = null } = {}) {
+    const id = Number(documentId);
+    const list = Array.isArray(cosigners) ? cosigners : [];
+    return this.tx(() => {
+      const doc = this.get('SELECT id, status, routing_status FROM batch_documents WHERE id = ?', id);
+      if (!doc) throw notFound('Batch document', id);
+      if (doc.status === 'signed') throw new StorageError(`Document ${id} is already signed`, { code: 'already_signed', status: 409 });
+      if (doc.routing_status === 'in_progress') {
+        throw new StorageError('Co-signers cannot be changed after the document has been sent', { code: 'routing_locked', status: 409 });
+      }
+      this.db.prepare(`DELETE FROM batch_guest_invites WHERE document_id = ? AND consumed_at IS NULL`).run(id);
+      this.db.prepare(`DELETE FROM batch_document_signers WHERE document_id = ? AND kind = 'guest'`).run(id);
+      let stage = 1;
+      for (const c of list) {
+        this.db
+          .prepare(
+            `INSERT INTO batch_document_signers
+               (document_id, stage_index, kind, status, recipient_name, recipient_email, require_email_code, placement)
+             VALUES (?, ?, 'guest', 'waiting', ?, ?, ?, ?)`,
+          )
+          .run(id, stage, c.recipientName || null, c.recipientEmail || null, c.requireEmailCode ? 1 : 0, JSON.stringify(c.placement));
+        stage += 1;
+      }
+      this.db
+        .prepare(`UPDATE batch_documents SET stage_count = ?, current_stage_index = 0, routing_status = CASE WHEN routing_status = 'held' THEN 'held' ELSE NULL END, updated_at = ${NOW} WHERE id = ?`)
+        .run(1 + list.length, id);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.cosigners',
+        entityType: 'batch_document',
+        entityId: id,
+        details: { count: list.length, emails: list.map((c) => c.recipientEmail).filter(Boolean), ...(via ? { via } : {}) },
+      });
+      return this.listDocumentSignersSync(id);
+    });
+  }
+
+  listDocumentSignersSync(documentId) {
+    return this.all(`${BATCH_DOCUMENT_SIGNER_SELECT} WHERE document_id = ? ORDER BY stage_index`, Number(documentId)).map(mapBatchDocumentSigner);
+  }
+
+  async listDocumentSigners(documentId) {
+    return this.listDocumentSignersSync(documentId);
+  }
+
+  async getDocumentSigner(id) {
+    return mapBatchDocumentSigner(this.get(`${BATCH_DOCUMENT_SIGNER_SELECT} WHERE id = ?`, Number(id))) || null;
+  }
+
+  async getDocumentSignerSignature(id) {
+    return toBuffer(this.get('SELECT signature_png FROM batch_document_signers WHERE id = ?', Number(id))?.signature_png);
+  }
+
+  async getDocumentRoutingPdf(documentId) {
+    return toBuffer(this.get('SELECT routing_pdf FROM batch_documents WHERE id = ?', Number(documentId))?.routing_pdf);
+  }
+
+  async beginDocumentRouting({
+    documentId,
+    serialId = null,
+    routingPdf,
+    routingSha256,
+    signedAt,
+    signerName,
+    signerUserId = null,
+    signatureSha256,
+    signatureIntent = null,
+    signaturePng,
+    placement,
+    dateText,
+    stageHash,
+    actorUserId = null,
+    hold = false,
+  }) {
+    return this.tx(() => {
+      const guests = this.get(`SELECT count(*) AS n FROM batch_document_signers WHERE document_id = ? AND kind = 'guest' AND status = 'waiting'`, documentId);
+      if (!hold && Number(guests.n) < 1) throw new StorageError('Add at least one co-signer before routing', { code: 'no_cosigners', status: 409 });
+      const routingStatus = hold && Number(guests.n) < 1 ? 'held' : 'in_progress';
+      const stageIndex = routingStatus === 'held' ? 0 : 1;
+      const res =
+        serialId != null
+          ? this.db
+              .prepare(
+                `UPDATE batch_documents SET status = 'pending', claimed_at = NULL, last_error = NULL,
+                   routing_status = ?, current_stage_index = ?, routing_pdf = ?, routing_sha256 = ?,
+                   placement = ?, signer_name = ?, signature_sha256 = ?, signature_intent = ?, updated_at = ${NOW}
+                 WHERE id = ? AND status = 'signing'
+                   AND EXISTS (SELECT 1 FROM serials WHERE id = ? AND batch_document_id = ? AND status = 'issued')`,
+              )
+              .run(routingStatus, stageIndex, Buffer.from(routingPdf), routingSha256, JSON.stringify(placement), signerName, signatureSha256, signatureIntent, documentId, serialId, documentId)
+          : this.db
+              .prepare(
+                `UPDATE batch_documents SET status = 'pending', claimed_at = NULL, last_error = NULL,
+                   routing_status = ?, current_stage_index = ?, routing_pdf = ?, routing_sha256 = ?,
+                   placement = ?, signer_name = ?, signature_sha256 = ?, signature_intent = ?, updated_at = ${NOW}
+                 WHERE id = ? AND status = 'signing'`,
+              )
+              .run(routingStatus, stageIndex, Buffer.from(routingPdf), routingSha256, JSON.stringify(placement), signerName, signatureSha256, signatureIntent, documentId);
+      if (!res.changes) throw new StorageError(`Batch document ${documentId} is no longer being signed`, { code: 'claim_lost', status: 409 });
+      this.db.prepare(`DELETE FROM batch_document_signers WHERE document_id = ? AND stage_index = 0`).run(documentId);
+      this.db
+        .prepare(
+          `INSERT INTO batch_document_signers
+             (document_id, stage_index, kind, status, recipient_name, placement, signer_name, signer_user_id, signed_at,
+              signature_intent, signature_sha256, signature_png, date_text, prev_hash, stage_hash, pdf_sha256, signed_pdf)
+           VALUES (?, 0, 'workspace', 'signed', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        )
+        .run(
+          documentId,
+          signerName,
+          JSON.stringify(placement),
+          signerName,
+          signerUserId,
+          signedAt,
+          signatureIntent,
+          signatureSha256,
+          Buffer.from(signaturePng),
+          dateText,
+          stageHash,
+          routingSha256,
+          Buffer.from(routingPdf),
+        );
+      if (routingStatus === 'in_progress') {
+        this.db.prepare(`UPDATE batch_document_signers SET status = 'pending', updated_at = ${NOW} WHERE document_id = ? AND stage_index = 1`).run(documentId);
+      }
+      const doc = this.docIn(documentId);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.route',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: {
+          batchId: doc.batchId,
+          serial: doc.serial ?? null,
+          signerName,
+          signatureSha256,
+          routingSha256,
+          stageCount: doc.stageCount,
+          ...(signatureIntent ? { signatureIntent } : {}),
+          placement,
+        },
+      });
+      return doc;
+    });
+  }
+
+  async recordDocumentSignerSignature({
+    documentId,
+    signerId,
+    expectedStageIndex,
+    signerName,
+    signedAt,
+    signatureIntent = null,
+    signatureSha256,
+    signaturePng,
+    dateText,
+    prevHash = null,
+    stageHash,
+    pdfSha256,
+    signedPdf,
+    nextStageIndex = null,
+    actorUserId = null,
+    auditDetails = {},
+  }) {
+    return this.tx(() => {
+      const doc = this.get('SELECT id, routing_status, current_stage_index, status FROM batch_documents WHERE id = ?', documentId);
+      if (!doc) throw notFound('Batch document', documentId);
+      if (doc.routing_status !== 'in_progress' || Number(doc.current_stage_index) !== Number(expectedStageIndex)) {
+        throw new StorageError('This document is no longer waiting for that signer', { code: 'stale_stage', status: 409 });
+      }
+      const updated = this.db
+        .prepare(
+          `UPDATE batch_document_signers SET status = 'signed', signer_name = ?, signed_at = ?, signature_intent = ?,
+             signature_sha256 = ?, signature_png = ?, date_text = ?, prev_hash = ?, stage_hash = ?, pdf_sha256 = ?, signed_pdf = ?, updated_at = ${NOW}
+           WHERE id = ? AND document_id = ? AND stage_index = ? AND status = 'pending'`,
+        )
+        .run(
+          signerName,
+          signedAt,
+          signatureIntent,
+          signatureSha256,
+          Buffer.from(signaturePng),
+          dateText,
+          prevHash,
+          stageHash,
+          pdfSha256,
+          Buffer.from(signedPdf),
+          signerId,
+          documentId,
+          expectedStageIndex,
+        );
+      if (!updated.changes) throw new StorageError('This signer stage is no longer pending', { code: 'stale_stage', status: 409 });
+      if (nextStageIndex != null) {
+        this.db
+          .prepare(`UPDATE batch_documents SET current_stage_index = ?, routing_pdf = ?, routing_sha256 = ?, updated_at = ${NOW} WHERE id = ?`)
+          .run(nextStageIndex, Buffer.from(signedPdf), pdfSha256, documentId);
+        this.db.prepare(`UPDATE batch_document_signers SET status = 'pending', updated_at = ${NOW} WHERE document_id = ? AND stage_index = ?`).run(documentId, nextStageIndex);
+      } else {
+        this.db
+          .prepare(`UPDATE batch_documents SET routing_pdf = ?, routing_sha256 = ?, updated_at = ${NOW} WHERE id = ?`)
+          .run(Buffer.from(signedPdf), pdfSha256, documentId);
+      }
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.cosigner_sign',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: { stageIndex: expectedStageIndex, signerName, signatureSha256, pdfSha256, stageHash, ...auditDetails },
+      });
+      return { document: this.docIn(documentId), signer: mapBatchDocumentSigner(this.get(`${BATCH_DOCUMENT_SIGNER_SELECT} WHERE id = ?`, signerId)) };
+    });
+  }
+
+  async reopenDocumentSigner(signerId) {
+    this.db
+      .prepare(`UPDATE batch_document_signers SET status = 'pending', updated_at = ${NOW} WHERE id = ? AND status IN ('revoked', 'expired', 'waiting')`)
+      .run(Number(signerId));
+    return this.getDocumentSigner(signerId);
+  }
+
+  async startDocumentRouting(documentId) {
+    return this.tx(() => {
+      const doc = this.get('SELECT id, routing_status, status FROM batch_documents WHERE id = ?', Number(documentId));
+      if (!doc) throw notFound('Batch document', documentId);
+      if (doc.routing_status !== 'held' || doc.status !== 'pending') {
+        throw new StorageError('Sign your part before sending this document on', { code: 'not_held', status: 409 });
+      }
+      const guests = this.get(`SELECT count(*) AS n FROM batch_document_signers WHERE document_id = ? AND kind = 'guest' AND status = 'waiting'`, documentId);
+      if (Number(guests.n) < 1) throw new StorageError('Add at least one co-signer before sending', { code: 'no_cosigners', status: 409 });
+      this.db
+        .prepare(`UPDATE batch_documents SET routing_status = 'in_progress', current_stage_index = 1, updated_at = ${NOW} WHERE id = ?`)
+        .run(documentId);
+      this.db.prepare(`UPDATE batch_document_signers SET status = 'pending', updated_at = ${NOW} WHERE document_id = ? AND stage_index = 1`).run(documentId);
+      return this.docIn(documentId);
+    });
+  }
+
+  async claimRoutedDocumentFinal(documentId) {
+    return this.tx(() => {
+      const { changes } = this.db
+        .prepare(`UPDATE batch_documents SET status = 'signing', claimed_at = ${NOW}, updated_at = ${NOW} WHERE id = ? AND routing_status IN ('held', 'in_progress') AND status = 'pending'`)
+        .run(Number(documentId));
+      if (!changes) {
+        const doc = this.docIn(documentId);
+        if (doc.status === 'signed') return { state: 'signed', document: doc };
+        throw new StorageError(`Document ${documentId} is not ready to finalize`, { code: 'busy', status: 409 });
+      }
+      return { state: 'claimed', document: this.docIn(documentId) };
+    });
+  }
+
+  async releaseRoutedDocumentFinalClaim(documentId) {
+    this.db
+      .prepare(`UPDATE batch_documents SET status = 'pending', claimed_at = NULL, updated_at = ${NOW} WHERE id = ? AND status = 'signing' AND routing_status IN ('held', 'in_progress')`)
+      .run(Number(documentId));
+  }
+
+  async cancelDocumentRouting(documentId, { actorUserId = null, reason = 'cancelled' } = {}) {
+    return this.tx(() => {
+      const doc = this.get('SELECT id, routing_status, status FROM batch_documents WHERE id = ?', documentId);
+      if (!doc) throw notFound('Batch document', documentId);
+      if (doc.status === 'signed') throw new StorageError(`Document ${documentId} is already signed`, { code: 'already_signed', status: 409 });
+      if (doc.routing_status !== 'in_progress' && doc.routing_status !== 'held') {
+        throw new StorageError('This document is not waiting on co-signers', { code: 'not_routing', status: 409 });
+      }
+      const guests = this.all(
+        `SELECT recipient_name, recipient_email, require_email_code, placement FROM batch_document_signers
+         WHERE document_id = ? AND kind = 'guest' ORDER BY stage_index`,
+        documentId,
+      );
+      this.db.prepare(`DELETE FROM batch_guest_invites WHERE document_id = ?`).run(documentId);
+      this.db.prepare(`DELETE FROM batch_document_signers WHERE document_id = ?`).run(documentId);
+      let stage = 1;
+      for (const guest of guests) {
+        this.db
+          .prepare(
+            `INSERT INTO batch_document_signers
+               (document_id, stage_index, kind, status, recipient_name, recipient_email, require_email_code, placement)
+             VALUES (?, ?, 'guest', 'waiting', ?, ?, ?, ?)`,
+          )
+          .run(documentId, stage, guest.recipient_name, guest.recipient_email, guest.require_email_code, guest.placement);
+        stage += 1;
+      }
+      this.db
+        .prepare(`UPDATE batch_documents SET routing_status = 'cancelled', routing_pdf = NULL, routing_sha256 = NULL, current_stage_index = 0, status = 'pending', claimed_at = NULL, updated_at = ${NOW} WHERE id = ?`)
+        .run(documentId);
+      this.insertAudit({
+        actorUserId,
+        action: 'batch.document.route_cancel',
+        entityType: 'batch_document',
+        entityId: documentId,
+        details: { reason },
+      });
+      return this.docIn(documentId);
+    });
+  }
+
+  async createBatchGuestInvite({
+    tokenSha256,
+    tokenPrefix,
+    documentId,
+    signerId,
+    recipientName = null,
+    recipientEmail = null,
+    requireEmailCode = false,
+    expiresAt,
+    createdByUserId = null,
+  }) {
+    return this.wrap(() => {
+      const inserted = this.get(
+        `INSERT INTO batch_guest_invites
+           (token_sha256, token_prefix, document_id, signer_id, recipient_name, recipient_email, require_email_code, expires_at, created_by_user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        tokenSha256,
+        tokenPrefix,
+        Number(documentId),
+        Number(signerId),
+        recipientName || null,
+        recipientEmail || null,
+        requireEmailCode ? 1 : 0,
+        String(expiresAt),
+        createdByUserId != null ? Number(createdByUserId) : null,
+      );
+      return mapBatchGuestInvite(this.get(`${BATCH_GUEST_INVITE_SELECT} WHERE g.id = ?`, inserted.id));
+    });
+  }
+
+  async getBatchGuestInvite(id) {
+    return mapBatchGuestInvite(this.get(`${BATCH_GUEST_INVITE_SELECT} WHERE g.id = ?`, Number(id))) || null;
+  }
+
+  async getBatchGuestInviteByTokenHash(tokenSha256) {
+    return mapBatchGuestInviteAuth(this.get(`${BATCH_GUEST_INVITE_AUTH_SELECT} WHERE g.token_sha256 = ?`, String(tokenSha256))) || null;
+  }
+
+  async listBatchGuestInvites({ documentId = null, limit = 100 } = {}) {
+    const safeLimit = Math.min(Math.max(1, Number(limit) || 100), 200);
+    return this.all(
+      `${BATCH_GUEST_INVITE_SELECT}
+       WHERE (?1 IS NULL OR g.document_id = ?1)
+       ORDER BY g.created_at DESC, g.id DESC LIMIT ?2`,
+      documentId != null ? Number(documentId) : null,
+      safeLimit,
+    ).map(mapBatchGuestInvite);
+  }
+
+  async revokeBatchGuestInvite(id, revokedAt = new Date().toISOString()) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const existing = this.get('SELECT id, consumed_at, revoked_at, signer_id FROM batch_guest_invites WHERE id = ?', numId);
+      if (!existing) throw notFound('Guest invite', numId);
+      if (existing.consumed_at != null) throw new StorageError('This guest signing link has already been completed', { code: 'already_consumed', status: 409 });
+      if (existing.revoked_at != null) throw new StorageError('This guest signing link has already been revoked', { code: 'already_revoked', status: 409 });
+      this.db.prepare('UPDATE batch_guest_invites SET revoked_at = ? WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL').run(String(revokedAt), numId);
+      this.db.prepare(`UPDATE batch_document_signers SET status = 'revoked', updated_at = ${NOW} WHERE id = ? AND status = 'pending'`).run(existing.signer_id);
+      return mapBatchGuestInvite(this.get(`${BATCH_GUEST_INVITE_SELECT} WHERE g.id = ?`, numId));
+    });
+  }
+
+  async setBatchGuestInviteEmailCode({ id, emailCodeSha256, emailCodeExpiresAt }) {
+    const numId = Number(id);
+    return this.tx(() => {
+      const updated = this.get(
+        `UPDATE batch_guest_invites SET email_code_sha256 = ?, email_code_expires_at = ?, email_code_attempts = 0
+         WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL RETURNING id`,
+        String(emailCodeSha256),
+        String(emailCodeExpiresAt),
+        numId,
+      );
+      if (!updated) throw notFound('Guest invite', numId);
+      return mapBatchGuestInvite(this.get(`${BATCH_GUEST_INVITE_SELECT} WHERE g.id = ?`, numId));
+    });
+  }
+
+  async recordBatchGuestInviteEmailCodeFailure(id) {
+    const row = this.get(
+      `UPDATE batch_guest_invites SET email_code_attempts = email_code_attempts + 1
+       WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL RETURNING email_code_attempts`,
+      Number(id),
+    );
+    return row ? Number(row.email_code_attempts) : null;
+  }
+
+  async claimBatchGuestInvite({ tokenSha256, now = new Date().toISOString(), signerName, emailVerifiedAt = null }) {
+    const nowIso = String(now);
+    return this.tx(() => {
+      const claimed = this.get(
+        `UPDATE batch_guest_invites
+         SET consumed_at = ?, signer_name = ?, email_verified_at = COALESCE(email_verified_at, ?)
+         WHERE token_sha256 = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+         RETURNING id`,
+        nowIso,
+        String(signerName || '').trim().slice(0, 120),
+        emailVerifiedAt ? String(emailVerifiedAt) : null,
+        String(tokenSha256),
+        nowIso,
+      );
+      if (!claimed) {
+        const existing = this.get('SELECT id, consumed_at, revoked_at, expires_at FROM batch_guest_invites WHERE token_sha256 = ?', String(tokenSha256));
+        if (!existing) throw new StorageError('Invalid guest signing link', { code: 'invalid_invite', status: 404 });
+        if (existing.revoked_at != null) throw new StorageError('This guest signing link has been revoked', { code: 'invite_revoked', status: 410 });
+        if (existing.consumed_at != null) throw new StorageError('This document has already been signed with this link', { code: 'invite_consumed', status: 409 });
+        throw new StorageError('This guest signing link has expired', { code: 'invite_expired', status: 410 });
+      }
+      return mapBatchGuestInvite(this.get(`${BATCH_GUEST_INVITE_SELECT} WHERE g.id = ?`, claimed.id));
+    });
+  }
+
+  async releaseBatchGuestInviteClaim({ id, consumedAt }) {
+    this.db
+      .prepare(`UPDATE batch_guest_invites SET consumed_at = NULL, signer_name = NULL WHERE id = ? AND consumed_at = ?`)
+      .run(Number(id), String(consumedAt));
+  }
+
+  async findBatchDocumentsByStagePdfSha256(pdfSha256) {
+    const hash = String(pdfSha256 ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hash)) return [];
+    return this.all(
+      `SELECT d.id FROM batch_document_signers s JOIN batch_documents d ON d.id = s.document_id
+       WHERE s.pdf_sha256 = ? OR d.routing_sha256 = ? ORDER BY d.id DESC LIMIT 10`,
+      hash,
+      hash,
+    ).map((r) => this.docIn(r.id));
+  }
+
+  async verifyBatchDocumentStageChain(documentId) {
+    const doc = await this.getBatchDocument(documentId);
+    if (!doc) throw notFound('Batch document', documentId);
+    return verifyBatchDocumentStageChain(doc, await this.listDocumentSigners(documentId));
   }
 
   // Audit

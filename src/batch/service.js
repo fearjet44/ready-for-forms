@@ -21,10 +21,31 @@ import {
   validTimeZone,
 } from './pdf.js';
 import { normalizePlacement, samePlacement } from './placement.js';
+import { computeBatchStageHash } from './stage-chain.js';
+import {
+  DEFAULT_GUEST_TTL_MINUTES,
+  EMAIL_CODE_TTL_MINUTES,
+  MAX_EMAIL_CODE_ATTEMPTS,
+  MAX_GUEST_TTL_MINUTES,
+  MIN_GUEST_TTL_MINUTES,
+  computeGuestInviteStatus,
+  maskEmail,
+} from '../guest/service.js';
+import {
+  eq,
+  generateEmailVerificationCode,
+  generateGuestInviteToken,
+  guestInvitePrefix,
+  hashToken,
+} from '../auth/crypto.js';
+import { sendMail, validateRecipients } from '../mail/deliver.js';
 
 export const BATCH_SCOPE = 'DA';
 export const BATCH_SIGNING_INTENT =
   'I intend to sign these batch documents and attest that my signature is authentic.';
+export const BATCH_GUEST_SIGNING_INTENT =
+  'I intend to sign this document and attest that my signature is authentic.';
+export const MAX_DOCUMENT_COSIGNERS = 5;
 const STAMP_FAILED = 'PDF stamp failed after issue';
 const SAVE_FAILED = 'Saving the signed PDF failed after issue';
 
@@ -103,7 +124,7 @@ export function resolveBatchSerialConfig({ serialScope, serialPrefix, serialPadd
  *
  * `stamp` is injectable so tests can make stamping fail after a serial was issued.
  */
-export function createBatchService({ repo, limits = {}, deliveryService = null, logger = console, pdfSigner = null, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000 }) {
+export function createBatchService({ repo, limits = {}, deliveryService = null, logger = console, pdfSigner = null, stamp = stampDocument, clock = () => new Date(), staleMs = 120_000, waitMs = 15_000, config = null, send = null }) {
   const defaultSerial = resolveBatchSerialConfig({ defaults: limits });
 
   async function batchOr404(batchId) {
@@ -125,6 +146,126 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
   }
 
   const effectivePlacement = (batch, doc) => doc.placement || batch.placement || null;
+
+  const cleanText = (raw, maxLen) => {
+    const s = String(raw ?? '')
+      .replace(/[\x00-\x1f\x7f]/g, ' ')
+      .trim();
+    return s ? s.slice(0, maxLen) : null;
+  };
+
+  function normalizeCosigners(raw) {
+    if (raw == null) return [];
+    if (!Array.isArray(raw)) throw httpError(400, 'cosigners must be an array', { code: 'invalid_cosigners' });
+    if (raw.length > MAX_DOCUMENT_COSIGNERS) {
+      throw httpError(400, `A document can have at most ${MAX_DOCUMENT_COSIGNERS} co-signers`, { code: 'too_many_cosigners' });
+    }
+    const seen = new Set();
+    return raw.map((item, i) => {
+      const name = cleanText(item?.name ?? item?.recipientName, 120);
+      if (!name || name.length < 2) throw httpError(400, `Co-signer ${i + 1}: enter their full name`, { code: 'invalid_cosigner' });
+      const check = validateRecipients(String(item?.email ?? item?.recipientEmail ?? '').trim(), { required: true, max: 1 });
+      if (check.errors.length || check.to.length !== 1) {
+        throw httpError(400, `Co-signer ${i + 1}: enter a valid email address`, { code: 'invalid_email' });
+      }
+      const email = check.to[0];
+      if (seen.has(email.toLowerCase())) throw httpError(400, `${email} is already a co-signer`, { code: 'duplicate_cosigner' });
+      seen.add(email.toLowerCase());
+      if (!item?.placement) throw httpError(400, `Co-signer ${i + 1}: place their signature field`, { code: 'placement_required' });
+      return {
+        recipientName: name,
+        recipientEmail: email,
+        requireEmailCode: Boolean(item.requireEmailCode),
+        placement: normalizePlacement(item.placement),
+      };
+    });
+  }
+
+  async function sendBatchMail({ to, subject, text }) {
+    if (send) {
+      const res = await send(config, { to: [to], subject, text });
+      return { sent: true, dryRun: false, id: res?.id ? String(res.id) : null };
+    }
+    if (config?.dryRun) return { sent: false, dryRun: true, wouldEmail: [to] };
+    if (!config || (Array.isArray(config.missing) && config.missing.length > 0)) {
+      return { sent: false, dryRun: false, error: 'Mail transport is not configured on this server' };
+    }
+    const res = await sendMail(config, { to: [to], subject, text });
+    return { sent: true, dryRun: false, id: res?.id ? String(res.id) : null };
+  }
+
+  async function signedStageStamps(documentId) {
+    const stages = (await repo.listDocumentSigners(documentId)).filter((s) => s.status === 'signed');
+    const stamps = [];
+    for (const stage of stages) {
+      const png = await repo.getDocumentSignerSignature(stage.id);
+      if (!png) continue;
+      stamps.push({ placement: stage.placement, signaturePng: png, dateText: stage.dateText });
+    }
+    return stamps;
+  }
+
+  async function issueGuestInvite(doc, signer, { actorUserId, baseUrl, ttlMinutes, sendEmail }) {
+    let minutes = ttlMinutes == null || ttlMinutes === '' ? DEFAULT_GUEST_TTL_MINUTES : Number(ttlMinutes);
+    if (!Number.isInteger(minutes) || minutes < MIN_GUEST_TTL_MINUTES || minutes > MAX_GUEST_TTL_MINUTES) {
+      throw httpError(400, `Link expiration must be between ${MIN_GUEST_TTL_MINUTES} minutes and 30 days`, { code: 'invalid_ttl' });
+    }
+    const now = clock();
+    const rawToken = generateGuestInviteToken();
+    const invite = await repo.createBatchGuestInvite({
+      tokenSha256: hashToken(rawToken),
+      tokenPrefix: guestInvitePrefix(rawToken),
+      documentId: doc.id,
+      signerId: signer.id,
+      recipientName: signer.recipientName,
+      recipientEmail: signer.recipientEmail,
+      requireEmailCode: signer.requireEmailCode,
+      expiresAt: new Date(now.getTime() + minutes * 60_000).toISOString(),
+      createdByUserId: actorUserId,
+    });
+    const origin = String(baseUrl || '').trim().replace(/\/+$/, '');
+    const guestPath = `/guest-batch/${rawToken}`;
+    const guestUrl = origin ? `${origin}${guestPath}` : guestPath;
+    let emailDelivery = null;
+    if (sendEmail && signer.recipientEmail) {
+      const greeting = signer.recipientName ? `Hello ${signer.recipientName},` : 'Hello,';
+      const subject = `Please sign: ${doc.filename}`;
+      const text = [
+        greeting,
+        '',
+        `You have been sent a one-time signing link for "${doc.filename}".`,
+        '',
+        `Open the document here: ${guestUrl}`,
+        '',
+        `This link can be used once and expires on ${new Date(invite.expiresAt).toUTCString()}.`,
+        ...(signer.requireEmailCode
+          ? ['For verification, you will be asked to enter a 6-digit code sent to this email address before signing.']
+          : []),
+      ].join('\n');
+      try {
+        emailDelivery = await sendBatchMail({ to: signer.recipientEmail, subject, text });
+      } catch (err) {
+        logger?.warn?.(`[batch] co-signer invite email failed for invite ${invite.id}: ${err.message}`);
+        emailDelivery = { sent: false, dryRun: false, error: 'Failed to email invite link; copy and share it manually.' };
+      }
+    }
+    await repo.appendAudit({
+      actorUserId,
+      action: 'batch.guest_invite.create',
+      entityType: 'batch_document',
+      entityId: doc.id,
+      details: {
+        inviteId: invite.id,
+        tokenPrefix: invite.tokenPrefix,
+        recipientName: signer.recipientName,
+        hasRecipientEmail: Boolean(signer.recipientEmail),
+        requireEmailCode: Boolean(signer.requireEmailCode),
+        expiresAt: invite.expiresAt,
+        stageIndex: signer.stageIndex,
+      },
+    });
+    return { invite: { ...invite, status: computeGuestInviteStatus(invite, now.getTime()) }, token: rawToken, guestPath, guestUrl, emailDelivery };
+  }
 
   return {
     limits,
@@ -185,7 +326,13 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
 
     async getBatch(batchId) {
       const batch = await batchOr404(batchId);
-      return { batch, documents: await repo.listBatchDocuments(batch.id) };
+      const documents = await repo.listBatchDocuments(batch.id);
+      const withSigners = [];
+      for (const doc of documents) {
+        const signers = await repo.listDocumentSigners(doc.id);
+        withSigners.push({ ...doc, signers });
+      }
+      return { batch, documents: withSigners };
     },
 
     /** Validate and store one uploaded PDF. Rejections are audited (without the file name). */
@@ -339,6 +486,12 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
           filename: signedFilename(doc.serial, doc.filename, { serialEnabled: includeSerial }),
         };
       }
+      if (doc.routingStatus === 'in_progress' || doc.routingStatus === 'held') {
+        const routingPdf = await repo.getDocumentRoutingPdf(doc.id);
+        if (routingPdf) {
+          return { doc, pdf: routingPdf, filename: `INPROGRESS_${cleanFilename(doc.filename)}` };
+        }
+      }
       const { pdf } = await stamp(await repo.getBatchDocumentPdf(doc.id, 'original'), {
         serial: '',
         includeSerial,
@@ -359,10 +512,12 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
      * result back; a concurrent one waits for it. The serial is issued inside the claim
      * transaction, and voided with a reason if stamping or saving fails afterwards.
      */
-    async sign(batchId, documentId, { placement, actorUserId = null, signatureIntent = BATCH_SIGNING_INTENT } = {}) {
+    async sign(batchId, documentId, { placement, actorUserId = null, signatureIntent = BATCH_SIGNING_INTENT, baseUrl = '', holdForCosigners = false } = {}) {
       const batch = await batchOr404(batchId);
       let doc = await documentOr404(batchId, documentId);
       if (doc.status === 'signed') return { document: doc, alreadySigned: true };
+      if (doc.routingStatus === 'in_progress') return { document: doc, alreadySigned: true, routed: true };
+      if (doc.routingStatus === 'held') return { document: doc, alreadySigned: true, held: true };
       requireMutable(batch);
       if (!batch.hasSignature) throw httpError(409, 'Add the signature before signing');
 
@@ -411,13 +566,61 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       let stage = STAMP_FAILED;
       try {
         const signedAt = clock();
+        const dateText = signedDate(signedAt, batch.timezone);
+        const guests = (await repo.listDocumentSigners(doc.id)).filter((s) => s.kind === 'guest' && s.status === 'waiting');
         const { pdf: stamped } = await stamp(original, {
           serial: serial ? serial.formatted : '',
           includeSerial,
           placement: use,
           signaturePng,
-          dateText: signedDate(signedAt, batch.timezone),
+          dateText,
         });
+        if (guests.length || holdForCosigners) {
+          const routingSha256 = sha256(stamped);
+          const stageHash = computeBatchStageHash({
+            documentId: doc.id,
+            stageIndex: 0,
+            prevHash: null,
+            placement: use,
+            signerUserId: actorUserId,
+            signerName: batch.signerName,
+            signedAt: signedAt.toISOString(),
+            signatureIntent,
+            signatureSha256: batch.signatureSha256,
+            dateText,
+            pdfSha256: routingSha256,
+          });
+          stage = SAVE_FAILED;
+          const document = await repo.beginDocumentRouting({
+            documentId: doc.id,
+            serialId: serial ? serial.id : null,
+            routingPdf: stamped,
+            routingSha256,
+            signedAt: signedAt.toISOString(),
+            signerName: batch.signerName,
+            signerUserId: actorUserId,
+            signatureSha256: batch.signatureSha256,
+            signatureIntent,
+            signaturePng,
+            placement: use,
+            dateText,
+            stageHash,
+            actorUserId,
+            hold: Boolean(holdForCosigners) && guests.length === 0,
+          });
+          if (document.routingStatus === 'held') {
+            return { document, alreadySigned: false, held: true };
+          }
+          const first = (await repo.listDocumentSigners(doc.id)).find((s) => s.stageIndex === 1);
+          const invite = first
+            ? await issueGuestInvite(document, first, {
+                actorUserId,
+                baseUrl,
+                sendEmail: Boolean(first.recipientEmail),
+              })
+            : null;
+          return { document, alreadySigned: false, routed: true, invite };
+        }
         const tenantName = pdfSigner?.isEnabled?.() && repo ? (await getOrgBrandingSettings(repo)).orgName : null;
         const pdf = await certifyPdf(stamped, {
           signer: pdfSigner,
@@ -542,6 +745,346 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
         }
       }
       return { batch, alreadyCompleted, deliveries };
+    },
+
+    async listCosigners(batchId, documentId) {
+      await documentOr404(batchId, documentId);
+      const signers = await repo.listDocumentSigners(documentId);
+      const invites = await repo.listBatchGuestInvites({ documentId, limit: 50 });
+      const nowMs = clock().getTime();
+      return {
+        signers,
+        invites: invites.map((invite) => ({ ...invite, status: computeGuestInviteStatus(invite, nowMs) })),
+      };
+    },
+
+    async setCosigners(batchId, documentId, cosigners, { actorUserId = null, via = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
+      const doc = await documentOr404(batchId, documentId);
+      if (doc.status === 'signed') throw httpError(409, 'This document is already signed');
+      if (doc.routingStatus === 'in_progress') throw httpError(409, 'Co-signers cannot be changed after the document has been sent', { code: 'routing_locked' });
+      const normalized = normalizeCosigners(cosigners);
+      const signers = await repo.replaceDocumentCosigners(doc.id, normalized, { actorUserId, via });
+      return { document: await repo.getBatchDocument(doc.id), signers };
+    },
+
+    async resendCosignerInvite(batchId, documentId, { actorUserId = null, baseUrl = '', ttlMinutes = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
+      const doc = await documentOr404(batchId, documentId);
+      if (doc.routingStatus !== 'in_progress') throw httpError(409, 'This document is not waiting on a co-signer', { code: 'not_routing' });
+      let signer = (await repo.listDocumentSigners(doc.id)).find((s) => s.stageIndex === doc.currentStageIndex);
+      if (!signer || signer.kind !== 'guest') throw httpError(409, 'No co-signer is waiting', { code: 'not_routing' });
+      const open = (await repo.listBatchGuestInvites({ documentId: doc.id, limit: 20 })).find(
+        (inv) => inv.signerId === signer.id && !inv.consumedAt && !inv.revokedAt,
+      );
+      if (open) await repo.revokeBatchGuestInvite(open.id, clock().toISOString());
+      signer = await repo.reopenDocumentSigner(signer.id);
+      return issueGuestInvite(doc, signer, { actorUserId, baseUrl, ttlMinutes, sendEmail: Boolean(signer.recipientEmail) });
+    },
+
+    async revokeCosignerInvite(batchId, documentId, inviteId, { actorUserId = null } = {}) {
+      await batchOr404(batchId);
+      const doc = await documentOr404(batchId, documentId);
+      const invite = await repo.getBatchGuestInvite(Number(inviteId));
+      if (!invite || invite.documentId !== doc.id) throw httpError(404, 'Guest invite not found');
+      const revoked = await repo.revokeBatchGuestInvite(invite.id, clock().toISOString());
+      await repo.appendAudit({
+        actorUserId,
+        action: 'batch.guest_invite.revoke',
+        entityType: 'batch_document',
+        entityId: doc.id,
+        details: { inviteId: invite.id, tokenPrefix: invite.tokenPrefix },
+      });
+      return { invite: { ...revoked, status: computeGuestInviteStatus(revoked, clock().getTime()) } };
+    },
+
+    async sendHeldRouting(batchId, documentId, { actorUserId = null, baseUrl = '', ttlMinutes = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
+      const doc = await documentOr404(batchId, documentId);
+      if (doc.routingStatus !== 'held') throw httpError(409, 'Sign your part before sending this document on', { code: 'not_held' });
+      const document = await repo.startDocumentRouting(doc.id);
+      const first = (await repo.listDocumentSigners(doc.id)).find((s) => s.stageIndex === 1);
+      const invite = first
+        ? await issueGuestInvite(document, first, {
+            actorUserId,
+            baseUrl,
+            ttlMinutes,
+            sendEmail: Boolean(first.recipientEmail),
+          })
+        : null;
+      await repo.appendAudit({
+        actorUserId,
+        action: 'batch.document.route',
+        entityType: 'batch_document',
+        entityId: doc.id,
+        details: { batchId: doc.batchId, sent: true, awaiting: first?.recipientName ?? null },
+      });
+      return { document: await repo.getBatchDocument(doc.id), routed: true, invite };
+    },
+
+    async finishHeldDocument(batchId, documentId, { actorUserId = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
+      const doc = await documentOr404(batchId, documentId);
+      if (doc.status === 'signed') return { document: doc, alreadySigned: true };
+      if (doc.routingStatus !== 'held') throw httpError(409, 'This document is not waiting to be finished', { code: 'not_held' });
+      const guests = (await repo.listDocumentSigners(doc.id)).filter((s) => s.kind === 'guest' && s.status === 'waiting');
+      if (guests.length) throw httpError(409, 'Send this document to the co-signers, or remove them before finishing', { code: 'cosigners_pending' });
+      const claimFinal = await repo.claimRoutedDocumentFinal(doc.id);
+      if (claimFinal.state === 'signed') return { document: claimFinal.document, alreadySigned: true };
+      try {
+        const routingPdf = await repo.getDocumentRoutingPdf(doc.id);
+        const tenantName = pdfSigner?.isEnabled?.() && repo ? (await getOrgBrandingSettings(repo)).orgName : null;
+        const certified = await certifyPdf(routingPdf, { signer: pdfSigner, tenantName, signingDate: clock(), logger });
+        const document = await repo.completeDocumentSigning({
+          documentId: doc.id,
+          serialId: doc.serialId,
+          signedPdf: certified,
+          signedSha256: sha256(certified),
+          signedAt: clock().toISOString(),
+          signerName: doc.signerName,
+          signatureSha256: doc.signatureSha256,
+          signatureIntent: doc.signatureIntent,
+          placement: doc.placement,
+          actorUserId,
+        });
+        return { document, alreadySigned: false };
+      } catch (err) {
+        await repo.releaseRoutedDocumentFinalClaim(doc.id).catch(() => {});
+        throw err;
+      }
+    },
+
+    async cancelRouting(batchId, documentId, { actorUserId = null } = {}) {
+      const batch = await batchOr404(batchId);
+      requireMutable(batch);
+      const doc = await documentOr404(batchId, documentId);
+      const cancelled = await repo.cancelDocumentRouting(doc.id, { actorUserId });
+      if (doc.serialId) {
+        await repo.voidSerial({ scope: doc.serialScope, number: doc.serialNumber, reason: 'Co-signer routing cancelled', voidedBy: actorUserId }).catch(() => {});
+      }
+      return { document: cancelled };
+    },
+
+    async loadPendingBatchInvite(rawToken) {
+      const cleanToken = String(rawToken ?? '').trim();
+      if (!cleanToken) throw httpError(404, 'Invalid guest signing link', { code: 'invalid_invite' });
+      const invite = await repo.getBatchGuestInviteByTokenHash(hashToken(cleanToken));
+      if (!invite) throw httpError(404, 'Invalid guest signing link', { code: 'invalid_invite' });
+      const status = computeGuestInviteStatus(invite, clock().getTime());
+      if (status === 'revoked') throw httpError(410, 'This guest signing link has been revoked by the sender.', { code: 'invite_revoked' });
+      if (status === 'consumed') throw httpError(409, 'This document has already been signed with this link.', { code: 'invite_consumed', completedAt: invite.consumedAt });
+      if (status === 'expired') throw httpError(410, 'This guest signing link has expired.', { code: 'invite_expired' });
+      if (invite.routingStatus !== 'in_progress' || invite.signerStatus !== 'pending') {
+        throw httpError(409, 'This document is not waiting for your signature.', { code: 'not_your_turn' });
+      }
+      return invite;
+    },
+
+    async getBatchGuestSession(rawToken) {
+      const invite = await this.loadPendingBatchInvite(rawToken);
+      const nowMs = clock().getTime();
+      const emailCodeActive = Boolean(
+        invite.hasEmailCode &&
+          invite.emailCodeExpiresAt &&
+          new Date(invite.emailCodeExpiresAt).getTime() > nowMs &&
+          invite.emailCodeAttempts < MAX_EMAIL_CODE_ATTEMPTS,
+      );
+      return {
+        status: 'pending',
+        kind: 'batch_document',
+        expiresAt: invite.expiresAt,
+        recipientName: invite.recipientName,
+        requireEmailCode: invite.requireEmailCode,
+        maskedEmail: invite.requireEmailCode && invite.recipientEmail ? maskEmail(invite.recipientEmail) : null,
+        emailCodeSent: emailCodeActive,
+        signingIntent: BATCH_GUEST_SIGNING_INTENT,
+        filename: invite.filename,
+        pageCount: invite.pageCount,
+        placement: invite.placement,
+        stageIndex: invite.stageIndex,
+      };
+    },
+
+    async batchGuestPdf(rawToken) {
+      const invite = await this.loadPendingBatchInvite(rawToken);
+      const pdf = (await repo.getDocumentRoutingPdf(invite.documentId)) || (await repo.getBatchDocumentPdf(invite.documentId, 'original'));
+      return { pdf, filename: invite.filename || 'document.pdf' };
+    },
+
+    async sendBatchGuestEmailCode(rawToken) {
+      const invite = await this.loadPendingBatchInvite(rawToken);
+      if (!invite.requireEmailCode || !invite.recipientEmail) {
+        throw httpError(400, 'Email verification code is not required for this link', { code: 'email_code_not_required' });
+      }
+      const code = generateEmailVerificationCode();
+      const expiresAt = new Date(clock().getTime() + EMAIL_CODE_TTL_MINUTES * 60_000).toISOString();
+      const subject = `Verification code for ${invite.filename || 'your document'}`;
+      const text = [
+        invite.recipientName ? `Hello ${invite.recipientName},` : 'Hello,',
+        '',
+        `Your 6-digit signing verification code is:`,
+        '',
+        `    ${code}`,
+        '',
+        `This code expires in ${EMAIL_CODE_TTL_MINUTES} minutes. If you did not request this code, you can ignore this message.`,
+      ].join('\n');
+      const delivery = await sendBatchMail({ to: invite.recipientEmail, subject, text });
+      if (!delivery.sent && !delivery.dryRun) {
+        throw httpError(503, delivery.error || 'Could not send verification email', { code: 'mail_not_configured' });
+      }
+      await repo.setBatchGuestInviteEmailCode({ id: invite.id, emailCodeSha256: hashToken(code), emailCodeExpiresAt: expiresAt });
+      await repo.appendAudit({
+        actorUserId: null,
+        action: 'batch.guest_invite.email_code_sent',
+        entityType: 'batch_document',
+        entityId: invite.documentId,
+        details: { via: 'guest-link', inviteId: invite.id, tokenPrefix: invite.tokenPrefix, expiresAt, dryRun: Boolean(delivery.dryRun) },
+      });
+      return { ok: true, maskedEmail: maskEmail(invite.recipientEmail), expiresAt, dryRun: Boolean(delivery.dryRun) };
+    },
+
+    async submitBatchGuestSignature({ rawToken, body = {}, baseUrl = '' } = {}) {
+      const invite = await this.loadPendingBatchInvite(rawToken);
+      const now = clock();
+      const nowIso = now.toISOString();
+      const cleanSignerName = cleanText(body?.signerName, 120);
+      if (!cleanSignerName || cleanSignerName.length < 2) {
+        throw httpError(400, 'Please enter your full name to sign this document', { code: 'signer_name_required' });
+      }
+      if (body?.intentConfirmed !== true) {
+        throw httpError(400, 'You must confirm your electronic signature intent to submit', { code: 'intent_required' });
+      }
+      let emailVerifiedAt = null;
+      if (invite.requireEmailCode) {
+        const submittedCode = String(body?.emailCode ?? '').trim();
+        if (!/^\d{6}$/.test(submittedCode)) throw httpError(401, 'Enter the 6-digit verification code sent to your email', { code: 'email_code_required' });
+        if (!invite.emailCodeSha256 || !invite.emailCodeExpiresAt) throw httpError(401, 'Request a verification code first', { code: 'email_code_not_sent' });
+        if (invite.emailCodeAttempts >= MAX_EMAIL_CODE_ATTEMPTS) {
+          throw httpError(429, 'Too many incorrect verification attempts. Request a new code.', { code: 'email_code_locked' });
+        }
+        if (new Date(invite.emailCodeExpiresAt).getTime() <= now.getTime()) {
+          throw httpError(401, 'Verification code has expired. Request a new code.', { code: 'email_code_expired' });
+        }
+        if (!eq(hashToken(submittedCode), invite.emailCodeSha256)) {
+          const attempts = await repo.recordBatchGuestInviteEmailCodeFailure(invite.id);
+          throw httpError(401, 'Incorrect verification code', { code: 'invalid_email_code', attemptsRemaining: Math.max(0, MAX_EMAIL_CODE_ATTEMPTS - (attempts ?? MAX_EMAIL_CODE_ATTEMPTS)) });
+        }
+        emailVerifiedAt = nowIso;
+      }
+      const signaturePng = await validateSignaturePngDataUrl(body?.signature);
+      const signatureSha256 = sha256(signaturePng);
+      const batch = await repo.getBatch(invite.batchId);
+      const dateText = signedDate(now, batch?.timezone);
+      const original = await repo.getBatchDocumentPdf(invite.documentId, 'original');
+      const prior = await signedStageStamps(invite.documentId);
+      const includeSerial = batch?.serialEnabled !== false;
+      const doc = await repo.getBatchDocument(invite.documentId);
+      const { pdf: stamped } = await stamp(original, {
+        serial: doc.serial || '',
+        includeSerial,
+        placement: null,
+        signaturePng: null,
+        dateText: null,
+        stamps: [...prior, { placement: invite.placement, signaturePng, dateText }],
+      });
+      const claimed = await repo.claimBatchGuestInvite({
+        tokenSha256: invite.tokenSha256,
+        now: nowIso,
+        signerName: cleanSignerName,
+        emailVerifiedAt,
+      });
+      try {
+        const stages = await repo.listDocumentSigners(invite.documentId);
+        const prev = stages.filter((s) => s.status === 'signed').at(-1);
+        const pdfSha256 = sha256(stamped);
+        const stageHash = computeBatchStageHash({
+          documentId: invite.documentId,
+          stageIndex: invite.stageIndex,
+          prevHash: prev?.stageHash ?? null,
+          placement: invite.placement,
+          signerName: cleanSignerName,
+          signerEmail: invite.recipientEmail,
+          signedAt: nowIso,
+          signatureIntent: BATCH_GUEST_SIGNING_INTENT,
+          signatureSha256,
+          dateText,
+          pdfSha256,
+        });
+        const next = stages.find((s) => s.stageIndex === invite.stageIndex + 1 && s.kind === 'guest');
+        await repo.recordDocumentSignerSignature({
+          documentId: invite.documentId,
+          signerId: invite.signerId,
+          expectedStageIndex: invite.stageIndex,
+          signerName: cleanSignerName,
+          signedAt: nowIso,
+          signatureIntent: BATCH_GUEST_SIGNING_INTENT,
+          signatureSha256,
+          signaturePng,
+          dateText,
+          prevHash: prev?.stageHash ?? null,
+          stageHash,
+          pdfSha256,
+          signedPdf: stamped,
+          nextStageIndex: next ? next.stageIndex : null,
+          actorUserId: null,
+          auditDetails: {
+            via: 'guest-link',
+            inviteId: claimed.id,
+            tokenPrefix: claimed.tokenPrefix,
+            ...(emailVerifiedAt ? { verifiedEmail: invite.recipientEmail, emailVerifiedAt } : {}),
+          },
+        });
+        let document = await repo.getBatchDocument(invite.documentId);
+        let nextInvite = null;
+        if (next) {
+          nextInvite = await issueGuestInvite(document, next, {
+            actorUserId: invite.createdByUserId,
+            baseUrl,
+            sendEmail: Boolean(next.recipientEmail),
+          });
+        } else {
+          const claimFinal = await repo.claimRoutedDocumentFinal(invite.documentId);
+          if (claimFinal.state !== 'signed') {
+            try {
+              const tenantName = pdfSigner?.isEnabled?.() && repo ? (await getOrgBrandingSettings(repo)).orgName : null;
+              const certified = await certifyPdf(stamped, { signer: pdfSigner, tenantName, signingDate: now, logger });
+              document = await repo.completeDocumentSigning({
+                documentId: invite.documentId,
+                serialId: document.serialId,
+                signedPdf: certified,
+                signedSha256: sha256(certified),
+                signedAt: nowIso,
+                signerName: document.signerName,
+                signatureSha256: document.signatureSha256,
+                signatureIntent: document.signatureIntent,
+                placement: document.placement,
+                actorUserId: null,
+              });
+            } catch (err) {
+              await repo.releaseRoutedDocumentFinalClaim(invite.documentId).catch(() => {});
+              throw err;
+            }
+          } else {
+            document = claimFinal.document;
+          }
+        }
+        return {
+          ok: true,
+          completed: document.status === 'signed',
+          filename: document.filename,
+          signedAt: nowIso,
+          signerName: cleanSignerName,
+          pdfSha256: document.signedSha256 || pdfSha256,
+          nextInviteSent: Boolean(nextInvite),
+        };
+      } catch (err) {
+        await repo.releaseBatchGuestInviteClaim({ id: claimed.id, consumedAt: claimed.consumedAt }).catch(() => {});
+        throw err;
+      }
     },
   };
 

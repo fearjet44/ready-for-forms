@@ -273,9 +273,61 @@ body.queue-open > main { display: none; }
   pointer-events: none;
 }
 
+.sigdate.placed {
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 4px;
+  border: 2px solid #1d4ed8;
+  background: rgba(29, 78, 216, 0.1);
+  border-radius: 4px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  box-sizing: border-box;
+  overflow: visible;
+  font-size: 11px;
+}
+
 .sigdate.beside {
   align-items: center;
   margin-left: 6px;
+}
+
+#dateHandle {
+  position: absolute;
+  right: -12px;
+  bottom: -12px;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: #1d4ed8;
+  cursor: nwse-resize;
+}
+
+.cosigner-row {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.cosigner-row .fields { display: grid; gap: 8px; }
+
+#cosignerGate input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  font-size: 16px;
+  flex: none;
+}
+
+#cosignerGate .check {
+  width: 100%;
 }
 
 #handle {
