@@ -5,8 +5,19 @@ import {
   CURRENT_SIGNATURE_VALUE,
   NEW_SIGNATURE_VALUE,
   canStartBatchSigning,
+  attachDate,
+  cosignerOnPage,
   dateOnPage,
   datePageOf,
+  detachDate,
+  documentStatusText,
+  isHeld,
+  isRouting,
+  moveDateBox,
+  newCosigner,
+  resizeDateBox,
+  signerStatusLabel,
+  validateCosigners,
   DEFAULT_PLACEMENT,
   formatBatchDatePreview,
   formatBatchIntroHint,
@@ -53,6 +64,8 @@ const state = {
   step2SigMode: null,
   sigUrl: '',
   busy: false,
+  cosigners: [],
+  editCosigner: -1,
 };
 
 let pdfDoc = null;
@@ -530,7 +543,7 @@ async function showQueue(batchId, index) {
     if (state.sigUrl) URL.revokeObjectURL(state.sigUrl);
     state.sigUrl = URL.createObjectURL(await res.blob());
   }
-  $('boxDate').textContent = formatBatchDatePreview(new Date(), batch.timezone);
+  $('boxDateText').textContent = formatBatchDatePreview(new Date(), batch.timezone);
   $('boxImg').src = state.sigUrl;
   $('boxImg').hidden = !state.sigUrl;
   await openDoc(Math.min(index, documents.length - 1));
@@ -542,12 +555,20 @@ async function openDoc(index) {
   const rawBox = state.doc.placement || state.batch.placement || DEFAULT_PLACEMENT;
   state.box = rawBox.date ? { ...rawBox, date: { ...rawBox.date } } : { ...rawBox };
   state.applyAll = !state.doc.placement;
+  state.cosigners = (state.doc.signers || []).filter((s) => s.kind === 'guest' && s.status !== 'cancelled').map((s) => ({
+    name: s.recipientName || '',
+    email: s.recipientEmail || '',
+    requireEmailCode: Boolean(s.requireEmailCode),
+    placement: s.placement,
+    status: s.status,
+  }));
+  state.editCosigner = -1;
   state.pageCount = state.doc.pageCount;
   state.pageIndex = pageOf(state.box, state.pageCount);
   $('progress').textContent = progressText(index, state.documents.length);
   $('qName').textContent = state.doc.filename;
   const badge = $('qStatus');
-  badge.textContent = state.doc.status === 'signed' ? state.doc.serial || 'Signed' : state.doc.status === 'skipped' ? 'Skipped' : 'To sign';
+  badge.textContent = documentStatusText(state.doc) || 'To sign';
   badge.className = state.doc.status === 'signed' ? 'badge' : 'badge';
   setPressed();
   positionBox();
@@ -564,25 +585,48 @@ function setPressed() {
 
 function updateQueueButtons() {
   const doc = state.doc;
-  const signed = doc.status === 'signed';
+  const signed = doc.status === 'signed' || isRouting(doc) || isHeld(doc);
   const done = showDoneButton(state.documents, state.index);
   const sigPg = pageOf(state.box, state.pageCount);
   const datePg = datePageOf(state.box, state.pageCount);
-  $('sign').hidden = done;
+  $('sign').hidden = done || isHeld(doc);
   $('sign').disabled = signed || state.busy;
-  $('sign').textContent = signed ? 'Signed' : 'Sign';
+  $('sign').textContent = doc.status === 'signed' ? 'Signed' : isRouting(doc) ? 'Sent' : state.cosigners.length ? 'Sign & send' : 'Sign';
+  if ($('signHold')) {
+    $('signHold').hidden = done || isHeld(doc) || signed;
+    $('signHold').disabled = signed || state.busy;
+  }
+  if ($('sendCosigners')) {
+    $('sendCosigners').hidden = !isHeld(doc);
+    $('sendCosigners').disabled = state.busy || !state.cosigners.length;
+  }
+  if ($('finishDoc')) {
+    $('finishDoc').hidden = !isHeld(doc);
+    $('finishDoc').disabled = state.busy || state.cosigners.length > 0;
+  }
   $('qDone').hidden = !done;
   $('qDone').disabled = state.busy;
-  $('skip').disabled = doc.status !== 'pending' || state.busy;
+  $('skip').disabled = doc.status !== 'pending' || isHeld(doc) || isRouting(doc) || state.busy;
   $('skip').textContent = doc.status === 'skipped' ? 'Skipped' : 'Skip';
   $('docPrev').disabled = prevIndex(state.index) < 0;
   $('docNext').disabled = nextIndex(state.documents, state.index) < 0;
   $('pagePrev').disabled = state.pageIndex <= 0;
   $('pageNext').disabled = state.pageIndex >= state.pageCount - 1;
   $('pageLabel').textContent = `Page ${state.pageIndex + 1} of ${state.pageCount}`;
+  const fieldsLocked = doc.status === 'signed' || isRouting(doc) || (isHeld(doc) && state.editCosigner < 0);
   if ($('moveDateHere')) {
-    $('moveDateHere').hidden = signed || state.pageCount <= 1;
-    $('moveDateHere').disabled = signed || state.busy;
+    $('moveDateHere').hidden = fieldsLocked || state.pageCount <= 1;
+    $('moveDateHere').disabled = fieldsLocked || state.busy;
+  }
+  if ($('dateToggle')) {
+    $('dateToggle').hidden = fieldsLocked;
+    $('dateToggle').disabled = fieldsLocked || state.busy;
+    $('dateToggle').textContent = state.box.date ? 'Date beside signature' : 'Separate Date Signed';
+    $('dateToggle').setAttribute('aria-pressed', String(Boolean(state.box.date)));
+  }
+  if ($('cosignersBtn')) {
+    $('cosignersBtn').disabled = state.busy;
+    $('cosignersBtn').textContent = state.cosigners.length ? `Co-signers (${state.cosigners.length})` : 'Co-signers';
   }
   if ($('pagePlacementHint')) {
     const split = !signed && state.pageCount > 1 && sigPg !== datePg;
@@ -600,8 +644,8 @@ async function renderCurrent() {
   $('stageMsg').hidden = true;
   try {
     const doc = state.doc;
-    const kind = doc.status === 'signed' ? 'signed' : 'original';
-    const key = `${doc.id}:${kind}:${doc.signedSha256 || ''}`;
+    const kind = doc.status === 'signed' ? 'signed' : isRouting(doc) || isHeld(doc) ? 'preview' : 'original';
+    const key = `${doc.id}:${kind}:${doc.signedSha256 || doc.routingSha256 || ''}`;
     if (pdfKey !== key) {
       const res = await api('GET', `/api/batch/batches/${doc.batchId}/documents/${doc.id}/${kind}.pdf`);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -644,35 +688,73 @@ async function renderCurrent() {
   }
 }
 
+function activePlacement() {
+  if (state.editCosigner >= 0 && state.cosigners[state.editCosigner]?.placement) return state.cosigners[state.editCosigner].placement;
+  return state.box;
+}
+
+function setActivePlacement(next) {
+  if (state.editCosigner >= 0 && state.cosigners[state.editCosigner]) {
+    state.cosigners[state.editCosigner] = { ...state.cosigners[state.editCosigner], placement: next };
+  } else {
+    state.box = next;
+  }
+}
+
 function positionBox() {
-  const editable = state.doc.status !== 'signed';
-  const sigOnPage = editable && pageOf(state.box, state.pageCount) === state.pageIndex;
-  const dateOnPageFlag = editable && datePageOf(state.box, state.pageCount) === state.pageIndex && (Boolean(state.box.date) || sigOnPage);
+  const held = isHeld(state.doc);
+  const editable = (state.doc.status !== 'signed' && !isRouting(state.doc) && !held) || (held && state.editCosigner >= 0);
+  const box = activePlacement();
+  const sigOnPage = editable && pageOf(box, state.pageCount) === state.pageIndex;
+  const dateOnPageFlag = editable && datePageOf(box, state.pageCount) === state.pageIndex && (Boolean(box.date) || sigOnPage);
   const el = $('box');
   const dateEl = $('boxDate');
   el.hidden = !sigOnPage;
   dateEl.hidden = !dateOnPageFlag;
   if (sigOnPage) {
-    el.style.left = `${state.box.x * 100}%`;
-    el.style.top = `${state.box.y * 100}%`;
-    el.style.width = `${state.box.w * 100}%`;
-    el.style.height = `${state.box.h * 100}%`;
+    el.style.left = `${box.x * 100}%`;
+    el.style.top = `${box.y * 100}%`;
+    el.style.width = `${box.w * 100}%`;
+    el.style.height = `${box.h * 100}%`;
   }
   if (!dateOnPageFlag) return;
-  if (state.box.date) {
-    dateEl.className = 'sigdate';
-    dateEl.style.left = `${state.box.date.x * 100}%`;
-    dateEl.style.top = `${state.box.date.y * 100}%`;
-    dateEl.style.height = `${state.box.date.h * 100}%`;
+  if (box.date) {
+    dateEl.className = 'sigdate placed';
+    dateEl.style.left = `${box.date.x * 100}%`;
+    dateEl.style.top = `${box.date.y * 100}%`;
+    dateEl.style.width = `${box.date.w * 100}%`;
+    dateEl.style.height = `${box.date.h * 100}%`;
+    $('dateHandle').hidden = false;
   } else {
     dateEl.className = 'sigdate beside';
-    dateEl.style.left = `${(state.box.x + state.box.w) * 100}%`;
-    dateEl.style.top = `${state.box.y * 100}%`;
-    dateEl.style.height = `${state.box.h * 100}%`;
+    dateEl.style.left = `${(box.x + box.w) * 100}%`;
+    dateEl.style.top = `${box.y * 100}%`;
+    dateEl.style.width = '';
+    dateEl.style.height = `${box.h * 100}%`;
+    $('dateHandle').hidden = true;
   }
 }
 
+async function persistCosigners() {
+  if (state.doc.status === 'signed' || isRouting(state.doc)) return;
+  const checked = validateCosigners(state.cosigners);
+  if (!state.cosigners.length) {
+    await apiJson('PUT', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/cosigners`, { json: { cosigners: [] } });
+    return;
+  }
+  if (!checked.ok) throw new Error(checked.problems[0]);
+  const out = await apiJson('PUT', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/cosigners`, {
+    json: { cosigners: checked.value },
+  });
+  state.doc = { ...state.doc, ...out.document, signers: out.signers };
+  state.documents[state.index] = state.doc;
+}
+
 async function persistBox() {
+  if (state.editCosigner >= 0) {
+    await persistCosigners();
+    return;
+  }
   const id = state.batch.id;
   const box = state.box;
   if (state.applyAll) {
@@ -691,27 +773,45 @@ async function persistBox() {
 
 let drag = null;
 $('box').addEventListener('pointerdown', (e) => {
-  if (e.target.id === 'handle' || state.doc.status === 'signed') return;
-  drag = { kind: 'move', px: e.clientX, py: e.clientY, rect: $('sheet').getBoundingClientRect(), start: state.box };
+  if (e.target.id === 'handle' || state.doc.status === 'signed' || isRouting(state.doc) || (isHeld(state.doc) && state.editCosigner < 0)) return;
+  drag = { kind: 'move', px: e.clientX, py: e.clientY, rect: $('sheet').getBoundingClientRect(), start: activePlacement() };
   $('box').setPointerCapture(e.pointerId);
 });
 $('handle').addEventListener('pointerdown', (e) => {
   e.stopPropagation();
-  drag = { kind: 'resize', rect: $('sheet').getBoundingClientRect(), start: state.box };
+  if (state.doc.status === 'signed' || isRouting(state.doc) || (isHeld(state.doc) && state.editCosigner < 0)) return;
+  drag = { kind: 'resize', rect: $('sheet').getBoundingClientRect(), start: activePlacement() };
   $('handle').setPointerCapture(e.pointerId);
+});
+$('boxDate').addEventListener('pointerdown', (e) => {
+  if (e.target.id === 'dateHandle' || !activePlacement().date || state.doc.status === 'signed' || isRouting(state.doc) || (isHeld(state.doc) && state.editCosigner < 0)) return;
+  drag = { kind: 'date-move', px: e.clientX, py: e.clientY, rect: $('sheet').getBoundingClientRect(), start: activePlacement() };
+  $('boxDate').setPointerCapture(e.pointerId);
+});
+$('dateHandle').addEventListener('pointerdown', (e) => {
+  e.stopPropagation();
+  if (!activePlacement().date) return;
+  drag = { kind: 'date-resize', rect: $('sheet').getBoundingClientRect(), start: activePlacement() };
+  $('dateHandle').setPointerCapture(e.pointerId);
 });
 function onDrag(e) {
   if (!drag) return;
   const { rect, start } = drag;
   if (drag.kind === 'move') {
-    state.box = moveBox(start, (e.clientX - drag.px) / rect.width, (e.clientY - drag.py) / rect.height);
+    setActivePlacement(moveBox(start, (e.clientX - drag.px) / rect.width, (e.clientY - drag.py) / rect.height));
+  } else if (drag.kind === 'resize') {
+    setActivePlacement(resizeBox(start, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height));
+  } else if (drag.kind === 'date-move') {
+    setActivePlacement(moveDateBox(start, (e.clientX - drag.px) / rect.width, (e.clientY - drag.py) / rect.height));
   } else {
-    state.box = resizeBox(start, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+    setActivePlacement(resizeDateBox(start, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height));
   }
   positionBox();
 }
 $('box').addEventListener('pointermove', onDrag);
 $('handle').addEventListener('pointermove', onDrag);
+$('boxDate').addEventListener('pointermove', onDrag);
+$('dateHandle').addEventListener('pointermove', onDrag);
 async function endDrag() {
   if (!drag) return;
   drag = null;
@@ -723,10 +823,12 @@ async function endDrag() {
 }
 $('box').addEventListener('pointerup', endDrag);
 $('handle').addEventListener('pointerup', endDrag);
+$('boxDate').addEventListener('pointerup', endDrag);
+$('dateHandle').addEventListener('pointerup', endDrag);
 
 let tap = null;
 $('sheet').addEventListener('pointerdown', (e) => {
-  if (e.target.closest('.sigbox') || state.doc?.status === 'signed') return;
+  if (e.target.closest('.sigbox') || e.target.closest('.sigdate') || state.doc?.status === 'signed' || isRouting(state.doc) || (isHeld(state.doc) && state.editCosigner < 0)) return;
   tap = { x: e.clientX, y: e.clientY };
 });
 $('sheet').addEventListener('pointerup', async (e) => {
@@ -735,7 +837,9 @@ $('sheet').addEventListener('pointerup', async (e) => {
   tap = null;
   if ((e.clientX - start.x) ** 2 + (e.clientY - start.y) ** 2 > 36) return;
   const rect = $('sheet').getBoundingClientRect();
-  state.box = placementOnPage(placeBoxAt(state.box, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height), state.pageIndex, state.pageCount);
+  setActivePlacement(
+    placementOnPage(placeBoxAt(activePlacement(), (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height), state.pageIndex, state.pageCount),
+  );
   positionBox();
   try {
     await persistBox();
@@ -754,8 +858,20 @@ async function gotoPage(index) {
 $('pagePrev').addEventListener('click', () => gotoPage(state.pageIndex - 1));
 $('pageNext').addEventListener('click', () => gotoPage(state.pageIndex + 1));
 $('moveDateHere')?.addEventListener('click', async () => {
-  if (state.doc.status === 'signed') return;
-  state.box = dateOnPage(state.box, state.pageIndex, state.pageCount);
+  if (state.doc.status === 'signed' || isRouting(state.doc) || (isHeld(state.doc) && state.editCosigner < 0)) return;
+  setActivePlacement(dateOnPage(activePlacement(), state.pageIndex, state.pageCount));
+  positionBox();
+  updateQueueButtons();
+  try {
+    await persistBox();
+  } catch (err) {
+    msg($('qMsg'), err.message);
+  }
+});
+$('dateToggle')?.addEventListener('click', async () => {
+  if (state.doc.status === 'signed' || isRouting(state.doc) || (isHeld(state.doc) && state.editCosigner < 0)) return;
+  const current = activePlacement();
+  setActivePlacement(current.date ? attachDate(current) : detachDate(current, state.pageIndex, state.pageCount));
   positionBox();
   updateQueueButtons();
   try {
@@ -783,7 +899,7 @@ $('docNext').addEventListener('click', () => go(nextIndex(state.documents, state
 $('qClose').addEventListener('click', () => (location.hash = `#/b/${state.batch.id}`));
 $('qDone').addEventListener('click', () => (location.hash = ''));
 
-async function sign() {
+async function sign({ holdForCosigners = false } = {}) {
   if (state.busy || state.doc.status === 'signed') return;
   if (!state.batch.hasSignature) return msg($('qMsg'), 'Add the signature on the batch page first.');
   state.busy = true;
@@ -791,7 +907,8 @@ async function sign() {
   msg($('qMsg'), '');
   try {
     await persistBox();
-    let payload = { placement: state.box };
+    if (state.cosigners.length) await persistCosigners();
+    let payload = { placement: state.box, ...(holdForCosigners ? { holdForCosigners: true } : {}) };
     if (state.perLetterPin) {
       const creds = await promptPinGate({ mode: 'per-letter' });
       if (!creds) return;
@@ -815,8 +932,20 @@ async function sign() {
       }
     }
 
-    state.documents[state.index] = out.document;
-    state.batch.counts.signed += out.alreadySigned ? 0 : 1;
+    state.documents[state.index] = { ...out.document, signers: state.doc.signers };
+    if (!out.routed) state.batch.counts.signed += out.alreadySigned ? 0 : 1;
+    if (out.held) {
+      await openDoc(state.index);
+      msg($('qMsg'), 'Your part is signed. Drop the co-signer fields, then tap Send. Or tap Finish if nobody else needs to sign.', 'ok');
+      return;
+    }
+    if (out.routed) {
+      await openDoc(state.index);
+      const who = out.document.awaitingSigner || state.cosigners[0]?.name || 'the co-signer';
+      const link = out.invite?.guestUrl ? ` Link: ${out.invite.guestUrl}` : '';
+      msg($('qMsg'), `Signed. Waiting for ${who}.${link}`, 'ok');
+      return;
+    }
     pdfKey = '';
     const n = nextIndex(state.documents, state.index);
     if (n >= 0) go(n);
@@ -833,7 +962,167 @@ async function sign() {
     updateQueueButtons();
   }
 }
-$('sign').addEventListener('click', sign);
+$('sign').addEventListener('click', () => sign());
+$('signHold')?.addEventListener('click', () => sign({ holdForCosigners: true }));
+$('sendCosigners')?.addEventListener('click', async () => {
+  if (state.busy || !isHeld(state.doc)) return;
+  state.busy = true;
+  updateQueueButtons();
+  try {
+    await persistCosigners();
+    const out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/routing/send`, { json: {} });
+    await openDoc(state.index);
+    const who = out.document.awaitingSigner || state.cosigners[0]?.name || 'the co-signer';
+    const link = out.invite?.guestUrl ? ` Link: ${out.invite.guestUrl}` : '';
+    msg($('qMsg'), `Sent. Waiting for ${who}.${link}`, 'ok');
+  } catch (err) {
+    msg($('qMsg'), err.message);
+  } finally {
+    state.busy = false;
+    updateQueueButtons();
+  }
+});
+$('finishDoc')?.addEventListener('click', async () => {
+  if (state.busy || !isHeld(state.doc)) return;
+  state.busy = true;
+  updateQueueButtons();
+  try {
+    const out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/routing/finish`, { json: {} });
+    state.documents[state.index] = { ...out.document, signers: state.doc.signers };
+    state.batch.counts.signed += out.alreadySigned ? 0 : 1;
+    pdfKey = '';
+    const n = nextIndex(state.documents, state.index);
+    if (n >= 0) go(n);
+    else {
+      await openDoc(state.index);
+      msg($('qMsg'), 'Finished. That\'s the last document — tap Done to return to the menu, or download the ZIP.', 'ok');
+      $('qZip').hidden = false;
+    }
+  } catch (err) {
+    msg($('qMsg'), err.message);
+  } finally {
+    state.busy = false;
+    updateQueueButtons();
+  }
+});
+
+function renderCosignerDialog() {
+  const list = $('cosignerList');
+  list.replaceChildren();
+  const routing = isRouting(state.doc);
+  $('routingPanel').hidden = !routing;
+  $('saveCosigners').hidden = routing || state.doc.status === 'signed';
+  $('addCosigner').hidden = routing || state.doc.status === 'signed';
+  if (routing) {
+    $('routingStatus').textContent = `Waiting for ${state.doc.awaitingSigner || 'the next co-signer'}.`;
+  }
+  state.cosigners.forEach((c, i) => {
+    const row = document.createElement('div');
+    row.className = 'cosigner-row';
+    const name = Object.assign(document.createElement('input'), { type: 'text', value: c.name, placeholder: 'Full name', disabled: routing });
+    const email = Object.assign(document.createElement('input'), { type: 'email', value: c.email, placeholder: 'email@example.com', disabled: routing });
+    const code = Object.assign(document.createElement('input'), { type: 'checkbox', checked: Boolean(c.requireEmailCode), disabled: routing });
+    name.addEventListener('input', () => {
+      state.cosigners[i].name = name.value;
+    });
+    email.addEventListener('input', () => {
+      state.cosigners[i].email = email.value;
+    });
+    code.addEventListener('change', () => {
+      state.cosigners[i].requireEmailCode = code.checked;
+    });
+    const place = document.createElement('button');
+    place.type = 'button';
+    place.className = 'secondary';
+    place.textContent = state.editCosigner === i ? 'Placing their fields' : 'Place their fields';
+    place.disabled = routing;
+    place.addEventListener('click', () => {
+      state.editCosigner = i;
+      if (!state.cosigners[i].placement) state.cosigners[i].placement = newCosigner(state.pageIndex, state.pageCount, i).placement;
+      else {
+        const moved = cosignerOnPage(state.cosigners[i], pageOf(state.cosigners[i].placement, state.pageCount), state.pageCount);
+        state.cosigners[i] = moved;
+      }
+      $('cosignerGate').close();
+      positionBox();
+      msg($('qMsg'), `Place ${c.name || 'the co-signer'}'s signature and Date Signed fields, then open Co-signers again.`, 'ok');
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = 'Remove';
+    remove.disabled = routing;
+    remove.addEventListener('click', () => {
+      state.cosigners.splice(i, 1);
+      if (state.editCosigner === i) state.editCosigner = -1;
+      renderCosignerDialog();
+    });
+    const codeLabel = document.createElement('label');
+    codeLabel.className = 'check';
+    codeLabel.append(code, Object.assign(document.createElement('span'), { textContent: 'Require email verification code' }));
+    row.append(name, email, codeLabel, place, remove);
+    if (c.status) row.append(Object.assign(document.createElement('span'), { className: 'hint', textContent: signerStatusLabel(c.status) }));
+    list.append(row);
+  });
+  if (!state.cosigners.length) {
+    list.append(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'No co-signers yet. Add one to route this PDF after you sign.' }));
+  }
+}
+
+$('cosignersBtn')?.addEventListener('click', () => {
+  renderCosignerDialog();
+  msg($('cosignerMsg'), '');
+  $('cosignerGate').showModal();
+});
+$('cosignerClose')?.addEventListener('click', () => $('cosignerGate').close());
+$('addCosigner')?.addEventListener('click', () => {
+  if (state.cosigners.length >= 5) return msg($('cosignerMsg'), 'Add at most 5 co-signers.');
+  state.cosigners.push(newCosigner(state.pageIndex, state.pageCount, state.cosigners.length));
+  renderCosignerDialog();
+});
+$('saveCosigners')?.addEventListener('click', async () => {
+  try {
+    await persistCosigners();
+    state.editCosigner = -1;
+    positionBox();
+    updateQueueButtons();
+    $('cosignerGate').close();
+    msg($('qMsg'), state.cosigners.length ? 'Co-signers saved. Sign to send the first link.' : 'Co-signers cleared.', 'ok');
+  } catch (err) {
+    msg($('cosignerMsg'), err.message);
+  }
+});
+$('resendInvite')?.addEventListener('click', async () => {
+  try {
+    const out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/cosigners/resend`, { json: {} });
+    msg($('cosignerMsg'), out.guestUrl ? `New link: ${out.guestUrl}` : 'Link resent.', 'ok');
+  } catch (err) {
+    msg($('cosignerMsg'), err.message);
+  }
+});
+$('revokeInvite')?.addEventListener('click', async () => {
+  try {
+    const listed = await apiJson('GET', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/cosigners`);
+    const open = (listed.invites || []).find((inv) => inv.status === 'pending');
+    if (!open) return msg($('cosignerMsg'), 'No open link to revoke.');
+    await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/cosigners/revoke`, { json: { inviteId: open.id } });
+    msg($('cosignerMsg'), 'Link revoked. Resend to issue a new one.', 'ok');
+  } catch (err) {
+    msg($('cosignerMsg'), err.message);
+  }
+});
+$('cancelRouting')?.addEventListener('click', async () => {
+  try {
+    const out = await apiJson('POST', `/api/batch/batches/${state.batch.id}/documents/${state.doc.id}/routing/cancel`, { json: {} });
+    state.doc = { ...state.doc, ...out.document };
+    state.documents[state.index] = state.doc;
+    $('cosignerGate').close();
+    await openDoc(state.index);
+    msg($('qMsg'), 'Routing cancelled. You can sign this document again.', 'ok');
+  } catch (err) {
+    msg($('cosignerMsg'), err.message);
+  }
+});
 
 if ($('perLetterPin')) {
   $('perLetterPin').addEventListener('change', (e) => {

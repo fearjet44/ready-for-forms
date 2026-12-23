@@ -170,6 +170,29 @@ export const REPOSITORY_METHODS = [
   'claimDocumentSerial',
   'completeDocumentSigning',
   'abandonDocumentSigning',
+  'replaceDocumentCosigners',
+  'listDocumentSigners',
+  'getDocumentSigner',
+  'getDocumentSignerSignature',
+  'getDocumentRoutingPdf',
+  'beginDocumentRouting',
+  'startDocumentRouting',
+  'recordDocumentSignerSignature',
+  'cancelDocumentRouting',
+  'claimRoutedDocumentFinal',
+  'releaseRoutedDocumentFinalClaim',
+  'reopenDocumentSigner',
+  'createBatchGuestInvite',
+  'getBatchGuestInvite',
+  'getBatchGuestInviteByTokenHash',
+  'listBatchGuestInvites',
+  'revokeBatchGuestInvite',
+  'setBatchGuestInviteEmailCode',
+  'recordBatchGuestInviteEmailCodeFailure',
+  'claimBatchGuestInvite',
+  'releaseBatchGuestInviteClaim',
+  'findBatchDocumentsByStagePdfSha256',
+  'verifyBatchDocumentStageChain',
   'countUsers',
   'getUserAuth',
   'getUserAuthByEmail',
@@ -277,7 +300,11 @@ export const DELIVERY_JOB_STATUSES = Object.freeze(['pending', 'processing', 'su
 /** Batch document columns without the PDF blobs, joined with the document's issued serial (if any). */
 export const DOC_SELECT = `SELECT d.id, d.batch_id, d.position, d.filename, d.original_sha256, d.original_size, d.page_count,
     d.status, d.placement, d.claimed_at, d.signed_at, d.signer_name, d.signature_sha256, d.signature_intent, d.signed_sha256, d.last_error,
-    d.created_at, d.updated_at, s.id AS serial_id, s.formatted AS serial, s.number AS serial_number, s.scope AS serial_scope
+    d.routing_status, d.stage_count, d.current_stage_index, d.routing_sha256,
+    d.created_at, d.updated_at, s.id AS serial_id, s.formatted AS serial, s.number AS serial_number, s.scope AS serial_scope,
+    (SELECT cs.recipient_name FROM batch_document_signers cs
+      WHERE cs.document_id = d.id AND cs.stage_index = d.current_stage_index AND cs.status IN ('pending', 'waiting')
+      LIMIT 1) AS awaiting_signer
   FROM batch_documents d LEFT JOIN serials s ON s.batch_document_id = d.id AND s.status = 'issued'`;
 
 /** Batch columns without the signature blob, plus per-status document counts. */
@@ -420,12 +447,104 @@ export const mapBatchDocument = (r) =>
     signatureIntent: r.signature_intent ?? null,
     signedSha256: r.signed_sha256 ?? null,
     lastError: r.last_error ?? null,
+    routingStatus: r.routing_status ?? null,
+    stageCount: Number(r.stage_count ?? 1),
+    currentStageIndex: Number(r.current_stage_index ?? 0),
+    routingSha256: r.routing_sha256 ?? null,
+    awaitingSigner: r.awaiting_signer ?? null,
     serialId: toNum(r.serial_id),
     serial: r.serial ?? null,
     serialNumber: toNum(r.serial_number),
     serialScope: r.serial_scope ?? null,
     createdAt: toIso(r.created_at),
     updatedAt: toIso(r.updated_at),
+  };
+
+export const BATCH_DOCUMENT_SIGNER_SELECT = `SELECT id, document_id, stage_index, kind, status, recipient_name, recipient_email,
+    require_email_code, placement, signer_name, signer_user_id, signed_at, signature_intent, signature_sha256,
+    date_text, prev_hash, stage_hash, pdf_sha256, created_at, updated_at
+  FROM batch_document_signers`;
+
+export const mapBatchDocumentSigner = (r) =>
+  r && {
+    id: Number(r.id),
+    documentId: Number(r.document_id),
+    stageIndex: Number(r.stage_index),
+    kind: r.kind,
+    status: r.status,
+    recipientName: r.recipient_name ?? null,
+    recipientEmail: r.recipient_email ?? null,
+    requireEmailCode: Boolean(r.require_email_code),
+    placement: toJson(r.placement),
+    signerName: r.signer_name ?? null,
+    signerUserId: toNum(r.signer_user_id),
+    signedAt: toIso(r.signed_at),
+    signatureIntent: r.signature_intent ?? null,
+    signatureSha256: r.signature_sha256 ?? null,
+    dateText: r.date_text ?? null,
+    prevHash: r.prev_hash ?? null,
+    stageHash: r.stage_hash ?? null,
+    pdfSha256: r.pdf_sha256 ?? null,
+    createdAt: toIso(r.created_at),
+    updatedAt: toIso(r.updated_at),
+  };
+
+export const BATCH_GUEST_INVITE_SELECT = `SELECT g.id, g.token_prefix, g.document_id, g.signer_id, g.recipient_name, g.recipient_email,
+    g.require_email_code, g.email_code_expires_at, g.email_code_attempts, g.email_verified_at, g.signer_name,
+    g.expires_at, g.consumed_at, g.revoked_at, g.created_by_user_id, g.created_at,
+    (g.email_code_sha256 IS NOT NULL) AS has_email_code,
+    d.batch_id, d.filename, d.page_count, d.routing_status, d.status AS document_status, d.routing_sha256,
+    s.stage_index, s.placement, s.status AS signer_status, s.kind AS signer_kind
+  FROM batch_guest_invites g
+  JOIN batch_documents d ON d.id = g.document_id
+  JOIN batch_document_signers s ON s.id = g.signer_id`;
+
+export const BATCH_GUEST_INVITE_AUTH_SELECT = `SELECT g.id, g.token_sha256, g.token_prefix, g.document_id, g.signer_id, g.recipient_name, g.recipient_email,
+    g.require_email_code, g.email_code_sha256, g.email_code_expires_at, g.email_code_attempts, g.email_verified_at, g.signer_name,
+    g.expires_at, g.consumed_at, g.revoked_at, g.created_by_user_id, g.created_at,
+    (g.email_code_sha256 IS NOT NULL) AS has_email_code,
+    d.batch_id, d.filename, d.page_count, d.routing_status, d.status AS document_status, d.routing_sha256,
+    s.stage_index, s.placement, s.status AS signer_status, s.kind AS signer_kind
+  FROM batch_guest_invites g
+  JOIN batch_documents d ON d.id = g.document_id
+  JOIN batch_document_signers s ON s.id = g.signer_id`;
+
+export const mapBatchGuestInvite = (r) =>
+  r && {
+    id: Number(r.id),
+    tokenPrefix: r.token_prefix,
+    documentId: Number(r.document_id),
+    signerId: Number(r.signer_id),
+    batchId: Number(r.batch_id),
+    filename: r.filename ?? null,
+    pageCount: Number(r.page_count ?? 1),
+    routingStatus: r.routing_status ?? null,
+    documentStatus: r.document_status ?? null,
+    routingSha256: r.routing_sha256 ?? null,
+    stageIndex: Number(r.stage_index ?? 0),
+    placement: toJson(r.placement),
+    signerStatus: r.signer_status ?? null,
+    signerKind: r.signer_kind ?? null,
+    recipientName: r.recipient_name ?? null,
+    recipientEmail: r.recipient_email ?? null,
+    requireEmailCode: Boolean(r.require_email_code),
+    hasEmailCode: Boolean(r.has_email_code ?? r.email_code_sha256 != null),
+    emailCodeExpiresAt: toIso(r.email_code_expires_at),
+    emailCodeAttempts: Number(r.email_code_attempts ?? 0),
+    emailVerifiedAt: toIso(r.email_verified_at),
+    signerName: r.signer_name ?? null,
+    expiresAt: toIso(r.expires_at),
+    consumedAt: toIso(r.consumed_at),
+    revokedAt: toIso(r.revoked_at),
+    createdByUserId: toNum(r.created_by_user_id),
+    createdAt: toIso(r.created_at),
+  };
+
+export const mapBatchGuestInviteAuth = (r) =>
+  r && {
+    ...mapBatchGuestInvite(r),
+    tokenSha256: r.token_sha256,
+    emailCodeSha256: r.email_code_sha256 ?? null,
   };
 
 export const mapUser = (r) => {

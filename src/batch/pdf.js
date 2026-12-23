@@ -194,68 +194,77 @@ export function serialStampRect(frame, occupied = []) {
 
 /**
  * Stamp a batch document: optionally the serial in a clear margin of page 1 (default bottom right),
- * and the signature image with the signed date in its date field (on the date's page) or beside the
- * signature. When `includeSerial` is true and `serial` is empty, draws the red DRAFT stamp
- * (previews and the pre-flight check). When `includeSerial` is false, draws no serial or DRAFT stamp.
+ * and each signer's signature image with their signed date in their Date Signed field (on that
+ * field's page) or beside the signature. `placement`/`signaturePng`/`dateText` are the batch
+ * signer's; `stamps` adds co-signers' marks ({ placement, signaturePng, dateText }) in signing order.
+ * When `includeSerial` is true and `serial` is empty, draws the red DRAFT stamp (previews and the
+ * pre-flight check). When `includeSerial` is false, draws no serial or DRAFT stamp.
  */
-export async function stampDocument(originalPdf, { serial = '', includeSerial = true, placement, signaturePng, dateText }) {
+export async function stampDocument(originalPdf, { serial = '', includeSerial = true, placement, signaturePng, dateText, stamps = [] }) {
   const doc = await PDFDocument.load(originalPdf, { updateMetadata: false });
   const fonts = await embedStampFonts(doc);
   flattenPdfDocument(doc, { font: fonts.regular });
   const pages = doc.getPages();
 
-  let signature = null;
-  let sigPageIndex = -1;
-  let datePageIndex = -1;
-  let sigBox = null;
-  let dateBox = null;
-  if (placement && signaturePng) {
-    sigPageIndex = resolvePageIndex(placement, pages.length);
-    const sigFrame = frameOf(pages[sigPageIndex]);
-    sigBox = placementBox(sigFrame, placement);
-    if (placement.date) {
-      datePageIndex = resolveDatePageIndex(placement, pages.length);
-      dateBox = placementBox(frameOf(pages[datePageIndex]), placement.date);
-    } else {
-      datePageIndex = sigPageIndex;
-    }
-  }
+  const requested = [{ placement, signaturePng, dateText }, ...(Array.isArray(stamps) ? stamps : [])];
+  const marks = requested
+    .filter((m) => m?.placement && m.signaturePng)
+    .map((m) => {
+      const sigPageIndex = resolvePageIndex(m.placement, pages.length);
+      const sigBox = placementBox(frameOf(pages[sigPageIndex]), m.placement);
+      const datePageIndex = m.placement.date ? resolveDatePageIndex(m.placement, pages.length) : sigPageIndex;
+      const dateBox = m.placement.date ? placementBox(frameOf(pages[datePageIndex]), m.placement.date) : null;
+      return { ...m, sigPageIndex, sigBox, datePageIndex, dateBox };
+    });
 
   let serialRect = null;
   if (includeSerial) {
     const occupied = await extractPageTextBoxes(originalPdf, 0).catch(() => []);
-    if (sigPageIndex === 0 && sigBox) occupied.push(sigBox);
-    if (datePageIndex === 0 && dateBox) occupied.push(dateBox);
+    for (const m of marks) {
+      if (m.sigPageIndex === 0) occupied.push(m.sigBox);
+      if (m.datePageIndex === 0 && m.dateBox) occupied.push(m.dateBox);
+    }
     const first = pages[0];
     const firstFrame = frameOf(first);
     serialRect = serialStampRect(firstFrame, occupied);
     inVisualFrame(first, firstFrame, () => drawSerialStamp(first, serialRect, serial, fonts));
   }
 
-  if (placement && signaturePng) {
-    const sigPage = pages[sigPageIndex];
+  for (const m of marks) {
+    const sigPage = pages[m.sigPageIndex];
     const sigFrame = frameOf(sigPage);
-    const png = await doc.embedPng(signaturePng);
+    const png = await doc.embedPng(m.signaturePng);
     inVisualFrame(sigPage, sigFrame, () => {
-      const [x, y, w, h] = sigBox;
+      const [x, y, w, h] = m.sigBox;
       const scale = Math.min(w / png.width, h / png.height);
       const dw = png.width * scale;
       const dh = png.height * scale;
       sigPage.drawImage(png, { x: x + (w - dw) / 2, y: y + (h - dh) / 2, width: dw, height: dh });
-      if (dateText && (!placement.date || datePageIndex === sigPageIndex)) {
-        drawDate(sigPage, sigFrame, sigBox, dateText, fonts.regular, placement.date);
+      if (m.dateText && (!m.placement.date || m.datePageIndex === m.sigPageIndex)) {
+        drawDate(sigPage, sigFrame, m.sigBox, m.dateText, fonts.regular, m.placement.date);
       }
     });
-    if (dateText && placement.date && datePageIndex !== sigPageIndex) {
-      const datePage = pages[datePageIndex];
+    if (m.dateText && m.placement.date && m.datePageIndex !== m.sigPageIndex) {
+      const datePage = pages[m.datePageIndex];
       const dateFrame = frameOf(datePage);
       inVisualFrame(datePage, dateFrame, () => {
-        drawDate(datePage, dateFrame, sigBox, dateText, fonts.regular, placement.date);
+        drawDate(datePage, dateFrame, m.sigBox, m.dateText, fonts.regular, m.placement.date);
       });
     }
-    signature = { pageIndex: sigPageIndex, box: sigBox };
   }
-  return { pdf: Buffer.from(await doc.save()), signature, serialRect };
+  const signatures = marks.map((m) => ({
+    pageIndex: m.sigPageIndex,
+    box: m.sigBox,
+    datePageIndex: m.datePageIndex,
+    dateBox: m.dateBox,
+  }));
+  const primary = placement && signaturePng ? signatures[0] : null;
+  return {
+    pdf: Buffer.from(await doc.save()),
+    signature: primary ? { pageIndex: primary.pageIndex, box: primary.box } : null,
+    signatures,
+    serialRect,
+  };
 }
 
 /** The signed date, right of the box; below it when there is no room on the right; above as a last resort. */

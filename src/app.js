@@ -8,6 +8,7 @@ import { createAgentService } from './agent/service.js';
 import { authRoutes, hasCsrfHeader } from './auth/routes.js';
 import { signCapableRoleSlugs } from './auth/roles.js';
 import { createAuthService } from './auth/service.js';
+import { batchGuestRoutes } from './batch/guest-routes.js';
 import { batchRoutes } from './batch/routes.js';
 import { createBatchService } from './batch/service.js';
 import { loadConfig } from './config.js';
@@ -93,7 +94,7 @@ export function createApp({
   const agent = agentService || (repo ? createAgentService({ repo }) : null);
   const delivery = deliveryService || (repo ? createDeliveryService({ repo, registry, config, send, fetchImpl, dnsLookup, logger }) : null);
   const guest = guestService || (repo ? createGuestService({ repo, registry, config, send, logger, pdfSigner: effectivePdfSigner }) : null);
-  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger, pdfSigner: effectivePdfSigner }) : null);
+  const batch = batchService || (repo ? createBatchService({ repo, limits: config.batch, deliveryService: delivery, logger, pdfSigner: effectivePdfSigner, config, send }) : null);
 
   const recordAdminCreateRejection = async ({ req, url, status, code, actorUserId = null, writeAudit = false }) => {
     if (req.method !== 'POST' || url.pathname !== '/api/admin/users') return;
@@ -377,6 +378,7 @@ export function createApp({
     ...guestRoutes({ config, repo, guestService: guest, deliveryService: delivery, requireAuth, limited, recentCount, send }),
     ...mcpRoutes({ repo, registry, authService: auth, config, version, limited, recentCount }),
     ...(batch ? batchRoutes({ config, service: batch, requireAuth, authService: auth, pdfSigner: effectivePdfSigner }) : []),
+    ...(batch ? batchGuestRoutes({ config, repo, service: batch, limited, recentCount }) : []),
   ];
 
   return async function handler(req, res) {

@@ -6,13 +6,16 @@ export const DEFAULT_PLACEMENT = Object.freeze({ page: 0, anchor: 'end', x: 0.12
 /** Smallest box a finger can still grab. The server allows slightly smaller. */
 export const MIN_BOX = 0.06;
 
+/** A Date Signed field is one text line, so it may be much shorter than the signature box. */
+export const MIN_DATE_W = 0.05;
+export const MIN_DATE_H = 0.015;
+
 const round4 = (n) => Math.round(n * 10_000) / 10_000;
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
-/** Keep a box on the page. Width and height never shrink below MIN_BOX or grow past the page. */
-export function clampBox({ x, y, w, h }) {
-  const width = round4(Math.min(Math.max(w, MIN_BOX), 1));
-  const height = round4(Math.min(Math.max(h, MIN_BOX), 1));
+function clampRect({ x, y, w, h }, minW, minH) {
+  const width = round4(Math.min(Math.max(w, minW), 1));
+  const height = round4(Math.min(Math.max(h, minH), 1));
   return {
     x: round4(Math.min(Math.max(x, 0), 1 - width)),
     y: round4(Math.min(Math.max(y, 0), 1 - height)),
@@ -21,26 +24,30 @@ export function clampBox({ x, y, w, h }) {
   };
 }
 
-const stripSamePageDate = (box) => {
-  if (!box?.date || box.date.page != null) return box;
-  const { date: _date, ...rest } = box;
-  return rest;
-};
-
-/** Move the box by a fraction of the page, keeping its size. */
-export function moveBox(box, dx, dy) {
-  return { ...stripSamePageDate(box), ...clampBox({ ...box, x: box.x + dx, y: box.y + dy }) };
+/** Keep a box on the page. Width and height never shrink below MIN_BOX or grow past the page. */
+export function clampBox(box) {
+  return clampRect(box, MIN_BOX, MIN_BOX);
 }
 
-/** Center the box on a tap, keeping its size. */
+const dateAnchorOf = (date) => (date?.page != null ? { page: date.page, anchor: date.anchor || 'start' } : {});
+
+/**
+ * Move the signature box by a fraction of the page, keeping its size. A separate Date Signed field
+ * stays exactly where the signer put it.
+ */
+export function moveBox(box, dx, dy) {
+  return { ...box, ...clampBox({ ...box, x: box.x + dx, y: box.y + dy }) };
+}
+
+/** Center the signature box on a tap, keeping its size (the Date Signed field stays put). */
 export function placeBoxAt(box, fx, fy) {
-  return { ...stripSamePageDate(box), ...clampBox({ ...box, x: fx - box.w / 2, y: fy - box.h / 2 }) };
+  return { ...box, ...clampBox({ ...box, x: fx - box.w / 2, y: fy - box.h / 2 }) };
 }
 
 /** Resize from the top-left corner, which stays put. The pointer is the new bottom-right. */
 export function resizeBox(box, right, bottom) {
   return {
-    ...stripSamePageDate(box),
+    ...box,
     ...clampBox({
       x: box.x,
       y: box.y,
@@ -48,6 +55,53 @@ export function resizeBox(box, right, bottom) {
       h: Math.min(Math.max(bottom - box.y, MIN_BOX), 1 - box.y),
     }),
   };
+}
+
+/** Where a new Date Signed field starts: on the signature line, just right of the signature box. */
+export function defaultDateBox(placement) {
+  return {
+    x: round4(Math.min(Math.max(placement.x + placement.w + 0.02, 0), 0.82)),
+    y: round4(Math.min(Math.max(placement.y + placement.h - Math.max(0.025, Math.min(placement.h, 0.04)), 0), 0.96)),
+    w: 0.2,
+    h: round4(Math.max(0.025, Math.min(placement.h, 0.04))),
+  };
+}
+
+/**
+ * Give the placement its own Date Signed field (if it has none), on the page currently shown, so it
+ * can be dragged onto a separate Date Signed line.
+ */
+export function detachDate(placement, pageIndex, pageCount) {
+  if (placement.date) return placement;
+  const sigPage = pageOf(placement, pageCount);
+  const base = clampRect(defaultDateBox(placement), MIN_DATE_W, MIN_DATE_H);
+  return { ...placement, date: pageIndex === sigPage ? base : { ...base, ...anchorFor(pageIndex, pageCount) } };
+}
+
+/** Drop the separate Date Signed field: the date is stamped beside the signature again. */
+export function attachDate(placement) {
+  if (!placement?.date) return placement;
+  const { date: _date, ...rest } = placement;
+  return rest;
+}
+
+/** Move only the Date Signed field by a fraction of the page. */
+export function moveDateBox(placement, dx, dy) {
+  if (!placement.date) return placement;
+  const d = placement.date;
+  return { ...placement, date: { ...clampRect({ ...d, x: d.x + dx, y: d.y + dy }, MIN_DATE_W, MIN_DATE_H), ...dateAnchorOf(d) } };
+}
+
+/** Resize only the Date Signed field from its top-left corner. */
+export function resizeDateBox(placement, right, bottom) {
+  if (!placement.date) return placement;
+  const d = placement.date;
+  const rect = clampRect(
+    { x: d.x, y: d.y, w: Math.min(Math.max(right - d.x, MIN_DATE_W), 1 - d.x), h: Math.min(Math.max(bottom - d.y, MIN_DATE_H), 1 - d.y) },
+    MIN_DATE_W,
+    MIN_DATE_H,
+  );
+  return { ...placement, date: { ...rect, ...dateAnchorOf(d) } };
 }
 
 /** The last page counts from the end, so one placement fits letters of different lengths. */
@@ -71,9 +125,16 @@ export function datePageOf(placement, pageCount) {
   return pageOf(placement, pageCount);
 }
 
-/** The same box, retargeted at a page the signer tapped. */
+/**
+ * The same box, retargeted at a page the signer tapped. A separate Date Signed field that rode along
+ * on the signature's page is pinned to that page, so moving the signature never moves the date.
+ */
 export function placementOnPage(placement, pageIndex, pageCount) {
-  return { ...stripSamePageDate(placement), ...anchorFor(pageIndex, pageCount) };
+  const target = anchorFor(pageIndex, pageCount);
+  if (!placement.date || placement.date.page != null) return { ...placement, ...target };
+  const sigPage = pageOf(placement, pageCount);
+  if (sigPage === pageOf(target, pageCount)) return { ...placement, ...target };
+  return { ...placement, ...target, date: { ...placement.date, ...anchorFor(sigPage, pageCount) } };
 }
 
 /** Move only the date box onto `pageIndex` (preserving the signature page and coordinates). */
@@ -84,7 +145,7 @@ export function dateOnPage(placement, pageIndex, pageCount) {
     : {
         x: round4(Math.min(Math.max(placement.x + placement.w + 0.02, 0), 0.82)),
         y: round4(placement.y),
-        w: 0.16,
+        w: 0.2,
         h: round4(Math.max(0.025, Math.min(placement.h, 0.04))),
       };
   return { ...placement, date: { ...baseDate, ...target } };
@@ -113,10 +174,20 @@ export function prevIndex(index) {
   return index > 0 ? index - 1 : -1;
 }
 
+/** A document waiting on co-signers: the primary signer has signed and sent it on. */
+export const isRouting = (doc) => doc?.status !== 'signed' && doc?.routingStatus === 'in_progress';
+
+/** The primary signer has signed, and can still add co-signers or finish the document. */
+export const isHeld = (doc) => doc?.status !== 'signed' && doc?.routingStatus === 'held';
+
+/** True once the primary signer has nothing left to do on the document. */
+export const isDocDone = (doc) => doc?.status === 'signed' || doc?.status === 'skipped' || isRouting(doc);
+
 /** True when the signer has finished the current document and can leave the queue via Done. */
 export function showDoneButton(documents, index) {
-  if (!Array.isArray(documents) || documents[index]?.status !== 'signed') return false;
-  return nextIndex(documents, index) < 0 || documents.every((d) => d.status === 'signed' || d.status === 'skipped');
+  const current = Array.isArray(documents) ? documents[index] : null;
+  if (!current || !(current.status === 'signed' || isRouting(current))) return false;
+  return nextIndex(documents, index) < 0 || documents.every(isDocDone);
 }
 
 /**
@@ -350,4 +421,71 @@ export function formatBatchStep2Hint({ serialEnabled = true, pdfSigningEnabled =
     beforeForms: `Choose a saved signature or create a new one for the whole batch. Each PDF is stamped with the ${stamp}, and your PIN check, intent, signer, and file SHA-256 are recorded in the audit log. It does not append a Signature Certificate page — for records that need a Signature Certificate page, use a signed form on the `,
     afterForms: ' page.',
   };
+}
+
+// ---------- Co-signers (sequential routing to external signers) ----------
+
+export const MAX_COSIGNERS = 5;
+const EMAIL_RE = /^[^\s@,;<>"]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+
+/** A new co-signer with a signature box and a Date Signed field on the page currently shown. */
+export function newCosigner(pageIndex, pageCount, index = 0) {
+  const y = round4(Math.min(0.55 + index * 0.1, 0.85));
+  const placement = { ...anchorFor(pageIndex, pageCount), x: 0.12, y, w: 0.34, h: 0.07 };
+  return {
+    name: '',
+    email: '',
+    requireEmailCode: false,
+    placement: { ...placement, date: clampRect(defaultDateBox(placement), MIN_DATE_W, MIN_DATE_H) },
+  };
+}
+
+/** Move a co-signer's signature and Date Signed fields together onto `pageIndex`. */
+export function cosignerOnPage(cosigner, pageIndex, pageCount) {
+  const { placement } = cosigner;
+  const date = placement.date ? { x: placement.date.x, y: placement.date.y, w: placement.date.w, h: placement.date.h } : null;
+  return { ...cosigner, placement: { ...placement, ...anchorFor(pageIndex, pageCount), ...(date ? { date } : {}) } };
+}
+
+/** Check co-signer details before saving or sending. Returns the trimmed list and readable problems. */
+export function validateCosigners(list) {
+  const problems = [];
+  const value = [];
+  const seen = new Set();
+  if (!Array.isArray(list)) return { ok: false, problems: ['Co-signers must be a list.'], value };
+  if (list.length > MAX_COSIGNERS) problems.push(`Add at most ${MAX_COSIGNERS} co-signers.`);
+  list.forEach((c, i) => {
+    const label = `Co-signer ${i + 1}`;
+    const name = String(c?.name ?? '').trim();
+    const email = String(c?.email ?? '').trim();
+    if (name.length < 2) problems.push(`${label}: enter their full name.`);
+    if (!EMAIL_RE.test(email) || email.length > 254) problems.push(`${label}: enter a valid email address.`);
+    else if (seen.has(email.toLowerCase())) problems.push(`${label}: ${email} is already a co-signer.`);
+    seen.add(email.toLowerCase());
+    if (!c?.placement) problems.push(`${label}: place their signature field.`);
+    value.push({ name, email, requireEmailCode: Boolean(c?.requireEmailCode), placement: c?.placement || null });
+  });
+  return { ok: problems.length === 0, problems, value };
+}
+
+const SIGNER_STATUS = {
+  waiting: ['Waiting', ''],
+  pending: ['Link sent', 'amber'],
+  signed: ['Signed', 'green'],
+  revoked: ['Link revoked', 'red'],
+  expired: ['Link expired', 'red'],
+  cancelled: ['Cancelled', ''],
+};
+
+export const signerStatusLabel = (status) => SIGNER_STATUS[status]?.[0] || 'Unknown';
+export const signerStatusPill = (status) => SIGNER_STATUS[status]?.[1] || '';
+
+/** Short status line for a document in the batch list or queue badge. */
+export function documentStatusText(doc) {
+  if (!doc) return '';
+  if (isRouting(doc)) return doc.awaitingSigner ? `Awaiting ${doc.awaitingSigner}` : 'Awaiting co-signer';
+  if (isHeld(doc)) return 'Signed — send or finish';
+  if (doc.status === 'signed') return doc.serial || 'Signed';
+  if (doc.status === 'skipped') return 'Skipped';
+  return '';
 }
