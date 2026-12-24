@@ -1,7 +1,6 @@
 import { resolveRequestBaseUrl } from '../delivery/routes.js';
 import { file, json, readRaw } from '../http.js';
 import { megabytes } from '../storage/repository.js';
-import { signedFilename } from './pdf.js';
 import { BATCH_SIGNING_INTENT } from './service.js';
 
 const ID = '(\\d{1,12})';

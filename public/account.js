@@ -316,14 +316,18 @@ async function refreshAccountUi({ recoveryCodes = null } = {}) {
     try {
       const pkRes = await authFetch('/api/auth/mfa/passkeys');
       if (pkRes.ok) passkeys = (await pkRes.json()).passkeys || [];
-    } catch {}
+    } catch {
+      // Best-effort passkey list; the section renders with an empty list on failure.
+    }
   }
   try {
     const sigRes = await authFetch('/api/account/signature');
     if (sigRes.ok) {
       savedDefaultSignature = (await sigRes.json()).signature || null;
     }
-  } catch {}
+  } catch {
+    // Best-effort signature fetch; the section renders in its default state on failure.
+  }
   renderNav(authState.user);
   renderProfile(authState);
   renderMfaSection(authState, passkeys);
@@ -915,7 +919,9 @@ async function init() {
           showPendingMfaSetup(pending, { resumed: true });
         }
       }
-    } catch {}
+    } catch {
+      // Best-effort MFA setup resume; the user can still start setup fresh.
+    }
   }
 }
 

@@ -65,7 +65,9 @@ export function applyTheme(
   if (persist && storage) {
     try {
       storage.setItem(THEME_STORAGE_KEY, next);
-    } catch {}
+    } catch {
+      // Persistence is best-effort (private mode / storage disabled); the theme still applies for this page.
+    }
   }
   syncThemeButtons(next, doc);
   return next;

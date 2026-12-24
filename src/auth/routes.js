@@ -1005,7 +1005,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
     ],
     [
       'POST',
-      new RegExp(`^/api\/admin\/users\/${ID}\/reset-pin$`),
+      new RegExp(`^/api/admin/users/${ID}/reset-pin$`),
       teamAdminOnly(async ({ auth, body }, [id]) => {
         const user = await authService.resetUserPin(Number(id), { pin: body.pin, actorUserId: auth.user.id });
         return json(200, { user });
@@ -1013,7 +1013,7 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
     ],
     [
       'POST',
-      new RegExp(`^/api\/admin\/users\/${ID}\/reset-mfa$`),
+      new RegExp(`^/api/admin/users/${ID}/reset-mfa$`),
       teamAdminOnly(async ({ auth, body, ip, req }, [id]) => {
         const rlKey = `mfaresetbad:${ip}:${auth.user.id}`;
         if (recentCount(rlKey) >= MAX_BAD_ATTEMPTS) return throttled();

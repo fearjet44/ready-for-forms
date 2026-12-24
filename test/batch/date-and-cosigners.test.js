@@ -233,7 +233,6 @@ for (const backend of batchBackends()) {
       assert.ok(pending);
       const mail2 = sentEmails.find((m) => (m.to || []).includes('john@example.com') || String(m.text).includes('john@example.com') || String(m.text).includes('Operating Agreement'));
       assert.ok(mail2);
-      const token2 = (listed.invites.find((inv) => inv.recipientEmail === 'john@example.com' && inv.status === 'pending') && null) || null;
       const secondUrl = sentEmails.at(-1).text.match(/\/guest-batch\/([A-Za-z0-9_-]+)/);
       assert.ok(secondUrl, 'second co-signer email includes the guest link');
       const tokenGuest2 = secondUrl[1];
@@ -262,7 +261,6 @@ for (const backend of batchBackends()) {
 
       const reused = await fetch(`${base}/api/guest-batch/${token1}`);
       assert.equal(reused.status, 409);
-      void token2;
     });
 
     it('revokes, expires, resends, and cancels co-signer links, then allows signing again (#97)', async () => {

@@ -8,7 +8,7 @@ import {
   upsertAgentFormDraft,
 } from '../forms/agent-forms-service.js';
 import { getOrgTimeZoneSettings } from '../forms/org-settings.js';
-import { clampInt, resolveFormTitle, searchRecords, toRecordSummary, verifyRecordIntegrity } from '../records/query.js';
+import { clampInt, resolveFormTitle, searchRecords, verifyRecordIntegrity } from '../records/query.js';
 import { sha256 } from '../storage/repository.js';
 import { verifySubmissionStageChain } from '../storage/stage-chain.js';
 import { readOnlyMcpRepo } from './readonly-repo.js';

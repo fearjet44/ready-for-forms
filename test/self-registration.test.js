@@ -434,7 +434,7 @@ for (const backend of batchBackends()) {
 
         // Exclude random SHA-256 chain hashes and row metadata so a 4-digit PIN cannot collide with hex substrings
         const serializedAudit = JSON.stringify(
-          auditAll.map(({ id, occurredAt, prevHash, entryHash, ...payload }) => payload),
+          auditAll.map(({ id: _id, occurredAt: _occurredAt, prevHash: _prevHash, entryHash: _entryHash, ...payload }) => payload),
         );
         for (const secret of ['Self.Viewer@example.com', 'new.pilot@example.com', 'pilot-self-passphrase', 'viewer-long-password', '4321']) {
           assert.equal(serializedAudit.includes(secret), false, `audit leaked ${secret}`);

@@ -6,7 +6,7 @@ import { createAuthService } from '../src/auth/service.js';
 import { loadConfig } from '../src/config.js';
 import { loadRegistry } from '../src/forms/registry.js';
 import { batchBackends } from './batch/backends.js';
-import { createAuthClient, loginAdminWithMfa, seedMfaAdmin, seedUser, silentLogger, TEST_MFA_KEY } from './helpers.js';
+import { createAuthClient, loginAdminWithMfa, seedMfaAdmin, seedUser, TEST_MFA_KEY } from './helpers.js';
 import {
   formatAdminApiError,
   formatInviteStatus,

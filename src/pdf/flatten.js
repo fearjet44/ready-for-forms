@@ -25,11 +25,15 @@ export function flattenPdfDocument(doc, { font = null } = {}) {
         if (font) {
           try {
             form.updateFieldAppearances(font);
-          } catch {}
+          } catch {
+            // Appearance updates are best-effort; flatten() below still works without them.
+          }
         }
         form.flatten();
       }
-    } catch {}
+    } catch {
+      // Flattening is best-effort; the AcroForm is deleted right after either way.
+    }
     doc.catalog.delete(PDFName.of('AcroForm'));
   }
   pruneDanglingAnnots(doc);

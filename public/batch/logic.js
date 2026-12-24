@@ -11,7 +11,6 @@ export const MIN_DATE_W = 0.05;
 export const MIN_DATE_H = 0.015;
 
 const round4 = (n) => Math.round(n * 10_000) / 10_000;
-const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
 function clampRect({ x, y, w, h }, minW, minH) {
   const width = round4(Math.min(Math.max(w, minW), 1));

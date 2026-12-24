@@ -16,12 +16,14 @@ let cfg = { defaultTo: '' }, submitted = false;
       if (cfg.defaultTo) $('to').value = cfg.defaultTo;
       if ($('mode')) $('mode').hidden = !(cfg && cfg.dryRun !== false);
     }
-  } catch {}
+  } catch {
+    // Config fetch is best-effort; the submit label falls back to its default.
+  }
   $('submit').textContent = submitLabel(cfg);
 })();
 // Safari restores pages from the back/forward cache and keeps old tabs alive; re-read the runtime DRY_RUN
 // so the label never shows a stale value after the server's DRY_RUN changes.
-const refreshLabel = async () => { try { const r = await fetch('/api/config', { cache: 'no-store' }); if (r.ok) { cfg = await r.json(); $('submit').textContent = submitLabel(cfg); if ($('mode')) $('mode').hidden = !(cfg && cfg.dryRun !== false); } } catch {} };
+const refreshLabel = async () => { try { const r = await fetch('/api/config', { cache: 'no-store' }); if (r.ok) { cfg = await r.json(); $('submit').textContent = submitLabel(cfg); if ($('mode')) $('mode').hidden = !(cfg && cfg.dryRun !== false); } } catch { /* Config refresh is best-effort; the label keeps its last value. */ } };
 window.addEventListener('pageshow', (e) => { if (e.persisted) refreshLabel(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshLabel(); });
 

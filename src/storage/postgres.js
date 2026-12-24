@@ -24,7 +24,6 @@ import {
   FORM_METADATA_SELECT,
   FORM_ORIGINS,
   FORM_STATUSES,
-  FORM_VERSION_METADATA_SELECT,
   FORM_VERSION_STATUSES,
   GUEST_INVITE_AUTH_SELECT,
   GUEST_INVITE_SELECT,
@@ -84,7 +83,6 @@ import {
   SUBMISSION_STATUSES,
   toBuffer,
   TOKEN_USER_JOIN_COLUMNS,
-  USER_ROLES,
 } from './repository.js';
 import {
   formatSerial,
@@ -1597,30 +1595,6 @@ export class PostgresRepository {
         entityType: 'form',
         entityId: cleanId,
         details: { serialConfig: serialConfig ?? null },
-      });
-      const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
-      return mapVaultForm(rows[0]);
-    });
-  }
-
-  async setFormGuestSigning({ id, enabled, actorUserId = null }) {
-    const cleanId = String(id ?? '').trim();
-    const isEnabled = Boolean(enabled);
-    return this.tx(async (c) => {
-      const existingRes = await c.query('SELECT id, title, guest_signing_enabled FROM forms WHERE id = $1 FOR UPDATE', [cleanId]);
-      if (!existingRes.rows.length) throw notFound('Form', cleanId);
-      const existing = existingRes.rows[0];
-      await c.query('UPDATE forms SET guest_signing_enabled = $1::boolean, updated_at = now() WHERE id = $2', [isEnabled, cleanId]);
-      await insertAudit(c, {
-        actorUserId,
-        action: isEnabled ? 'form.guest_signing_enabled' : 'form.guest_signing_disabled',
-        entityType: 'form',
-        entityId: cleanId,
-        details: {
-          title: existing.title,
-          guestSigningEnabled: isEnabled,
-          previousGuestSigningEnabled: Boolean(existing.guest_signing_enabled),
-        },
       });
       const { rows } = await c.query(`${FORM_METADATA_SELECT} WHERE id = $1`, [cleanId]);
       return mapVaultForm(rows[0]);

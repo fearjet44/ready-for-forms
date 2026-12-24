@@ -74,7 +74,9 @@ export async function sendPostmark(cfg, { to, bcc, subject, text, filename, pdf,
   let j = {};
   try {
     j = await r.json();
-  } catch {}
+  } catch {
+    // Non-JSON response body: j stays {} and the error path below uses the HTTP status.
+  }
   if (r.ok && (j.ErrorCode === 0 || j.ErrorCode === undefined)) return { id: j.MessageID };
   const code = j.ErrorCode ?? r.status;
   throw new MailError(`postmark ${code}: ${POSTMARK_ERRORS[code] || 'send failed (HTTP ' + r.status + ')'}`);

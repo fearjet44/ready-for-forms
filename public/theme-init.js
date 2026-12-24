@@ -4,7 +4,9 @@
   var theme = 'dark';
   try {
     if (localStorage.getItem(key) === 'light') theme = 'light';
-  } catch {}
+  } catch {
+    // Storage may be unavailable (private mode); fall back to the default dark theme.
+  }
   document.documentElement.dataset.theme = theme;
   var meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', colors[theme]);
@@ -14,7 +16,9 @@
   if (sidebar === 'expanded') {
     try {
       if (localStorage.getItem('r4f-sidebar') === 'collapsed') sidebar = 'collapsed';
-    } catch {}
+    } catch {
+      // Storage may be unavailable (private mode); fall back to the expanded sidebar.
+    }
   }
   document.documentElement.dataset.sidebar = sidebar;
 })();

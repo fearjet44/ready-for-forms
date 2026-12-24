@@ -467,7 +467,7 @@ export function findDateAnchor(segments, sigSeg, pageWidth, dividers = []) {
 }
 
 /** Find a standalone blank Date label on another page (e.g., letter Date: on page 1 when signature is on page 2). */
-function findStandaloneDateAnchor(segments, pageWidth) {
+function findStandaloneDateAnchor(segments, _pageWidth) {
   const candidates = segments.filter((seg) => isShortLabel(stripFillChars(seg.text), 28, 4) && DATE_LABEL_RE.test(seg.text));
   if (!candidates.length) return null;
   for (const seg of candidates) {
@@ -519,7 +519,7 @@ function computeAnchorBoxes({ sigSeg, dateSeg, segments, dividers = [], pageWidt
   let sigW;
   let sigH;
   let sigColRight;
-  let isSameRowDate = false;
+  let isSameRowDate;
 
   if (isClosing) {
     sigLeft = sigSeg.left;

@@ -674,7 +674,9 @@ export function renderSidebarShell({
     if (!isAutoCollapsePath(win?.location?.pathname || '/')) {
       try {
         win?.localStorage?.setItem(SIDEBAR_STORAGE_KEY, next);
-      } catch {}
+      } catch {
+        // Persistence is best-effort (private mode / storage disabled); the toggle still applies in-memory.
+      }
     }
   });
 
