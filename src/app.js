@@ -440,7 +440,7 @@ export function createApp({
 /** http.Server with config/registry defaults, for server.js and tests. */
 export function createServer({
   config = loadConfig(),
-  registry = loadRegistry(config.formsDir),
+  registry = loadRegistry(config.formsDir, { starterPacks: config.starterPacks }),
   repo = null,
   send,
   logger,

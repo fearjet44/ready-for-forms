@@ -7,7 +7,6 @@ import { validateSignaturePngDataUrl } from './signature.js';
 
 const MAX_BAD_ATTEMPTS = 5; // per IP (or IP+user) per window
 const MAX_RESET_EMAIL_REQUESTS = 3; // per IP/email per window
-const AVIATION_FORM_IDS = Object.freeze(['tech-log-form1', 'aircraft-release', 'mx-discrepancy-mel', 'cdc-attachment-a']);
 
 const ID = '(\\d{1,12})';
 
@@ -96,13 +95,8 @@ export function authRoutes({ config, authService, repo, registry = null, send = 
         }
         const workspaceRoles = !isSolo && repo ? await repo.listWorkspaceRoles() : null;
         const logbookEnabled = Boolean(registry && registry.has('tech-log-form1') && registry.isActive('tech-log-form1'));
-        const hasAviationActive = registry
-          ? AVIATION_FORM_IDS.some((id) => registry.has(id) && registry.isActive(id))
-          : false;
-        const batchEnabled =
-          config.batch?.explicitEnabled !== null && config.batch?.explicitEnabled !== undefined
-            ? Boolean(config.batch.explicitEnabled)
-            : hasAviationActive || (repo ? (await repo.listBatches({ limit: 1 })).length > 0 : false);
+        // Batch signing is generic (#74/#75): visible on every workspace unless explicitly disabled.
+        const batchEnabled = config.batch?.explicitEnabled === false ? false : true;
         return json(200, {
           authenticated: true,
           user: auth.user,
