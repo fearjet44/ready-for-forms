@@ -124,7 +124,7 @@ describe('placement', () => {
     );
     // An omitted anchor resolves as "start".
     assert.deepEqual(
-      resolvePlacementPages({ page: 4, anchor: 'start', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, 6),
+      resolvePlacementPages({ page: 4, x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, 6),
       { resolvedPage: 4, resolvedPageNumber: 5 },
     );
     assert.deepEqual(
