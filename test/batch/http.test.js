@@ -331,6 +331,82 @@ for (const backend of batchBackends()) {
         assert.match((await res.json()).error, /on the page/);
       });
 
+      it('rejects anchor "end" with page > 0 and reports the resolved page on success (#95)', async () => {
+        const batch = await c.newBatch();
+        const { document } = await (await c.upload(batch.id, 'Six Page Letter.pdf', await fakeLetterPdf({ pages: 6 }))).json();
+        assert.equal(document.pageCount, 6);
+
+        // The exact #95 repro: page updated on a last-page placement without flipping anchor.
+        const footgun = await c.placeDoc(batch.id, document.id, { page: 4, anchor: 'end', x: 0.2, y: 0.4, w: 0.3, h: 0.05 });
+        assert.equal(footgun.status, 400);
+        assert.match(
+          (await footgun.json()).error,
+          /^placement\.anchor "end" only supports page: 0 \(last page\); use anchor: "start" for explicit 0-based page indices$/,
+        );
+        assert.equal((await repo.getBatchDocument(document.id)).placement, null, 'the refused placement was not stored');
+
+        // Explicit "start" on page 4 resolves to 0-based page 4 / 1-based page 5.
+        const start = await c.placeDoc(batch.id, document.id, { page: 4, anchor: 'start', x: 0.2, y: 0.4, w: 0.3, h: 0.05 });
+        assert.equal(start.status, 200);
+        const startBody = await start.json();
+        assert.deepEqual([startBody.resolvedPage, startBody.resolvedPageNumber], [4, 5]);
+        assert.deepEqual(startBody.document.placement, { page: 4, anchor: 'start', x: 0.2, y: 0.4, w: 0.3, h: 0.05 });
+
+        // An omitted anchor defaults to "start" and resolves the same way.
+        const omitted = await c.placeDoc(batch.id, document.id, { page: 4, x: 0.2, y: 0.4, w: 0.3, h: 0.05 });
+        assert.equal(omitted.status, 200);
+        const omittedBody = await omitted.json();
+        assert.deepEqual([omittedBody.resolvedPage, omittedBody.resolvedPageNumber], [4, 5]);
+        assert.equal(omittedBody.document.placement.anchor, 'start');
+
+        // "end" is still valid for the last page itself: on 6 pages it resolves to page 6.
+        const end = await c.placeDoc(batch.id, document.id, { page: 0, anchor: 'end', x: 0.2, y: 0.4, w: 0.3, h: 0.05 });
+        assert.equal(end.status, 200);
+        const endBody = await end.json();
+        assert.deepEqual([endBody.resolvedPage, endBody.resolvedPageNumber], [5, 6]);
+
+        // A date box on its own page reports its resolved page alongside the signature's.
+        const withDate = await c.placeDoc(batch.id, document.id, {
+          page: 0,
+          anchor: 'end',
+          x: 0.2,
+          y: 0.4,
+          w: 0.3,
+          h: 0.05,
+          date: { page: 2, anchor: 'start', x: 0.15, y: 0.1, w: 0.18, h: 0.025 },
+        });
+        assert.equal(withDate.status, 200);
+        const withDateBody = await withDate.json();
+        assert.deepEqual(
+          [withDateBody.resolvedPage, withDateBody.resolvedPageNumber, withDateBody.resolvedDatePage, withDateBody.resolvedDatePageNumber],
+          [5, 6, 2, 3],
+        );
+
+        // "end" with page > 0 is refused on the date box too.
+        const dateFootgun = await c.placeDoc(batch.id, document.id, {
+          page: 0,
+          anchor: 'end',
+          x: 0.2,
+          y: 0.4,
+          w: 0.3,
+          h: 0.05,
+          date: { page: 2, anchor: 'end', x: 0.15, y: 0.1, w: 0.18, h: 0.025 },
+        });
+        assert.equal(dateFootgun.status, 400);
+        assert.match(
+          (await dateFootgun.json()).error,
+          /^placement\.date\.anchor "end" only supports page: 0 \(last page\); use anchor: "start" for explicit 0-based page indices$/,
+        );
+
+        // Clearing the document placement with no batch placement left reports no resolved pages.
+        const cleared = await c.placeDoc(batch.id, document.id, null);
+        assert.equal(cleared.status, 200);
+        const clearedBody = await cleared.json();
+        assert.equal(clearedBody.document.placement, null);
+        assert.equal(clearedBody.resolvedPage, undefined);
+        assert.equal(clearedBody.resolvedPageNumber, undefined);
+      });
+
       it('auto-detects signature and date placement on upload and signs without manual placement', async () => {
         const doc = await PDFDocument.create();
         const font = await doc.embedFont(StandardFonts.Helvetica);

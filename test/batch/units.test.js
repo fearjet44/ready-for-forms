@@ -7,7 +7,9 @@ import {
   fromUserSpace,
   normalizePlacement,
   placementBox,
+  resolveDatePageIndex,
   resolvePageIndex,
+  resolvePlacementPages,
   samePlacement,
   toUserSpace,
   userRectToFractions,
@@ -37,6 +39,112 @@ describe('placement', () => {
     assert.equal(resolvePageIndex({ page: 5, anchor: 'end' }, 3), 0);
     assert.equal(resolvePageIndex({ page: 1, anchor: 'start' }, 3), 1);
     assert.equal(resolvePageIndex({ page: 4, anchor: 'start' }, 2), 1);
+  });
+
+  it('defaults an omitted anchor to "start" on the placement and its date box', () => {
+    assert.deepEqual(
+      normalizePlacement({ page: 2, x: 0.1, y: 0.2, w: 0.3, h: 0.05 }),
+      { page: 2, anchor: 'start', x: 0.1, y: 0.2, w: 0.3, h: 0.05 },
+    );
+    assert.equal(normalizePlacement({ page: 0, anchor: null, x: 0.1, y: 0.2, w: 0.3, h: 0.05 }).anchor, 'start');
+    assert.equal(normalizePlacement({ page: 0, anchor: 'end', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }).anchor, 'end');
+    const withDate = normalizePlacement({
+      page: 2,
+      x: 0.1,
+      y: 0.2,
+      w: 0.3,
+      h: 0.05,
+      date: { page: 0, x: 0.15, y: 0.1, w: 0.18, h: 0.025 },
+    });
+    assert.equal(withDate.anchor, 'start');
+    assert.equal(withDate.date.anchor, 'start');
+  });
+
+  it('rejects anchor "end" beyond page 0 but keeps page: 0 valid (#95)', () => {
+    // The footgun from #95: updating page on a last-page placement without flipping anchor.
+    assert.throws(
+      () => normalizePlacement({ page: 4, anchor: 'end', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }),
+      (e) =>
+        e.status === 400 &&
+        e.message === 'placement.anchor "end" only supports page: 0 (last page); use anchor: "start" for explicit 0-based page indices',
+    );
+    assert.doesNotThrow(() => normalizePlacement({ page: 0, anchor: 'end', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }));
+    assert.doesNotThrow(() => normalizePlacement({ page: 4, anchor: 'start', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }));
+    // The same guard applies to the companion date box.
+    assert.throws(
+      () =>
+        normalizePlacement({
+          page: 0,
+          anchor: 'end',
+          x: 0.1,
+          y: 0.2,
+          w: 0.3,
+          h: 0.05,
+          date: { page: 2, anchor: 'end', x: 0.15, y: 0.1, w: 0.18, h: 0.025 },
+        }),
+      (e) =>
+        e.status === 400 &&
+        e.message === 'placement.date.anchor "end" only supports page: 0 (last page); use anchor: "start" for explicit 0-based page indices',
+    );
+    assert.doesNotThrow(() =>
+      normalizePlacement({
+        page: 0,
+        anchor: 'end',
+        x: 0.1,
+        y: 0.2,
+        w: 0.3,
+        h: 0.05,
+        date: { page: 0, anchor: 'end', x: 0.15, y: 0.1, w: 0.18, h: 0.025 },
+      }),
+    );
+    assert.doesNotThrow(() =>
+      normalizePlacement({
+        page: 0,
+        anchor: 'end',
+        x: 0.1,
+        y: 0.2,
+        w: 0.3,
+        h: 0.05,
+        date: { page: 2, anchor: 'start', x: 0.15, y: 0.1, w: 0.18, h: 0.025 },
+      }),
+    );
+  });
+
+  it('resolves the pages a placement lands on, 0-based and 1-based', () => {
+    assert.equal(resolvePlacementPages(null, 6), null);
+    assert.equal(resolvePlacementPages({ page: 0, anchor: 'start', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, 0), null);
+    assert.equal(resolvePlacementPages({ page: 0, anchor: 'start', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, null), null);
+    assert.deepEqual(
+      resolvePlacementPages({ page: 4, anchor: 'start', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, 6),
+      { resolvedPage: 4, resolvedPageNumber: 5 },
+    );
+    assert.deepEqual(
+      resolvePlacementPages({ page: 0, anchor: 'end', x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, 6),
+      { resolvedPage: 5, resolvedPageNumber: 6 },
+    );
+    // An omitted anchor resolves as "start".
+    assert.deepEqual(
+      resolvePlacementPages({ page: 4, x: 0.1, y: 0.2, w: 0.3, h: 0.05 }, 6),
+      { resolvedPage: 4, resolvedPageNumber: 5 },
+    );
+    assert.deepEqual(
+      resolvePlacementPages(
+        { page: 0, anchor: 'end', x: 0.1, y: 0.2, w: 0.3, h: 0.05, date: { page: 2, anchor: 'start', x: 0.15, y: 0.1, w: 0.18, h: 0.025 } },
+        6,
+      ),
+      { resolvedPage: 5, resolvedPageNumber: 6, resolvedDatePage: 2, resolvedDatePageNumber: 3 },
+    );
+    // A date box without its own page rides on the signature page.
+    assert.deepEqual(
+      resolvePlacementPages(
+        { page: 0, anchor: 'end', x: 0.1, y: 0.2, w: 0.3, h: 0.05, date: { x: 0.15, y: 0.1, w: 0.18, h: 0.025 } },
+        6,
+      ),
+      { resolvedPage: 5, resolvedPageNumber: 6, resolvedDatePage: 5, resolvedDatePageNumber: 6 },
+    );
+    // resolvePageIndex itself keeps its legacy behavior (stored placements may still carry page > 0 with "end").
+    assert.equal(resolvePageIndex({ page: 4, anchor: 'end' }, 6), 1);
+    assert.equal(resolveDatePageIndex({ page: 0, anchor: 'end', date: { page: 1, anchor: 'end' } }, 6), 4);
   });
 
   it('maps the visual page to user space for every /Rotate', () => {
