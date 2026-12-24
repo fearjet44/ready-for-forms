@@ -37,7 +37,7 @@ function badRequest(message, code = 'invalid_delivery_destination') {
   return Object.assign(new Error(message), { status: 400, code, expose: true });
 }
 
-function normalizeEventsForScope(scopeType, rawEvents, registry) {
+function normalizeEventsForScope(scopeType, rawEvents, _registry) {
   const defaultEvents = scopeType === 'batch' ? ['batch.completed'] : ['form.signed'];
   const list = rawEvents == null ? defaultEvents : Array.isArray(rawEvents) ? rawEvents : [rawEvents];
   const unique = [...new Set(list.map((e) => String(e).trim()).filter(Boolean))];

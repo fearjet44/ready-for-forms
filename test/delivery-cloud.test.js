@@ -6,7 +6,6 @@ import { createServer } from '../src/app.js';
 import { createBatchService } from '../src/batch/service.js';
 import { loadConfig } from '../src/config.js';
 import {
-  deliverDropbox,
   encodeDropboxApiArg,
   validateDropboxConfig,
   validateDropboxSecretInput,

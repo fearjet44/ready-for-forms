@@ -56,7 +56,9 @@ function toLinkedSummary(sub, registry = null) {
   if (registry) {
     try {
       formTitle = registry.get(sub.formId).def.title;
-    } catch {}
+    } catch {
+      // Unknown form id: keep falling back to the raw formId above.
+    }
   }
   return {
     id: sub.id,
@@ -123,7 +125,9 @@ async function resolveStageSignerEmails(repo, userIds) {
       try {
         const u = await repo.getUser(uid);
         if (u?.email) map.set(uid, u.email);
-      } catch {}
+      } catch {
+        // Best-effort email lookup: a missing user just leaves the id out of the map.
+      }
     }),
   );
   return map;
@@ -451,8 +455,8 @@ export async function signStage({
   if (delivers) recipients = validateRecipients(body?.to);
   errors.push(...recipients.errors);
 
-  let serialScheme = null;
-  let serialOwner = null;
+  let serialScheme;
+  let serialOwner;
   let serialCfg = null;
   let serialTarget = null;
   let scopeData = { ...instance.data, ...allValues };

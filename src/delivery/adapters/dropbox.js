@@ -230,7 +230,9 @@ export async function deliverDropbox({
       try {
         const parsed = JSON.parse(text);
         if (parsed?.error_summary) detail = String(parsed.error_summary).slice(0, 160);
-      } catch {}
+      } catch {
+        // Non-JSON error body: keep the raw text slice as the detail.
+      }
       throw new DeliveryError(`Dropbox HTTP ${res.status}${detail ? `: ${detail}` : ''}`, {
         retryable: isRetryableHttpStatus(res.status),
         responseStatus: res.status,

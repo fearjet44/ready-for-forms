@@ -91,7 +91,7 @@ for (const backend of batchBackends()) {
       assert.ok(actions.includes('user.pin_set'));
       assert.ok(actions.includes('user.pin_change'));
       const auditPayload = JSON.stringify(
-        audit.map(({ id, occurredAt, prevHash, entryHash, ...payload }) => payload),
+        audit.map(({ id: _id, occurredAt: _occurredAt, prevHash: _prevHash, entryHash: _entryHash, ...payload }) => payload),
       );
       assert.doesNotMatch(auditPayload, /567890|2468/);
     });

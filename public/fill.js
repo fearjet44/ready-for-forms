@@ -69,7 +69,9 @@ const refreshConfig = async () => {
   try {
     const r = await fetch('/api/config', { cache: 'no-store' });
     if (r.ok) applyConfig((cfg = await r.json()));
-  } catch {}
+  } catch {
+    // Config refresh is best-effort; the page keeps the config it already has.
+  }
 };
 window.addEventListener('pageshow', (e) => { if (e.persisted) refreshConfig(); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshConfig(); });
@@ -145,7 +147,9 @@ async function init() {
         pickLists = await plRes.json();
         renderPickDatalists();
       }
-    } catch {}
+    } catch {
+      // Best-effort pick-list load; the form renders without datalists on failure.
+    }
   }
 
   document.title = `${def.title} - Ready 4 Forms`;
@@ -312,7 +316,9 @@ async function lookupCarryForward(rawScope) {
     }
     recomputeFormulas();
     renderCarryForwardBanner(tail, cf, skippedManual);
-  } catch {}
+  } catch {
+    // Carry-forward is best-effort; a failure here must not block the rest of the render.
+  }
 }
 
 function wireCarryForward({ autoTrigger = false } = {}) {

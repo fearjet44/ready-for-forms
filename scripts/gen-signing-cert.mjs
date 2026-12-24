@@ -33,7 +33,7 @@ function runOpenssl(args) {
 }
 
 function sanitizeDnValue(val) {
-  return String(val || '').replace(/[\/\\=+<>#;,"\r\n]+/g, ' ').trim() || 'Ready 4 Forms';
+  return String(val || '').replace(/[/\\=+<>#;,"\r\n]+/g, ' ').trim() || 'Ready 4 Forms';
 }
 
 const opts = parseArgs(process.argv.slice(2));

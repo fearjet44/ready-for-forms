@@ -8,9 +8,7 @@ import { crc32, deflateRawSync } from 'node:zlib';
 import { evaluateFormFormulas } from '../public/formulas.js';
 import { loadRegistry, validateFormDefinition } from '../src/forms/registry.js';
 import {
-  buildStarterMapping,
   importExcelFormulas,
-  inspectWorkbook,
   parseExcelFormula,
   translateExcelFormula,
 } from '../src/forms/xlsx-import.js';

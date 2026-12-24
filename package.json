@@ -19,6 +19,7 @@
     "migrate": "node scripts/migrate.mjs",
     "create-admin": "node --disable-warning=ExperimentalWarning scripts/create-admin.mjs",
     "operator": "node --disable-warning=ExperimentalWarning scripts/operator.mjs",
+    "lint": "eslint src scripts bin test public",
     "test": "node --env-file-if-exists=.env.test --disable-warning=ExperimentalWarning --test --test-reporter=spec \"test/**/*.test.js\"",
     "extract-fields": "node scripts/extract-fields.mjs",
     "import-formulas": "node --disable-warning=ExperimentalWarning scripts/import-formulas.mjs",
@@ -37,5 +38,10 @@
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.1"
   }
 }

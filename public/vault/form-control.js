@@ -743,7 +743,9 @@ async function openPublishModal() {
     if (vParsed.ok && vParsed.isJson && Array.isArray(vParsed.data?.activeForms)) {
       activeTargets = vParsed.data.activeForms.filter((f) => f.id !== currentFormId);
     }
-  } catch {}
+  } catch {
+    // Best-effort target list; the modal opens with an empty target list on failure.
+  }
   const f = currentState.form;
   publishModalState = { activeTargets, triggerEl: $('toggleFormActiveBtn'), busy: false };
   const targetSel = $('vaultPublishTarget');
