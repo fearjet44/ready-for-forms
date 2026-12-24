@@ -8,6 +8,7 @@ import { extractAcroFields } from '../pdf/inspect.js';
 import { stampSerial } from '../pdf/stamp.js';
 import { evaluateFormFormulas } from './formulas.js';
 import { validateRegistryLinks } from './links.js';
+import { resolveStarterPackFormIds } from './packs.js';
 import { validateFormDefinition, verifyTemplate } from './registry.js';
 import { resolveEffectiveSigning } from './signing.js';
 import { formatFormJson } from './xlsx-import.js';
@@ -300,10 +301,57 @@ async function resolveDiskSource(dir, id) {
   return null;
 }
 
+async function readDiskConfiguredSummary(root, id) {
+  const dir = path.join(root, id);
+  const jsonPath = path.join(dir, 'form.json');
+  try {
+    const def = JSON.parse(await readFile(jsonPath, 'utf8'));
+    const fields = Array.isArray(def.fields) ? def.fields : [];
+    let templateSha256 = def.templateSha256 || null;
+    if (!templateSha256 && def.template) {
+      const tPath = path.join(dir, path.basename(def.template));
+      if (await isFile(tPath)) templateSha256 = sha256Hex(await readFile(tPath));
+    }
+    return {
+      id,
+      status: 'configured',
+      origin: 'bundled',
+      active: true,
+      version: Number(def.version) || 1,
+      copiedFromFormId: null,
+      copiedFromVersion: null,
+      title: def.title || titleizeFormId(id),
+      description: def.description || '',
+      template: def.template || 'template.pdf',
+      templateSha256,
+      fieldCount: fields.length,
+      overlayFieldCount: fields.filter((f) => f.source === 'overlay').length,
+      acroFieldCount: fields.filter((f) => f.source === 'acroform').length,
+      hasStamp: Boolean(def.serial?.stamp?.rect),
+    };
+  } catch (err) {
+    return {
+      id,
+      status: 'invalid',
+      origin: 'bundled',
+      active: false,
+      title: titleizeFormId(id),
+      description: err.message,
+      template: 'template.pdf',
+      templateSha256: null,
+      fieldCount: 0,
+      overlayFieldCount: 0,
+      acroFieldCount: 0,
+      hasStamp: false,
+    };
+  }
+}
+
 /** List both configured and staged forms, merging DB Vault persistence with disk forms. */
-export async function listBuilderForms({ formsDir, repo = null }) {
+export async function listBuilderForms({ formsDir, repo = null, starterPacks = null }) {
   const byId = new Map();
   const root = path.resolve(formsDir);
+  const allowedDiskIds = starterPacks == null ? null : resolveStarterPackFormIds(root, starterPacks);
   if (await isDir(root)) {
     const entries = (await readdir(root)).sort();
     for (const id of entries) {
@@ -312,47 +360,8 @@ export async function listBuilderForms({ formsDir, repo = null }) {
       if (!(await isDir(dir))) continue;
       const jsonPath = path.join(dir, 'form.json');
       if (await isFile(jsonPath)) {
-        try {
-          const def = JSON.parse(await readFile(jsonPath, 'utf8'));
-          const fields = Array.isArray(def.fields) ? def.fields : [];
-          let templateSha256 = def.templateSha256 || null;
-          if (!templateSha256 && def.template) {
-            const tPath = path.join(dir, path.basename(def.template));
-            if (await isFile(tPath)) templateSha256 = sha256Hex(await readFile(tPath));
-          }
-          byId.set(id, {
-            id,
-            status: 'configured',
-            origin: 'bundled',
-            active: true,
-            version: Number(def.version) || 1,
-            copiedFromFormId: null,
-            copiedFromVersion: null,
-            title: def.title || titleizeFormId(id),
-            description: def.description || '',
-            template: def.template || 'template.pdf',
-            templateSha256,
-            fieldCount: fields.length,
-            overlayFieldCount: fields.filter((f) => f.source === 'overlay').length,
-            acroFieldCount: fields.filter((f) => f.source === 'acroform').length,
-            hasStamp: Boolean(def.serial?.stamp?.rect),
-          });
-        } catch (err) {
-          byId.set(id, {
-            id,
-            status: 'invalid',
-            origin: 'bundled',
-            active: false,
-            title: titleizeFormId(id),
-            description: err.message,
-            template: 'template.pdf',
-            templateSha256: null,
-            fieldCount: 0,
-            overlayFieldCount: 0,
-            acroFieldCount: 0,
-            hasStamp: false,
-          });
-        }
+        if (allowedDiskIds && !allowedDiskIds.has(id)) continue;
+        byId.set(id, await readDiskConfiguredSummary(root, id));
         continue;
       }
 
@@ -423,16 +432,23 @@ export async function listBuilderForms({ formsDir, repo = null }) {
           acroFieldCount: 0,
           hasStamp: false,
         });
-      } else if (prev) {
-        byId.set(row.id, {
-          ...prev,
-          origin: row.origin || prev.origin,
-          active: row.active,
-          version: Number(row.version) || prev.version || 1,
-          copiedFromFormId: row.copiedFromFormId ?? null,
-          copiedFromVersion: row.copiedFromVersion ?? null,
-          templateSha256: row.templateSha256 || prev.templateSha256,
-        });
+      } else {
+        const diskSummary =
+          prev ||
+          ((await isFile(path.join(root, row.id, 'form.json')))
+            ? await readDiskConfiguredSummary(root, row.id)
+            : null);
+        if (diskSummary) {
+          byId.set(row.id, {
+            ...diskSummary,
+            origin: row.origin || diskSummary.origin,
+            active: row.active,
+            version: Number(row.version) || diskSummary.version || 1,
+            copiedFromFormId: row.copiedFromFormId ?? null,
+            copiedFromVersion: row.copiedFromVersion ?? null,
+            templateSha256: row.templateSha256 || diskSummary.templateSha256,
+          });
+        }
       }
     }
   }

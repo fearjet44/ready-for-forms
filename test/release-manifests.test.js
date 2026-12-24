@@ -31,6 +31,7 @@ describe('release manifests', () => {
       'DEFAULT_TIMEZONE',
       'R4F_PLAN',
       'BUNDLED_FORMS_ACTIVE',
+      'STARTER_PACK',
       'FORMS_AGENT_TOKEN_SHA256',
       'PDF_SIGNING_CERT_PEM',
       'PDF_SIGNING_KEY_PEM',

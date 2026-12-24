@@ -48,7 +48,7 @@ export function builderRoutes({ config, registry = null, repo = null, requireAut
       /^\/api\/admin\/forms$/,
       adminHuman(async () => {
         if (repo && registry?.syncFromRepo) await registry.syncFromRepo(repo);
-        return json(200, { forms: await listBuilderForms({ formsDir: formsDir(), repo }) });
+        return json(200, { forms: await listBuilderForms({ formsDir: formsDir(), repo, starterPacks: config.starterPacks }) });
       }),
     ],
     [

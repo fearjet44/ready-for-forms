@@ -8,6 +8,7 @@ import { PDFDocument } from 'pdf-lib';
 import { createServer } from '../src/app.js';
 import { createAuthService } from '../src/auth/service.js';
 import { loadConfig } from '../src/config.js';
+import { listBuilderForms } from '../src/forms/builder-service.js';
 import { loadPacksManifest, parseStarterPacks, resolveStarterPackFormIds } from '../src/forms/packs.js';
 import { loadRegistry } from '../src/forms/registry.js';
 import { syncBundledFormsToRepo } from '../src/forms/vault-service.js';
@@ -127,6 +128,7 @@ for (const backend of batchBackends()) {
       await syncBundledFormsToRepo({ registry, repo });
       assert.deepEqual(await repo.listForms(), []);
       assert.deepEqual(registry.ids(), []);
+      assert.deepEqual(await listBuilderForms({ formsDir: REAL_FORMS_DIR, repo, starterPacks: config.starterPacks }), []);
 
       const pilot = await seedUser(repo, { email: 'blank@example.com', displayName: 'Blank Workspace Pilot' });
       const { server, base } = await startServer({ config, registry, repo });
@@ -177,50 +179,79 @@ for (const backend of batchBackends()) {
     it('preserves existing DB forms when re-hydrating with STARTER_PACK=none and never adds unselected disk forms', async () => {
       const store = backend.create();
       const repo = await store.open();
+      try {
+        // A previously synced bundled form (no DB definition/template override) ...
+        await repo.upsertForm({
+          id: 'tech-log-form1',
+          title: 'Aircraft Tech Log',
+          version: 1,
+          templateSha256: sha256(readFileSync(path.join(REAL_FORMS_DIR, 'tech-log-form1', 'template.pdf'))),
+          origin: 'bundled',
+          active: true,
+          status: 'configured',
+        });
+        // ... a custom form stored entirely in the database ...
+        const customPdf = await blankPdf();
+        await repo.saveVaultForm({
+          id: 'station-audit',
+          title: 'Station Audit',
+          templateSha256: sha256(customPdf),
+          origin: 'custom',
+          status: 'configured',
+          active: false,
+          definition: { id: 'station-audit', title: 'Station Audit', template: 'template.pdf', fields: [] },
+          templatePdf: customPdf,
+        });
 
-      // A previously synced bundled form (no DB definition/template override) ...
-      await repo.upsertForm({
-        id: 'tech-log-form1',
-        title: 'Aircraft Tech Log',
-        version: 1,
-        templateSha256: sha256(readFileSync(path.join(REAL_FORMS_DIR, 'tech-log-form1', 'template.pdf'))),
-        origin: 'bundled',
-        active: true,
-        status: 'configured',
-      });
-      // ... and a custom form stored entirely in the database.
-      const customPdf = await blankPdf();
-      await repo.saveVaultForm({
-        id: 'station-audit',
-        title: 'Station Audit',
-        templateSha256: sha256(customPdf),
-        origin: 'custom',
-        status: 'configured',
-        active: false,
-        definition: { id: 'station-audit', title: 'Station Audit', template: 'template.pdf', fields: [] },
-        templatePdf: customPdf,
-      });
+        // Re-hydrate as if the operator switched STARTER_PACK to "none".
+        const registry = loadRegistry(REAL_FORMS_DIR, { starterPacks: ['none'] });
+        assert.deepEqual(registry.ids(), [], 'fresh disk load must be empty under STARTER_PACK=none');
+        const ids = await registry.hydrateFromRepo(repo);
+        assert.deepEqual([...ids].sort(), ['station-audit', 'tech-log-form1']);
+        assert.ok(registry.has('tech-log-form1'), 'persisted bundled form must be preserved and loaded from disk');
+        assert.ok(registry.has('station-audit'), 'custom DB-stored form must be preserved');
+        assert.equal(registry.isActive('tech-log-form1'), true, 'persisted active state must survive');
+        assert.equal(registry.isActive('station-audit'), false);
+        assert.equal(registry.getMeta('tech-log-form1').hasDbOverride, false);
+        assert.equal(registry.getMeta('station-audit').hasDbOverride, true);
+        // No unselected bundled disk forms sneak in.
+        for (const id of ['aircraft-release', 'mx-discrepancy-mel', 'cdc-attachment-a']) {
+          assert.ok(!registry.has(id), `${id} must not load under STARTER_PACK=none`);
+        }
 
-      // Re-hydrate as if the operator switched STARTER_PACK to "none".
-      const registry = loadRegistry(REAL_FORMS_DIR, { starterPacks: ['none'] });
-      assert.deepEqual(registry.ids(), [], 'fresh disk load must be empty under STARTER_PACK=none');
-      const ids = await registry.hydrateFromRepo(repo);
-      assert.deepEqual([...ids].sort(), ['station-audit', 'tech-log-form1']);
-      assert.ok(registry.has('tech-log-form1'), 'persisted bundled form must be preserved and loaded from disk');
-      assert.ok(registry.has('station-audit'), 'custom DB-stored form must be preserved');
-      assert.equal(registry.isActive('tech-log-form1'), true, 'persisted active state must survive');
-      assert.equal(registry.isActive('station-audit'), false);
-      assert.equal(registry.getMeta('tech-log-form1').hasDbOverride, false);
-      assert.equal(registry.getMeta('station-audit').hasDbOverride, true);
-      // No unselected bundled disk forms sneak in.
-      for (const id of ['aircraft-release', 'mx-discrepancy-mel', 'cdc-attachment-a']) {
-        assert.ok(!registry.has(id), `${id} must not load under STARTER_PACK=none`);
+        // Builder listing respects starterPacks while preserving persisted DB forms.
+        const builderNone = await listBuilderForms({ formsDir: REAL_FORMS_DIR, repo, starterPacks: ['none'] });
+        assert.deepEqual(builderNone.map((f) => f.id), ['station-audit', 'tech-log-form1']);
+
+        // Partial DB override (DB definition only, relying on disk template.pdf) also survives STARTER_PACK=none.
+        const releaseDef = JSON.parse(readFileSync(path.join(REAL_FORMS_DIR, 'aircraft-release', 'form.json'), 'utf8'));
+        const releasePdf = readFileSync(path.join(REAL_FORMS_DIR, 'aircraft-release', 'template.pdf'));
+        await repo.saveVaultForm({
+          id: 'aircraft-release',
+          title: 'Aircraft Release (Custom Title)',
+          version: releaseDef.version || 1,
+          templateSha256: sha256(releasePdf),
+          origin: 'bundled',
+          status: 'configured',
+          active: true,
+          definition: { ...releaseDef, title: 'Aircraft Release (Custom Title)' },
+          templatePdf: null,
+        });
+        const registryPartial = loadRegistry(REAL_FORMS_DIR, { starterPacks: ['none'] });
+        const idsPartial = await registryPartial.hydrateFromRepo(repo);
+        assert.deepEqual([...idsPartial].sort(), ['aircraft-release', 'station-audit', 'tech-log-form1']);
+        assert.equal(registryPartial.get('aircraft-release').def.title, 'Aircraft Release (Custom Title)');
+        assert.equal(registryPartial.get('aircraft-release').templateBytes.length, releasePdf.length);
+        assert.equal(registryPartial.getMeta('aircraft-release').hasDbOverride, true);
+
+        // Switching back to aviation still preserves everything and loads the full pack.
+        const registryAv = loadRegistry(REAL_FORMS_DIR, { starterPacks: ['aviation'] });
+        const idsAv = await registryAv.hydrateFromRepo(repo);
+        assert.deepEqual([...idsAv].sort(), [...AVIATION_FORM_IDS, 'station-audit'].sort());
+      } finally {
+        await repo.close();
+        await store.dispose();
       }
-
-      // Switching back to aviation still preserves everything and loads the full pack.
-      const registryAv = loadRegistry(REAL_FORMS_DIR, { starterPacks: ['aviation'] });
-      const idsAv = await registryAv.hydrateFromRepo(repo);
-      assert.deepEqual([...idsAv].sort(), [...AVIATION_FORM_IDS, 'station-audit'].sort());
     });
 
     it('BATCH_SIGNING_ENABLED=false hides Batch on /api/auth/me even on a blank workspace', async () => {

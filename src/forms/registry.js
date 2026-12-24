@@ -337,14 +337,14 @@ export function loadRegistry(formsDir, { starterPacks = null } = {}) {
       for (const row of rows) {
         nextActive.set(row.id, Boolean(row.active));
         let existingDisk = diskForms.get(row.id);
-        if (!existingDisk && row.status === 'configured' && !row.hasDefinition && !row.hasTemplatePdf
+        if (!existingDisk && row.status === 'configured' && !(row.hasDefinition && row.hasTemplatePdf)
             && existsSync(path.join(resolvedFormsDir, row.id, 'form.json'))) {
           // Starter-pack filtering (Issue #84) can exclude a bundled form from diskForms,
-          // but any form already persisted in the database must always be preserved and
-          // loaded, even after STARTER_PACK is changed to 'none'.
+          // but any form already persisted in the database (with or without a partial DB
+          // override) must always be preserved and loaded, even after STARTER_PACK='none'.
           try {
             existingDisk = loadForm(resolvedFormsDir, row.id);
-            nextForms.set(row.id, existingDisk);
+            if (!row.hasDefinition && !row.hasTemplatePdf) nextForms.set(row.id, existingDisk);
           } catch {
             existingDisk = null;
           }
