@@ -148,7 +148,7 @@ export function batchRoutes({ config, service, requireAuth, authService, pdfSign
       'PUT',
       route(`/batches/${ID}/documents/${ID}/placement`),
       batchPrepare(async ({ body, auth }, [id, docId]) =>
-        ok({ document: await service.setDocumentPlacement(Number(id), Number(docId), body.placement ?? null, { actorUserId: auth.user.id, via: viaOf(auth) }) }),
+        ok(await service.setDocumentPlacement(Number(id), Number(docId), body.placement ?? null, { actorUserId: auth.user.id, via: viaOf(auth) })),
       ),
     ],
     ['POST', route(`/batches/${ID}/documents/${ID}/skip`), humanEdit(async ({ auth }, [id, docId]) => ok({ document: await service.skip(Number(id), Number(docId), { actorUserId: auth.user.id }) }))],

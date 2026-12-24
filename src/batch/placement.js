@@ -3,8 +3,9 @@
 // A placement is { page, anchor, x, y, w, h }: the box's left/top/width/height as fractions of the
 // page as displayed (rotation applied, CropBox), with the origin at the top left. Fractions let one
 // placement carry across documents of different page sizes. `anchor` says how `page` counts:
-// 'start' is a 0-based page number, 'end' counts back from the last page (0 = last page), so a
-// signature placed on the last page of a 1-page letter lands on the last page of a 2-page one.
+// 'start' (the default) is a 0-based page number, 'end' counts back from the last page and is
+// only valid with page: 0 (the last page itself), so a signature placed on the last page of a
+// 1-page letter lands on the last page of a 2-page one.
 
 export const MIN_BOX = 0.02;
 const MIN_DATE_BOX = 0.01;
@@ -35,6 +36,9 @@ function normalizeDatePlacement(d) {
     out.page = d.page;
     const anchor = d.anchor ?? 'start';
     if (!ANCHORS.includes(anchor)) throw bad('placement.date.anchor must be "start" or "end"');
+    if (anchor === 'end' && d.page > 0) {
+      throw bad('placement.date.anchor "end" only supports page: 0 (last page); use anchor: "start" for explicit 0-based page indices');
+    }
     out.anchor = anchor;
   } else if (d.anchor !== undefined && d.anchor !== null) {
     throw bad('placement.date.anchor requires placement.date.page');
@@ -45,10 +49,14 @@ function normalizeDatePlacement(d) {
 /** Validate and canonicalize a placement (rounded to 4 decimals, clamped onto the page). */
 export function normalizePlacement(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) throw bad('placement must be an object');
-  if (!ANCHORS.includes(p.anchor)) throw bad('placement.anchor must be "start" or "end"');
+  const anchor = p.anchor === undefined || p.anchor === null ? 'start' : p.anchor;
+  if (!ANCHORS.includes(anchor)) throw bad('placement.anchor must be "start" or "end"');
   if (!Number.isInteger(p.page) || p.page < 0 || p.page > 9999) throw bad('placement.page must be a page index');
+  if (anchor === 'end' && p.page > 0) {
+    throw bad('placement.anchor "end" only supports page: 0 (last page); use anchor: "start" for explicit 0-based page indices');
+  }
   const box = normalizeRect(p, 'placement', MIN_BOX);
-  const out = { page: p.page, anchor: p.anchor, ...box };
+  const out = { page: p.page, anchor, ...box };
   if (p.date != null) out.date = normalizeDatePlacement(p.date);
   return out;
 }
@@ -81,6 +89,22 @@ export function resolveDatePageIndex(placement, pageCount) {
     return resolvePageIndex({ page: placement.date.page, anchor: placement.date.anchor || 'start' }, pageCount);
   }
   return resolvePageIndex(placement, pageCount);
+}
+
+/**
+ * The pages a placement resolves to in a document with `pageCount` pages: 0-based and 1-based,
+ * for the signature and (when the placement carries a `date` box) the companion date. Returns
+ * `null` when there is no placement or no page count, so callers can spread it into a response.
+ */
+export function resolvePlacementPages(placement, pageCount) {
+  if (!placement || !pageCount) return null;
+  const resolvedPage = resolvePageIndex(placement, pageCount);
+  const resolvedDatePage = resolveDatePageIndex(placement, pageCount);
+  return {
+    resolvedPage,
+    resolvedPageNumber: resolvedPage + 1,
+    ...(placement.date ? { resolvedDatePage, resolvedDatePageNumber: resolvedDatePage + 1 } : {}),
+  };
 }
 
 /**

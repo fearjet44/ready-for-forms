@@ -20,7 +20,7 @@ import {
   UploadError,
   validTimeZone,
 } from './pdf.js';
-import { normalizePlacement, samePlacement } from './placement.js';
+import { normalizePlacement, resolvePlacementPages, samePlacement } from './placement.js';
 import { computeBatchStageHash } from './stage-chain.js';
 import {
   DEFAULT_GUEST_TTL_MINUTES,
@@ -438,12 +438,18 @@ export function createBatchService({ repo, limits = {}, deliveryService = null, 
       return repo.setBatchPlacement(batch.id, normalizePlacement(placement), { actorUserId, via });
     },
 
-    /** Per-document adjustment; `null` goes back to the batch placement. */
+    /**
+     * Per-document adjustment; `null` goes back to the batch placement. Alongside the stored
+     * document, the response carries the pages the effective placement resolves to (0-based and
+     * 1-based, plus the companion date page) so callers see exactly which page is targeted.
+     */
     async setDocumentPlacement(batchId, documentId, placement, { actorUserId = null, via = null } = {}) {
       const batch = await batchOr404(batchId);
       requireMutable(batch);
       const doc = await documentOr404(batchId, documentId);
-      return repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement), { actorUserId, via });
+      const document = await repo.setDocumentPlacement(doc.id, placement == null ? null : normalizePlacement(placement), { actorUserId, via });
+      const effective = document.placement || batch.placement || null;
+      return { document, ...resolvePlacementPages(effective, document.pageCount ?? doc.pageCount) };
     },
 
     async skip(batchId, documentId, { actorUserId = null } = {}) {
