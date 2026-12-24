@@ -24,6 +24,7 @@
     "extract-fields": "node scripts/extract-fields.mjs",
     "import-formulas": "node --disable-warning=ExperimentalWarning scripts/import-formulas.mjs",
     "build:form1-fields": "node scripts/build-form1-fields.mjs",
+    "build:starter-forms": "node scripts/build-starter-forms.mjs",
     "sample": "node scripts/sample.mjs",
     "sample:form1": "node --disable-warning=ExperimentalWarning scripts/sample-form1.mjs",
     "sample:release": "node --disable-warning=ExperimentalWarning scripts/sample-release.mjs",
