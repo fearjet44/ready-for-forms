@@ -2,6 +2,7 @@ import { isValidRoleSlug } from './auth/roles.js';
 import { parseMfaKey } from './auth/mfa.js';
 import { SELF_REGISTRATION_ROLES } from './storage/repository.js';
 import { validateScopeSettings } from './storage/serials.js';
+import { parseStarterPacks } from './forms/packs.js';
 
 export { SELF_REGISTRATION_ROLES };
 
@@ -251,6 +252,9 @@ export function loadConfig(env = process.env) {
     },
     formsDir: env.FORMS_DIR || new URL('../forms/', import.meta.url).pathname,
     bundledFormsActive: parseBool(env.BUNDLED_FORMS_ACTIVE, false),
+    // Starter-form packs (Issue #84): which bundled packs to seed/load from disk (forms/packs.json).
+    starterPacks: parseStarterPacks(env.STARTER_PACK),
+    starterPackRaw: String(env.STARTER_PACK ?? '').trim(),
     auth: loadAuthConfig(env),
     batch: loadBatchConfig(env),
     bot: loadBotConfig(env),

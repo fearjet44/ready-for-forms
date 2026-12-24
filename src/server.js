@@ -33,7 +33,7 @@ if (pdfSigner.invalid) {
     `[ready-for-forms] PDF PAdES signing active | signer="${m.signerName}" | sha256=${m.fingerprint256} | expires=${m.validTo} | tsa=${m.tsaUrl || 'off'} | ltv=${m.ltvEnabled ? 'on' : 'off'}`,
   );
 }
-const registry = loadRegistry(config.formsDir);
+const registry = loadRegistry(config.formsDir, { starterPacks: config.starterPacks });
 
 const repo = await createRepository(config.db);
 const applied = await repo.migrate();

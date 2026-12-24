@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "none",
+      "label": "Blank workspace",
+      "description": "Start with an empty workspace: no bundled starter forms. Build custom forms and use generic Batch signing only.",
+      "forms": [],
+      "capabilities": ["batch", "custom-forms"]
+    },
+    {
+      "id": "aviation",
+      "label": "Aviation & Flight Ops",
+      "description": "Starter forms for Part 91/135 flight departments: tech log, aircraft release, MX discrepancy/MEL reports, and CDC attachments.",
+      "forms": ["tech-log-form1", "aircraft-release", "mx-discrepancy-mel", "cdc-attachment-a"],
+      "capabilities": ["logbook", "serial-lines", "multi-stage", "linked-forms"]
+    }
+  ]
+}

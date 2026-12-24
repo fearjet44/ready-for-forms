@@ -402,7 +402,7 @@ for (const backend of batchBackends()) {
       }
     });
 
-    it('ships all forms off by default on new workspaces, hides Logbook/Batch features until aviation forms active, and preserves existing active forms (#58)', async () => {
+    it('ships all forms off by default on new workspaces, hides Logbook until aviation forms active, shows Batch by default, and preserves existing active forms (#58, #84)', async () => {
       const tmpFormsDir = mkdtempSync(path.join(tmpdir(), 'r4f-p0-defaults-'));
       cpSync(REAL_FORMS_DIR, tmpFormsDir, { recursive: true });
       const store = backend.create();
@@ -426,17 +426,17 @@ for (const backend of batchBackends()) {
         const pilotC = createAuthClient(base);
         assert.equal((await pilotC.login(pilot.email, 'long-test-passphrase')).status, 200);
 
-        // Fresh workspace: zero active forms, Vault shows 4 inactive bundled forms, Logbook & Batch hidden
+        // Fresh workspace: zero active forms, Vault shows 4 inactive bundled forms, Logbook hidden, Batch visible by default (#84)
         const forms0 = await (await pilotC.get('/api/forms')).json();
         assert.deepEqual(forms0.forms, []);
         const me0 = await (await pilotC.get('/api/auth/me')).json();
-        assert.deepEqual(me0.features, { logbook: false, batch: false });
+        assert.deepEqual(me0.features, { logbook: false, batch: true });
 
         const vault0 = await (await adminC.get('/api/admin/vault')).json();
         assert.equal(vault0.counts.active, 0);
         assert.equal(vault0.counts.inactive, 4);
 
-        // Activate a non-aviation custom form? No aviation features turn on!
+        // Activate a non-aviation custom form? No Logbook turns on!
         const blankPdf = await makeBlankPdfWithAnonymousAuthor();
         const up = await adminC.req('POST', '/api/admin/forms?id=generic-intake&title=Client%20Intake', {
           body: blankPdf,
@@ -448,9 +448,9 @@ for (const backend of batchBackends()) {
         assert.equal((await adminC.put('/api/admin/forms/generic-intake', { def })).status, 200);
         assert.equal((await adminC.post('/api/admin/vault/forms/generic-intake/publish', { mode: 'new' })).status, 200);
         const meCustom = await (await pilotC.get('/api/auth/me')).json();
-        assert.deepEqual(meCustom.features, { logbook: false, batch: false });
+        assert.deepEqual(meCustom.features, { logbook: false, batch: true });
 
-        // Activating tech-log-form1 turns Logbook and Batch on; re-syncing bundled forms preserves existing active state
+        // Activating tech-log-form1 turns Logbook on; re-syncing bundled forms preserves existing active state
         assert.equal((await adminC.post('/api/admin/vault/forms/tech-log-form1/activate', {})).status, 200);
         const meAv = await (await pilotC.get('/api/auth/me')).json();
         assert.deepEqual(meAv.features, { logbook: true, batch: true });
@@ -459,6 +459,33 @@ for (const backend of batchBackends()) {
         assert.equal(registry.isActive('tech-log-form1'), true);
         assert.equal(registry.isActive('generic-intake'), true);
         assert.equal(registry.isActive('cdc-attachment-a'), false);
+      } finally {
+        await new Promise((r) => server.close(r));
+        await repo.close();
+        await store.dispose();
+        rmSync(tmpFormsDir, { recursive: true, force: true });
+      }
+    });
+
+    it('hides Batch on /api/auth/me when BATCH_SIGNING_ENABLED=false (#84)', async () => {
+      const tmpFormsDir = mkdtempSync(path.join(tmpdir(), 'r4f-p0-batchoff-'));
+      cpSync(REAL_FORMS_DIR, tmpFormsDir, { recursive: true });
+      const store = backend.create();
+      const repo = await store.open();
+      const config = loadConfig({ MFA_KEY: TEST_MFA_KEY, DRY_RUN: 'true', FORMS_DIR: tmpFormsDir, BATCH_SIGNING_ENABLED: 'false' });
+      const registry = loadRegistry(tmpFormsDir);
+      await syncBundledFormsToRepo({ registry, repo });
+      const authService = createAuthService({ repo, config });
+      const pilot = await seedUser(repo, { email: 'batch-off@example.com', displayName: 'Batch Off Pilot' });
+
+      const server = createServer({ config, registry, repo, authService, logger: silentLogger }).listen(0, '127.0.0.1');
+      await new Promise((r) => server.once('listening', r));
+      const base = `http://127.0.0.1:${server.address().port}`;
+      try {
+        const pilotC = createAuthClient(base);
+        assert.equal((await pilotC.login(pilot.email, 'long-test-passphrase')).status, 200);
+        const me = await (await pilotC.get('/api/auth/me')).json();
+        assert.deepEqual(me.features, { logbook: false, batch: false });
       } finally {
         await new Promise((r) => server.close(r));
         await repo.close();

@@ -10,6 +10,7 @@ import { ruleConfigErrors } from './rules.js';
 import { formulaConfigErrors } from './formulas.js';
 import { linkConfigErrors, linkedChildrenOf, validateRegistryLinks } from './links.js';
 import { hasStages, stageConfigErrors, supportsInstances } from './stages.js';
+import { resolveStarterPackFormIds } from './packs.js';
 
 export const FIELD_TYPES = new Set(['input', 'calculated']);
 export const WIDGETS = new Set(['text', 'multiline', 'date', 'checkbox', 'signature', 'choice', 'radio', 'select', 'integer']);
@@ -225,10 +226,11 @@ export async function verifyTemplate(form) {
   if (errors.length) throw new Error(`Template field mapping for ${form.def.id} is wrong:\n  - ${errors.join('\n  - ')}`);
 }
 
-function loadDiskForms(formsDir) {
+function loadDiskForms(formsDir, allowedIds = null) {
   const nextForms = new Map();
   if (!existsSync(formsDir)) return nextForms;
   for (const entry of readdirSync(formsDir).sort()) {
+    if (allowedIds && !allowedIds.has(entry)) continue;
     const dir = path.join(formsDir, entry);
     if (!statSync(dir).isDirectory() || !existsSync(path.join(dir, 'form.json'))) continue;
     const form = loadForm(formsDir, entry);
@@ -237,15 +239,24 @@ function loadDiskForms(formsDir) {
   return nextForms;
 }
 
-function loadAllForms(formsDir) {
-  const nextForms = loadDiskForms(formsDir);
+function loadAllForms(formsDir, allowedIds = null) {
+  const nextForms = loadDiskForms(formsDir, allowedIds);
   validateRegistryLinks(nextForms);
   return nextForms;
 }
 
-export function loadRegistry(formsDir) {
+/**
+ * @param {string} formsDir
+ * @param {{ starterPacks?: string[] | null }} [options] `starterPacks` (e.g. from
+ * `loadConfig().starterPacks`) filters which bundled forms load from disk and seed on
+ * fresh workspaces (Issue #84). Omitted/null keeps the current behavior: every valid
+ * form dir in `formsDir` loads. Forms already persisted in the database are always
+ * preserved regardless of the pack selection.
+ */
+export function loadRegistry(formsDir, { starterPacks = null } = {}) {
   const resolvedFormsDir = path.resolve(formsDir);
-  let forms = loadAllForms(resolvedFormsDir);
+  const allowedDiskIds = starterPacks == null ? null : resolveStarterPackFormIds(resolvedFormsDir, starterPacks);
+  let forms = loadAllForms(resolvedFormsDir, allowedDiskIds);
   let bundledIds = new Set(forms.keys());
   let activeForms = new Map();
   let formMeta = new Map();
@@ -296,14 +307,14 @@ export function loadRegistry(formsDir) {
 
   async function hydrateFromRepo(repo, preloadedRows = null) {
     if (!repo) {
-      forms = loadAllForms(resolvedFormsDir);
+      forms = loadAllForms(resolvedFormsDir, allowedDiskIds);
       bundledIds = new Set(forms.keys());
       lastRepoFingerprint = null;
       return [...forms.keys()];
     }
     if (pendingHydration) return pendingHydration;
     pendingHydration = (async () => {
-      const diskForms = loadDiskForms(resolvedFormsDir);
+      const diskForms = loadDiskForms(resolvedFormsDir, allowedDiskIds);
       const nextForms = new Map(diskForms);
       const nextActive = new Map();
       const nextMeta = new Map();
@@ -325,7 +336,19 @@ export function loadRegistry(formsDir) {
       const rows = preloadedRows || (await repo.listForms());
       for (const row of rows) {
         nextActive.set(row.id, Boolean(row.active));
-        const existingDisk = diskForms.get(row.id);
+        let existingDisk = diskForms.get(row.id);
+        if (!existingDisk && row.status === 'configured' && !(row.hasDefinition && row.hasTemplatePdf)
+            && existsSync(path.join(resolvedFormsDir, row.id, 'form.json'))) {
+          // Starter-pack filtering (Issue #84) can exclude a bundled form from diskForms,
+          // but any form already persisted in the database (with or without a partial DB
+          // override) must always be preserved and loaded, even after STARTER_PACK='none'.
+          try {
+            existingDisk = loadForm(resolvedFormsDir, row.id);
+            if (!row.hasDefinition && !row.hasTemplatePdf) nextForms.set(row.id, existingDisk);
+          } catch {
+            existingDisk = null;
+          }
+        }
         if (row.status === 'configured' && (row.hasDefinition || row.hasTemplatePdf)) {
           const bundle = await repo.getFormBundle(row.id);
           const def = bundle?.definition || existingDisk?.def || null;
@@ -391,7 +414,7 @@ export function loadRegistry(formsDir) {
   return {
     formsDir: resolvedFormsDir,
     reload() {
-      const next = loadAllForms(resolvedFormsDir);
+      const next = loadAllForms(resolvedFormsDir, allowedDiskIds);
       bundledIds = new Set(next.keys());
       forms = next;
       return [...forms.keys()];
