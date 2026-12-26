@@ -128,7 +128,8 @@ async function main() {
       mkdirSync(outDir, { recursive: true });
       writeFileSync(templatePath, pdfBytes);
       writeFileSync(jsonPath, formJson);
-      console.log(`✓ ${rel} → forms/${def.id}/ (${def.fields.length} fields, sha256 ${templateSha256.slice(0, 12)}…)`);
+      const outRel = path.join(path.relative(REPO_ROOT, opts.outDir) || '.', def.id);
+      console.log(`✓ ${rel} → ${outRel}/ (${def.fields.length} fields, sha256 ${templateSha256.slice(0, 12)}…)`);
     } catch (err) {
       failures += 1;
       console.error(`✗ ${rel}: ${err.message}`);

@@ -10,7 +10,7 @@
 // Zero new dependencies: Node built-ins + pdf-lib only.
 
 import { createHash } from 'node:crypto';
-import { PDFDocument, StandardFonts, rgb, PDFName } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, TextAlignment } from 'pdf-lib';
 import { compileForm, validateFormDefinition, verifyTemplate } from '../../src/forms/registry.js';
 import { FORMULA_FORMATS, parseFormula } from '../../src/forms/formulas.js';
 
@@ -36,6 +36,7 @@ const TABLE_NUM_W = 26;
 const TABLE_HEADER_H = 18;
 const TABLE_ROW_H = 20;
 const SIGNATURE_H = 46;
+const RADIO_LINE_H = 16;
 const LINE_H = 11.5;
 const PARA_GAP = 5;
 
@@ -90,11 +91,10 @@ function slugify(value) {
 export function makeSanitizer(font) {
   const charset = new Set(font.getCharacterSet());
   return (value) => {
-    const pre = GLYPH_REPLACEMENTS[String(value)];
-    const source = pre !== undefined ? pre : String(value);
     let out = '';
-    for (const ch of source) {
-      out += charset.has(ch.codePointAt(0)) ? ch : '?';
+    for (const ch of String(value)) {
+      const pre = GLYPH_REPLACEMENTS[ch];
+      out += pre !== undefined ? pre : (charset.has(ch.codePointAt(0)) ? ch : '?');
     }
     return out;
   };
@@ -265,7 +265,8 @@ function normalizeFieldSpec(raw, { where, sectionId, names, errors }) {
     normalizeFormulaBits(raw, { name, errors, field });
     const pub = { ...field };
     if (raw.required === true) pub.required = true;
-    return { pub: stripUndefined(pub), layout: { kind: 'text', height, span, rightAlign, calculated: true } };
+    // Calculated values (totals, subtotals) read best right-aligned, like numerics.
+    return { pub: stripUndefined(pub), layout: { kind: 'text', height, span, rightAlign: true, calculated: true } };
   }
 
   switch (widgetIn) {
@@ -353,7 +354,7 @@ function normalizeTable(raw, { where, sectionId, names, errors }) {
     columnKeys.add(col.key);
     const widgetIn = col.widget === undefined ? 'text' : col.widget;
     const calculated = widgetIn === 'calculated' || col.formula !== undefined;
-    if (!SPEC_WIDGETS.has(widgetIn) || widgetIn === 'checkbox' || widgetIn === 'radio' || widgetIn === 'signature') {
+    if (!SPEC_WIDGETS.has(widgetIn) || widgetIn === 'checkbox' || widgetIn === 'radio' || widgetIn === 'signature' || widgetIn === 'multiline') {
       errors.push(`${where}: table column "${col.key}" has unsupported widget "${widgetIn}"`);
       return;
     }
@@ -379,6 +380,10 @@ function normalizeTable(raw, { where, sectionId, names, errors }) {
       colSpec.options = normalizeOptions(col.options, { name, kind: 'select', errors });
     }
     if (calculated) {
+      if (typeof colSpec.formula !== 'string' || colSpec.formula.trim() === '') {
+        errors.push(`${where}: table column "${col.key}" — calculated columns require a non-empty "formula"`);
+        return;
+      }
       const rewritten = rewriteRowFormula(colSpec.formula, prefix, 1, columnKeys);
       if (checkFormula(rewritten, { name, errors })) {
         colSpec.formula = rewritten;
@@ -422,7 +427,7 @@ function normalizeTable(raw, { where, sectionId, names, errors }) {
           kind: 'tableCell',
           height: TABLE_ROW_H,
           span: 1,
-          rightAlign: col.widget === 'number',
+          rightAlign: col.widget === 'number' || col.calculated,
           calculated: col.calculated,
         },
         table: { prefix, rowNum, colKey: col.key },
@@ -476,15 +481,22 @@ function normalizeSerial(raw, { fields, errors }) {
     return undefined;
   }
   if (raw.inheritFromParent === true) {
-    // Linked/child forms inherit the parent's serial config; pass through.
-    return { inheritFromParent: true };
+    // Linked/child forms inherit the parent's serial config, but the stamp
+    // rect is still required — serialConfigErrors() validates it even when
+    // the counter itself lives on the parent form.
+    const inherited = { inheritFromParent: true, stamp: { page: 0, rect: SERIAL_STAMP_RECT.slice() } };
+    if (isPlainObject(raw.stamp)) {
+      if (raw.stamp.page !== undefined) inherited.stamp.page = raw.stamp.page;
+      if (Array.isArray(raw.stamp.rect) && raw.stamp.rect.length === 4) inherited.stamp.rect = raw.stamp.rect.slice();
+    }
+    return inherited;
   }
   const out = { stamp: { page: 0, rect: SERIAL_STAMP_RECT.slice() } };
   if (isPlainObject(raw.stamp)) {
     if (raw.stamp.page !== undefined) out.stamp.page = raw.stamp.page;
     if (Array.isArray(raw.stamp.rect) && raw.stamp.rect.length === 4) out.stamp.rect = raw.stamp.rect.slice();
   }
-  for (const key of ['mode', 'lineSource', 'scopeField', 'scopeLabel', 'prefix', 'padding', 'startNumber']) {
+  for (const key of ['mode', 'lineSource', 'scopeField', 'scopeLabel', 'prefix', 'padding', 'startNumber', 'allowAdHocLines']) {
     if (raw[key] !== undefined) out[key] = raw[key];
   }
   if (raw.scheme !== undefined) {
@@ -502,6 +514,45 @@ function normalizeSerial(raw, { fields, errors }) {
     // serial.js defaults to "per-tail" (which requires a scopeField); standalone
     // starter forms without a scope field must be explicitly global.
     out.scheme = 'global';
+  }
+  return out;
+}
+
+/**
+ * Minimal "link" pass-through for linked/child starter forms (e.g. CDC
+ * attachments inheriting a tech log's serial). The registry's linkConfigErrors
+ * re-validates the full shape at compile time; we only check the pieces that
+ * depend on this form's own fields (copyFromParent targets).
+ */
+function normalizeLink(raw, { fields, errors }) {
+  if (!isPlainObject(raw)) {
+    errors.push('link: must be an object');
+    return undefined;
+  }
+  const out = {};
+  if (typeof raw.parentForm !== 'string' || !ID_RE.test(raw.parentForm)) {
+    errors.push(`link: parentForm "${raw.parentForm}" must be a valid form id`);
+  } else {
+    out.parentForm = raw.parentForm;
+  }
+  for (const key of ['cardinality', 'serialMode']) {
+    if (raw[key] !== undefined) out[key] = String(raw[key]);
+  }
+  if (raw.autoCreateParent !== undefined) out.autoCreateParent = Boolean(raw.autoCreateParent);
+  if (raw.copyFromParent !== undefined) {
+    if (!isPlainObject(raw.copyFromParent)) {
+      errors.push('link: copyFromParent must be an object mapping parentField -> childField');
+    } else {
+      const copy = {};
+      for (const [parentField, childField] of Object.entries(raw.copyFromParent)) {
+        if (typeof childField !== 'string' || !fields.some((f) => f.pub.name === childField)) {
+          errors.push(`link: copyFromParent target "${childField}" does not name a form field`);
+        } else {
+          copy[parentField] = childField;
+        }
+      }
+      out.copyFromParent = copy;
+    }
   }
   return out;
 }
@@ -609,6 +660,7 @@ function normalizeStages(raw, { fields, sectionIds, errors }) {
     if (Array.isArray(stage.roles)) out.roles = stage.roles.map(String);
     if (stage.allowSameSigner !== undefined) out.allowSameSigner = Boolean(stage.allowSameSigner);
     if (stage.deliver !== undefined) out.deliver = Boolean(stage.deliver);
+    if (stage.rolesConfigurable !== undefined) out.rolesConfigurable = Boolean(stage.rolesConfigurable);
     if (isPlainObject(stage.skipIf)) out.skipIf = { field: String(stage.skipIf.field), equals: stage.skipIf.equals };
     stages.push(out);
   });
@@ -689,12 +741,22 @@ export function normalizeSpec(spec) {
         errors.push(`${where}: title is required`);
         return;
       }
-      let sectionId = rawSection.id === undefined ? slugify(sectionTitle) : String(rawSection.id);
+      const explicitId = rawSection.id !== undefined;
+      let sectionId = explicitId ? String(rawSection.id) : slugify(sectionTitle);
       if (!ID_RE.test(sectionId)) {
         errors.push(`${where}: id "${sectionId}" must match ${ID_RE}`);
         return;
       }
-      while (sectionIds.has(sectionId)) sectionId = `${sectionId}-2`;
+      if (explicitId && sectionIds.has(sectionId)) {
+        errors.push(`${where}: duplicate section id "${sectionId}"`);
+        return;
+      }
+      // Slugified titles get sequential suffixes (-2, -3, ...) when the id is taken.
+      let suffix = 2;
+      while (sectionIds.has(sectionId)) {
+        sectionId = `${slugify(sectionTitle)}-${suffix}`;
+        suffix += 1;
+      }
       sectionIds.add(sectionId);
 
       const section = { id: sectionId, title: sectionTitle, items: [] };
@@ -784,6 +846,7 @@ export function normalizeSpec(spec) {
   }
 
   const serial = spec.serial === undefined ? undefined : normalizeSerial(spec.serial, { fields, errors });
+  const link = spec.link === undefined ? undefined : normalizeLink(spec.link, { fields, errors });
   let signing;
   if (hasSigning) signing = normalizeSigning(spec.signing, { fields, errors });
   let stages;
@@ -830,18 +893,14 @@ export function normalizeSpec(spec) {
     signing,
     stages,
     serial,
+    link,
     sections,
     fields,
   };
 }
 
 function setRightAlign(tf) {
-  try {
-    const widget = tf.acroField.getWidgets()[0];
-    widget.node.set(PDFName.of('Q'), PDFName.of('Right'));
-  } catch {
-    // Best effort — right alignment is cosmetic only.
-  }
+  tf.setAlignment(TextAlignment.Right);
 }
 
 const PAGE_CAPACITY = PAGE_HEIGHT - PAGE_MARGIN - CONT_BAR_H - 14 - CONTENT_BOTTOM;
@@ -877,7 +936,7 @@ async function renderPdf(model) {
         page.drawRectangle({ x: 446, y: 726, width: 132, height: 26, color: WHITE });
       }
       const maxTextW = hasSerial ? 446 - (PAGE_MARGIN + 14) - 8 : CONTENT_W - 28;
-      page.drawText(truncateToWidth(font, S(model.title), 15, maxTextW), {
+      page.drawText(truncateToWidth(bold, S(model.title), 15, maxTextW), {
         x: PAGE_MARGIN + 14,
         y: BANNER_Y + 34,
         size: 15,
@@ -885,8 +944,7 @@ async function renderPdf(model) {
         color: WHITE,
       });
       if (model.description) {
-        const subtitle = wrapText(font, S(model.description), 8.5, maxTextW)[0] || '';
-        page.drawText(truncateToWidth(font, subtitle, 8.5, maxTextW), {
+        page.drawText(truncateToWidth(font, S(model.description), 8.5, maxTextW), {
           x: PAGE_MARGIN + 14,
           y: BANNER_Y + 18,
           size: 8.5,
@@ -898,7 +956,7 @@ async function renderPdf(model) {
     } else {
       const barY = PAGE_HEIGHT - PAGE_MARGIN - CONT_BAR_H;
       page.drawRectangle({ x: PAGE_MARGIN, y: barY, width: CONTENT_W, height: CONT_BAR_H, color: NAVY });
-      page.drawText(truncateToWidth(font, S(model.title), 8, CONTENT_W - 16), {
+      page.drawText(truncateToWidth(bold, S(model.title), 8, CONTENT_W - 16), {
         x: PAGE_MARGIN + 8,
         y: barY + 7,
         size: 8,
@@ -918,7 +976,10 @@ async function renderPdf(model) {
   }
 
   function drawSectionHeader(title, firstBlockH) {
-    ensure(SECTION_TOP_GAP + SECTION_HEADER_H + SECTION_AFTER_HEADER + Math.min(firstBlockH, 90));
+    // Never orphan a header: only start one when the header plus a whole first
+    // block (up to a full page of content) still fits on this page.
+    const headerBudget = PAGE_CAPACITY - (SECTION_TOP_GAP + SECTION_HEADER_H + SECTION_AFTER_HEADER);
+    ensure(SECTION_TOP_GAP + SECTION_HEADER_H + SECTION_AFTER_HEADER + Math.min(firstBlockH, headerBudget));
     state.y -= SECTION_TOP_GAP;
     const barY = state.y - SECTION_HEADER_H;
     state.page.drawRectangle({
@@ -930,7 +991,7 @@ async function renderPdf(model) {
       borderColor: BORDER,
       borderWidth: 0.75,
     });
-    state.page.drawText(truncateToWidth(font, S(title), 9, CONTENT_W - 16), {
+    state.page.drawText(truncateToWidth(bold, S(title), 9, CONTENT_W - 16), {
       x: PAGE_MARGIN + 8,
       y: barY + 5,
       size: 9,
@@ -963,18 +1024,20 @@ async function renderPdf(model) {
     const { pub, layout } = entry;
     const page = state.page;
     if (layout.kind === 'checkbox') {
-      const boxY = topY - 12;
+      // In a mixed row the box aligns with the adjacent input boxes; a row of
+      // only checkboxes has no label above it, so keep it near the top.
+      const boxY = skipLabel ? topY - 12 : topY - 28;
       page.drawRectangle({ x, y: boxY, width: 11, height: 11, color: WHITE, borderColor: BORDER, borderWidth: 0.75 });
       const cb = pdfForm.createCheckBox(pub.name);
       cb.addToPage(page, { x, y: boxY, width: 11, height: 11, borderWidth: 0 });
       const lines = wrapText(font, S(pub.label), 8.5, Math.max(w - 16, 20)).slice(0, 2);
       lines.forEach((line, i) => {
-        page.drawText(line, { x: x + 16, y: boxY + 8 - i * 10, size: 8.5, font, color: TEXT });
+        page.drawText(line, { x: x + 16, y: boxY + 2.5 - i * 10, size: 8.5, font, color: TEXT });
       });
       return;
     }
     if (!skipLabel) {
-      page.drawText(truncateToWidth(font, S(pub.label), 7.5, w), {
+      page.drawText(truncateToWidth(bold, S(pub.label), 7.5, w), {
         x,
         y: topY - 8,
         size: 7.5,
@@ -1004,30 +1067,47 @@ async function renderPdf(model) {
     if (layout.rightAlign) setRightAlign(tf);
   }
 
+  /** Wrap radio options onto horizontal lines that fit within width w. */
+  function planRadioLines(options, w) {
+    const lines = [[]];
+    let cursor = 0;
+    for (const option of options) {
+      const label = S(option.label);
+      const labelW = Math.min(font.widthOfTextAtSize(label, 8), Math.max(w - 27, 20));
+      const itemW = 15 + labelW + 12;
+      if (cursor > 0 && cursor + itemW > w) {
+        lines.push([]);
+        cursor = 0;
+      }
+      lines[lines.length - 1].push({ option, x: cursor, labelW });
+      cursor += itemW;
+    }
+    return lines;
+  }
+
   function drawRadio(entry, x, topY, w) {
     const page = state.page;
     const rg = pdfForm.createRadioGroup(entry.pub.name);
-    const boxY = topY - 24;
-    let cursor = x;
-    for (const option of entry.pub.options || []) {
-      const remaining = x + w - cursor;
-      if (remaining < 16) break;
-      const label = S(option.label);
-      const fullW = font.widthOfTextAtSize(label, 8);
-      const maxLabelW = Math.min(fullW, remaining - 25);
-      page.drawRectangle({ x: cursor, y: boxY, width: 11, height: 11, color: WHITE, borderColor: BORDER, borderWidth: 0.75 });
-      rg.addOptionToPage(option.acroValue, page, { x: cursor, y: boxY, width: 11, height: 11, borderWidth: 0 });
-      if (maxLabelW > 8) {
-        page.drawText(truncateToWidth(font, label, 8, maxLabelW), {
-          x: cursor + 15,
-          y: boxY + 2.5,
-          size: 8,
-          font,
-          color: TEXT,
-        });
+    // prepareSection pre-plans wrapped lines (and grows the row to fit them);
+    // the inline plan is a fallback for radio fields outside rows.
+    const lines = entry.layout.radioLines || planRadioLines(entry.pub.options || [], w);
+    lines.forEach((line, li) => {
+      const boxY = topY - 24 - li * RADIO_LINE_H;
+      for (const placed of line) {
+        const optX = x + placed.x;
+        page.drawRectangle({ x: optX, y: boxY, width: 11, height: 11, color: WHITE, borderColor: BORDER, borderWidth: 0.75 });
+        rg.addOptionToPage(placed.option.acroValue, page, { x: optX, y: boxY, width: 11, height: 11, borderWidth: 0 });
+        if (placed.labelW > 8) {
+          page.drawText(truncateToWidth(font, S(placed.option.label), 8, placed.labelW), {
+            x: optX + 15,
+            y: boxY + 2.5,
+            size: 8,
+            font,
+            color: TEXT,
+          });
+        }
       }
-      cursor += 15 + Math.min(fullW, maxLabelW) + 12;
-    }
+    });
   }
 
   function drawRowItem(rowItem) {
@@ -1066,7 +1146,7 @@ async function renderPdf(model) {
       const cb = pdfForm.createCheckBox(slot.entry.pub.name);
       cb.addToPage(state.page, { x: slot.x, y: boxY, width: 11, height: 11, borderWidth: 0 });
       slot.lines.forEach((line, i) => {
-        state.page.drawText(line, { x: slot.x + 16, y: boxY + 8 - i * 10, size: 8.5, font, color: TEXT });
+        state.page.drawText(line, { x: slot.x + 16, y: boxY + 2.5 - i * 10, size: 8.5, font, color: TEXT });
       });
     }
     state.y -= rowItem.height;
@@ -1103,15 +1183,13 @@ async function renderPdf(model) {
         color: NAVY,
       });
       columns.forEach((col, i) => {
-        if (i > 0) {
-          page.drawLine({
-            start: { x: colX[i], y: headerY },
-            end: { x: colX[i], y: headerY + TABLE_HEADER_H },
-            color: BORDER,
-            thickness: 0.75,
-          });
-        }
-        page.drawText(truncateToWidth(font, S(col.label), 8, colWidths[i] - 8), {
+        page.drawLine({
+          start: { x: colX[i], y: headerY },
+          end: { x: colX[i], y: headerY + TABLE_HEADER_H },
+          color: BORDER,
+          thickness: 0.75,
+        });
+        page.drawText(truncateToWidth(bold, S(col.label), 8, colWidths[i] - 8), {
           x: colX[i] + 4,
           y: headerY + 5,
           size: 8,
@@ -1142,14 +1220,12 @@ async function renderPdf(model) {
         color: MUTED,
       });
       columns.forEach((col, i) => {
-        if (i > 0) {
-          page.drawLine({
-            start: { x: colX[i], y: rowY },
-            end: { x: colX[i], y: rowY + TABLE_ROW_H },
-            color: BORDER,
-            thickness: 0.75,
-          });
-        }
+        page.drawLine({
+          start: { x: colX[i], y: rowY },
+          end: { x: colX[i], y: rowY + TABLE_ROW_H },
+          color: BORDER,
+          thickness: 0.75,
+        });
         const fieldName = `${table.prefix}${rowNum}_${col.key}`;
         const entry = fieldByName.get(fieldName);
         if (!entry) return;
@@ -1167,7 +1243,7 @@ async function renderPdf(model) {
         const tf = pdfForm.createTextField(fieldName);
         tf.addToPage(page, { x: cellX + 3, y: rowY + 3, width: cellW - 6, height: TABLE_ROW_H - 6, borderWidth: 0 });
         tf.setFontSize(9);
-        if (col.widget === 'number') setRightAlign(tf);
+        if (col.widget === 'number' || col.calculated) setRightAlign(tf);
       });
       state.y = rowY - 2;
     };
@@ -1198,6 +1274,18 @@ async function renderPdf(model) {
         items.push({ ...item, height });
       } else if (item.kind === 'checkboxes') {
         items.push({ kind: 'checkboxes', rows: planCheckboxRows(item.columns, item.items) });
+      } else if (item.kind === 'rows') {
+        // Plan radio option wrapping now (the font is embedded) so every
+        // option gets a readable line and the row grows tall enough to fit it.
+        const row = item.row;
+        for (const slot of row.placed) {
+          if (slot.field.layout.kind !== 'radio') continue;
+          const lines = planRadioLines(slot.field.pub.options || [], slot.w);
+          slot.field.layout.radioLines = lines;
+          const needed = LABEL_H + lines.length * RADIO_LINE_H + ROW_GAP;
+          if (needed > row.height) row.height = needed;
+        }
+        items.push(item);
       } else {
         items.push(item);
       }
@@ -1269,6 +1357,7 @@ async function renderPdf(model) {
     ...(model.signing && { signing: model.signing }),
     ...(model.stages && { stages: model.stages }),
     ...(model.serial && { serial: model.serial }),
+    ...(model.link && { link: model.link }),
     sections: model.sections.map((s) => ({ id: s.id, title: s.title })),
     fields: model.fields.map((f) => f.pub),
   };

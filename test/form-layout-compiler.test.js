@@ -8,9 +8,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { PDFDocument, PDFTextField } from 'pdf-lib';
+import { PDFDocument, PDFTextField, StandardFonts, TextAlignment } from 'pdf-lib';
 
-import { compileStarterForm, normalizeSpec, SERIAL_STAMP_RECT } from '../scripts/lib/form-layout.js';
+import { compileStarterForm, makeSanitizer, normalizeSpec, SERIAL_STAMP_RECT } from '../scripts/lib/form-layout.js';
 import { compileForm, loadRegistry, validateFormDefinition, verifyTemplate } from '../src/forms/registry.js';
 import { evaluateFormFormulas } from '../src/forms/formulas.js';
 import { resolveStages } from '../src/forms/stages.js';
@@ -207,6 +207,98 @@ function tallSpec() {
     serial: { prefix: 'SI-', padding: 4 },
     sections,
     signing: { field: 'inspector_signature', title: 'Inspector Sign-off' },
+  };
+}
+
+/** Row-level number + calculated fields, plus a table and summary row for alignment checks. */
+function alignSpec() {
+  return {
+    id: 'align-test',
+    title: 'Alignment',
+    sections: [
+      {
+        id: 'rowfields',
+        title: 'Row Fields',
+        rows: [[
+          { name: 'qty', widget: 'number', label: 'Qty' },
+          { name: 'total', widget: 'calculated', label: 'Total', formula: 'ROUND(qty, 2)' },
+        ]],
+      },
+      {
+        id: 'tbl',
+        title: 'Table',
+        table: {
+          prefix: 'line',
+          rows: 2,
+          columns: [
+            { key: 'desc', label: 'Description', flex: 2 },
+            { key: 'qty', label: 'Qty', widget: 'number' },
+            { key: 'total', label: 'Total', widget: 'calculated', formula: 'ROUND(qty, 2)' },
+          ],
+          summaryRow: [
+            { name: 'grand', label: 'Grand Total', formula: 'SUM(line*_total)' },
+            { name: 'fee', label: 'Fee', widget: 'number' },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+/** A 5-option radio group packed into a half-width column — long labels force wrapping. */
+function radioWrapSpec() {
+  return {
+    id: 'radio-wrap',
+    title: 'Radio Wrap',
+    sections: [
+      {
+        id: 'choice',
+        title: 'Disposition',
+        rows: [[
+          {
+            name: 'verdict',
+            widget: 'radio',
+            label: 'Verdict',
+            span: 1,
+            options: [
+              { label: 'Approved for immediate release', value: 'ok' },
+              { label: 'Grounded pending inspection', value: 'ground' },
+              { label: 'Deferred to next cycle', value: 'defer' },
+              { label: 'Rejected outright', value: 'no' },
+              { label: 'Needs more information', value: 'more' },
+            ],
+          },
+          { name: 'note', label: 'Note', span: 1 },
+        ]],
+      },
+    ],
+  };
+}
+
+/** A 25-row table with a summary row — tall enough to span multiple pages. */
+function tallTableSpec() {
+  return {
+    id: 'tall-table',
+    title: 'Tall Table',
+    sections: [
+      {
+        id: 'items',
+        title: 'Items',
+        table: {
+          prefix: 'row',
+          rows: 25,
+          columns: [
+            { key: 'desc', label: 'Description', flex: 2 },
+            { key: 'qty', label: 'Qty', widget: 'number' },
+            { key: 'total', label: 'Total', widget: 'calculated', formula: 'ROUND(qty, 2)' },
+          ],
+          summaryRow: [
+            { name: 'grand', label: 'Grand Total', formula: 'SUM(row*_total)' },
+            { name: 'fee', label: 'Fee', widget: 'number' },
+          ],
+        },
+      },
+    ],
   };
 }
 
@@ -409,6 +501,120 @@ describe('starter-form compiler: determinism and guards', () => {
       () => normalizeSpec({ id: 'S 1!', title: '', sections: [] }),
       (err) => /must match/.test(err.message) && /title is required/.test(err.message) && /non-empty array/.test(err.message),
     );
+  });
+});
+
+describe('starter-form compiler: review fixes', () => {
+  it('sanitizer replaces non-WinAnsi glyphs embedded anywhere in a string', async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const sanitize = makeSanitizer(font);
+    // The whole-string lookup used to miss these; per-character now maps each glyph.
+    assert.equal(sanitize('Requester → Approver ✓'), 'Requester -> Approver [x]');
+    assert.equal(sanitize('← ⇒ ☐ ☑'), '<- => [ ] [x]');
+    // WinAnsi-safe characters pass through untouched.
+    assert.equal(sanitize('Plain text 123'), 'Plain text 123');
+  });
+
+  it('right-aligns number and calculated fields in rows, table cells and the summary row', async () => {
+    const { pdfBytes } = await compileStarterForm(alignSpec());
+    const acro = (await PDFDocument.load(pdfBytes)).getForm();
+    // Row-level number + calculated.
+    assert.equal(acro.getField('qty').getAlignment(), TextAlignment.Right);
+    assert.equal(acro.getField('total').getAlignment(), TextAlignment.Right);
+    // Table cells (number + calculated).
+    assert.equal(acro.getField('line1_qty').getAlignment(), TextAlignment.Right);
+    assert.equal(acro.getField('line1_total').getAlignment(), TextAlignment.Right);
+    assert.equal(acro.getField('line2_total').getAlignment(), TextAlignment.Right);
+    // Summary row (calculated + number).
+    assert.equal(acro.getField('grand').getAlignment(), TextAlignment.Right);
+    assert.equal(acro.getField('fee').getAlignment(), TextAlignment.Right);
+  });
+
+  it('wraps a 5-option radio group in a half-width column without dropping options', async () => {
+    const { def, pdfBytes, templateSha256 } = await compileStarterForm(radioWrapSpec());
+    const form = compileForm(def, { templateBytes: pdfBytes, templateSha256 });
+    await verifyTemplate(form);
+
+    const doc = await PDFDocument.load(pdfBytes);
+    const field = doc.getForm().getField('verdict');
+    const widgets = field.acroField.getWidgets();
+    assert.equal(widgets.length, 5, 'all five options must render as widgets');
+
+    // Long labels must wrap onto more than one line within the column.
+    const ys = new Set(widgets.map((w) => Math.round(w.getRectangle().y)));
+    assert.ok(ys.size >= 2, `expected wrapped options across lines, got ${ys.size} distinct y`);
+
+    // Every option widget stays inside the page and above the footer.
+    for (const w of widgets) {
+      const { x, y, width, height } = w.getRectangle();
+      assert.ok(x >= 0 && x + width <= 612, 'radio option exceeds page width');
+      assert.ok(y >= 20 && y + height <= 792, 'radio option exceeds page/footer bounds');
+    }
+
+    // All option values are present in the compiled definition.
+    const verdict = def.fields.find((f) => f.name === 'verdict');
+    assert.deepEqual(verdict.options.map((o) => o.value).sort(), ['defer', 'ground', 'more', 'no', 'ok']);
+  });
+
+  it('paginates a 25-row table with a summary row across pages, keeping cells in bounds', async () => {
+    const { def, pdfBytes, templateSha256 } = await compileStarterForm(tallTableSpec());
+    const doc = await PDFDocument.load(pdfBytes);
+    assert.ok(doc.getPageCount() >= 2, `expected >= 2 pages, got ${doc.getPageCount()}`);
+
+    const form = compileForm(def, { templateBytes: pdfBytes, templateSha256 });
+    await verifyTemplate(form);
+
+    for (const f of doc.getForm().getFields()) {
+      const { x, y, width, height } = f.acroField.getWidgets()[0].getRectangle();
+      assert.ok(x >= 0 && x + width <= 612, `${f.getName()} exceeds page width`);
+      assert.ok(y >= 20, `${f.getName()} sits below the footer margin (y=${y})`);
+      assert.ok(y + height <= 792, `${f.getName()} exceeds the page height`);
+    }
+
+    // The summary row survives pagination and stays on a page.
+    const acro = doc.getForm();
+    assert.ok(acro.getFieldMaybe('grand'));
+    assert.ok(acro.getFieldMaybe('fee'));
+  });
+
+  it('rejects calculated table columns without a formula, multiline columns, and duplicate section ids', async () => {
+    const bad = [
+      ['calculated column missing formula', () => ({
+        id: 'guard-tbl',
+        title: 'Guard',
+        sections: [{ id: 's1', title: 'S1', table: { prefix: 'r', rows: 1, columns: [{ key: 'total', label: 'Total', widget: 'calculated' }] } }],
+      }), /calculated columns require a non-empty "formula"/],
+      ['multiline table column', () => ({
+        id: 'guard-tbl',
+        title: 'Guard',
+        sections: [{ id: 's1', title: 'S1', table: { prefix: 'r', rows: 1, columns: [{ key: 'notes', label: 'Notes', widget: 'multiline' }] } }],
+      }), /unsupported widget "multiline"/],
+      ['duplicate explicit section id', () => ({
+        id: 'guard-sec',
+        title: 'Guard',
+        sections: [
+          { id: 'dup', title: 'A', rows: [[{ name: 'a', label: 'A' }]] },
+          { id: 'dup', title: 'B', rows: [[{ name: 'b', label: 'B' }]] },
+        ],
+      }), /duplicate section id "dup"/],
+    ];
+    for (const [label, make, pattern] of bad) {
+      await assert.rejects(() => compileStarterForm(make()), pattern, label);
+    }
+  });
+
+  it('gives slugified duplicate section titles sequential -2, -3 suffixes', () => {
+    const model = normalizeSpec({
+      id: 'slug-sec',
+      title: 'Slug',
+      sections: [
+        { title: 'Details', rows: [[{ name: 'a', label: 'A' }]] },
+        { title: 'Details', rows: [[{ name: 'b', label: 'B' }]] },
+        { title: 'Details', rows: [[{ name: 'c', label: 'C' }]] },
+      ],
+    });
+    assert.deepEqual(model.sections.map((s) => s.id), ['details', 'details-2', 'details-3']);
   });
 });
 
